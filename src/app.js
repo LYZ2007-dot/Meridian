@@ -372,9 +372,16 @@ function timeGrid(){
     b.setAttribute('aria-pressed',+b.dataset.count===dayCount);
   }
   const today=columnDate();
-  $('#weekhead').innerHTML=`<div class="time-title" title="按当地时间显示">${icon('Clock3',16)}</div>`+days.map(day=>
-    `<button class="date-head ${day===today?'is-today':''}" data-jump="${day}" title="查看${pretty(day)}"><span>周${dayNames[dateObj(day).getDay()]}</span><b>${Number(day.slice(8))}</b></button>`
-  ).join('');
+  const dayMarks=days.map(day=>Festivals.forDate(day));
+  const head=$('#weekhead');
+  head.classList.toggle('has-cal-marks',dayMarks.some(m=>m.items.length));
+  head.innerHTML=`<div class="time-title" title="按当地时间显示">${icon('Clock3',16)}</div>`+days.map((day,i)=>{
+    const marks=dayMarks[i];
+    const badges=marks.items.length?`<span class="cal-marks">${marks.items.map(item=>
+      `<span class="cal-mark is-${item.kind}" data-kind="${item.kind}">${esc(item.name)}</span>`).join('')}</span>`:'';
+    const tip='查看'+pretty(day)+(marks.title?' · '+marks.title:'');
+    return `<button class="date-head ${day===today?'is-today':''}${marks.items.length?' has-marks':''}" data-jump="${day}" title="${esc(tip)}"><span class="date-head-inner"><span class="date-head-main"><span>周${dayNames[dateObj(day).getDay()]}</span><b>${Number(day.slice(8))}</b></span>${badges}</span></button>`;
+  }).join('');
   const side=`<div class="times">${Array.from({length:25},(_,i)=>{
     const y=i*60, night=y+START_MINUTE>=1440;
     return `<span style="top:${i*h}px" class="${night?'night':''}">${columnLabel(y)}${y+START_MINUTE===1440?'<small>次日</small>':''}</span>`;

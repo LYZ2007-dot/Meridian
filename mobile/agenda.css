@@ -142,4 +142,58 @@
   .weekday>span{display:none}
   .weekbar{padding-block:3px}
   .weekday{gap:1px}
+  .weekday .cal-tag{font-size:9px;line-height:12px;height:13px}
+  .day-cal-marks{padding-bottom:6px;margin-top:-4px}
+}
+/* Festivals and 24 solar terms */
+:root{--fest-ink:#a83c2f;--fest-bg:#fae4dd;--fest-line:#e7beb3;--term-ink:#2c6859;--term-bg:#eef6f2;--term-line:#8fb8aa;--term-dot:#4a8c7b}
+:root[data-theme=clear]{--fest-ink:#c63b33;--fest-bg:#fdeae8;--fest-line:#f3c4be;--term-ink:#256b62;--term-bg:#eef7f5;--term-line:#9ac5be;--term-dot:#3b8c82}
+:root[data-theme=focus]{--fest-ink:#9c3d35;--fest-bg:#f9ecea;--fest-line:#e4c3be;--term-ink:#2e5f58;--term-bg:#eef4f3;--term-line:#a8c2bd;--term-dot:#4b7f77}
+:root[data-theme=blue]{--fest-ink:#bd3e35;--fest-bg:#feece9;--fest-line:#f2c5be;--term-ink:#246a63;--term-bg:#eaf6f4;--term-line:#96c7c0;--term-dot:#378a81}
+.weekday .cal-tag{
+  display:inline-flex;align-items:center;justify-content:center;max-width:calc(100% - 2px);
+  height:15px;font-style:normal;font-size:10px;line-height:13px;white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis;margin-top:-1px;font-family:var(--sans)
+}
+.weekday .cal-tag.empty{visibility:hidden}
+.weekday .cal-tag.is-festival{
+  padding:0 4px;border-radius:999px;font-weight:580;
+  color:var(--fest-ink);background:var(--fest-bg);border:1px solid var(--fest-line)
+}
+.weekday .cal-tag.is-term{
+  padding:0 3.5px;border-radius:3px;font-weight:520;
+  color:var(--term-ink);background:var(--term-bg);border:1px solid var(--term-line)
+}
+.weekday .cal-tag.is-term::before{
+  content:"";width:3.5px;height:3.5px;border-radius:50%;
+  background:var(--term-dot);margin-right:2px;flex:none
+}
+.weekday .cal-tag.has-more::after{
+  content:"";width:3px;height:3px;border-radius:50%;
+  background:var(--term-dot);margin-left:2px;flex:none
+}
+.day-cal-marks{
+  display:flex;align-items:center;flex-wrap:wrap;gap:6px;
+  padding:0 var(--gutter) 12px;margin-top:-8px
+}
+.day-cal-marks .cal-mark{
+  display:inline-flex;align-items:center;font-size:12px;line-height:18px;
+  font-family:var(--sans);white-space:nowrap
+}
+.day-cal-marks .cal-mark.is-festival{
+  padding:0 8px;border-radius:999px;font-weight:580;
+  color:var(--fest-ink);background:var(--fest-bg);border:1px solid var(--fest-line)
+}
+.day-cal-marks .cal-mark.is-term{
+  padding:0 7px;border-radius:4px;font-weight:520;
+  color:var(--term-ink);background:var(--term-bg);border:1px solid var(--term-line)
+}
+.day-cal-marks .cal-mark.is-term::before{
+  content:"";width:4.5px;height:4.5px;border-radius:50%;
+  background:var(--term-dot);margin-right:4px;flex:none
+}
+@media(max-width:365px){
+  .weekday .cal-tag{font-size:9.5px}
+  .weekday .cal-tag.is-festival,.weekday .cal-tag.is-term{padding:0 2.5px}
+  .weekday .cal-tag.is-term::before{display:none}
 }
