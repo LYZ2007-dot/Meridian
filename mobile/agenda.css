@@ -94,6 +94,10 @@
 .block b,.block small{flex:none;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .block b{font:640 var(--task-size)/1.3 var(--serif)}
 .block small{font-size:12px;line-height:1.35;color:var(--muted)}
+.block.tight{flex-direction:row;align-items:center;gap:6px;padding:0 7px}
+.block.tight b{flex:1 1 auto;min-width:0;font-size:min(var(--task-size),14px);line-height:1.15}
+.block.tight small{flex:none;font-size:11px;line-height:1.15}
+.block.tight small+small,.block.tight.layer small{display:none}
 .conflict-range{position:absolute;right:-2px;width:4px;background:repeating-linear-gradient(135deg,#bd6749 0 2px,transparent 2px 4px)}
 #now,.deadline-line{position:absolute;border-top:1px solid var(--danger);width:100%}
 #now span{position:absolute;right:100%;top:-11px;background:var(--danger);color:white;border-radius:5px;padding:2px 4px;font-size:12px}

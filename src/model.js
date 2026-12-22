@@ -136,7 +136,7 @@ const Planner = (() => {
       step:[5,15,30].includes(data.step)?data.step:15, startHour:Number.isInteger(data.startHour)&&data.startHour>=0&&data.startHour<=23?data.startHour:8};
   }
   // Build only the visible slice of each multi-day event. Overlapping events share a day column.
-  function layout(tasks,day,minSpan=0) {
+  function layout(tasks,day) {
     const start=columnPoint(day,0), end=columnPoint(day,1440);
     const blocks = tasks.filter(t=>t.start && t.start<end && t.end>start).map(t=>({
       t, start:Math.max(0,columnOffset(t.start,day)), end:Math.min(1440,columnOffset(t.end,day))
@@ -150,15 +150,59 @@ const Planner = (() => {
       if (b.start>=last) closeGroup();
       let lane=lanes.findIndex(e=>e<=b.start);
       if (lane===-1) lane=lanes.length;
-      // Reserve a readable line for short items without changing real conflict times.
-      const visualEnd=Math.max(b.end,b.start+minSpan);
-      lanes[lane]=visualEnd;
+      lanes[lane]=b.end;
       b.lane=lane;
       group.push(b);
-      last=Math.max(last,visualEnd);
+      last=Math.max(last,b.end);
     }
     closeGroup();
     return blocks;
+  }
+  // Keep non-overlapping short cards readable and clickable without splitting them into conflict lanes.
+  function placeBlocks(blocks,{scale,minHeight,compactHeight=minHeight,inset=2,gap=1}) {
+    const floorMin=Math.min(minHeight,compactHeight);
+    const sameTrack=(a,b)=>
+      a.lane*b.count<(b.lane+1)*a.count && b.lane*a.count<(a.lane+1)*b.count;
+    const placed=blocks.map(b=>({
+      ...b,
+      top:b.start*scale+inset,
+      height:Math.max(minHeight,(b.end-b.start)*scale-inset*2),
+      tight:false
+    }));
+    for (let i=0;i<placed.length;i++) {
+      const cur=placed[i];
+      let prevBottom=-Infinity;
+      for (let j=0;j<i;j++) {
+        const prev=placed[j];
+        if (prev.end<=cur.start && sameTrack(prev,cur)) {
+          prevBottom=Math.max(prevBottom,prev.top+prev.height+gap);
+        }
+      }
+      const baseTop=cur.start*scale+inset;
+      const minTop=Math.max(cur.start*scale+Math.max(0,inset-1),prevBottom);
+      if (prevBottom>baseTop) {
+        cur.top=prevBottom;
+        cur.height=Math.max(minHeight,cur.end*scale-inset-cur.top);
+      }
+      let nextTop=Infinity;
+      for (let k=i+1;k<placed.length;k++) {
+        const next=placed[k];
+        if (next.start>=cur.end && sameTrack(cur,next)) {
+          nextTop=Math.min(nextTop,next.start*scale+inset);
+        }
+      }
+      if (nextTop<Infinity && cur.top+cur.height+gap>nextTop) {
+        const comfortable=nextTop-cur.top-inset;
+        if (cur.top===baseTop && comfortable>=floorMin) {
+          cur.height=Math.min(cur.height,comfortable);
+        } else {
+          cur.top=Math.min(cur.top,minTop);
+          cur.height=Math.max(floorMin,Math.min(cur.height,nextTop-cur.top-gap));
+        }
+      }
+      cur.tight=cur.height<minHeight;
+    }
+    return placed;
   }
   function conflicts(blocks) {
     const changes = new Map();
@@ -255,7 +299,7 @@ const Planner = (() => {
   function initial() {
     return {version:1,tasks:[],groups:defaultGroups(),showOverdue:true,zoom:60,theme:DEFAULT_THEME,titleSize:18,step:15,startHour:8};
   }
-  return {dateKey,dateObj,shift,daysBetween,monday,validDate,time,minute,stamp,nowKey,id,blank,toPoint,offset,duration,scheduled,unscheduled,missed,validate,layout,conflicts,initial,
+  return {dateKey,dateObj,shift,daysBetween,monday,validDate,time,minute,stamp,nowKey,id,blank,toPoint,offset,duration,scheduled,unscheduled,missed,validate,layout,placeBlocks,conflicts,initial,
     START_MINUTE,columnDate,columnPoint,columnOffset,columnLabel,scrollMinute,outcome,withOutcome,deadlineAt,deadlineState,missedAt,groupTones,groupSymbols,removeGroup,
     nextSlot,putSession,removeTask,arrangeTask,moveMember,cancelPlacement};
 })();

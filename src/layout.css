@@ -210,6 +210,15 @@ h1{font-size:20px;font-weight:730}
 .moving .mark-controls{display:none}
 @media(hover:none){.event:not(:focus-within) .mark-controls{pointer-events:none}}
 .event.compact{padding-right:6px;padding-left:8px;border-radius:8px}
+.event.tight{padding-right:5px;padding-left:8px;border-radius:5px}
+.event.tight:not(.bundle){display:flex;align-items:center}
+.event.tight .event-name{flex:1;min-width:0;align-items:center}
+.event.tight .event-name b{font-size:var(--tight-size,12px);line-height:1.15;display:block;white-space:nowrap;text-overflow:ellipsis;-webkit-line-clamp:unset}
+.event.tight :is(.event-time,.event-progress,.event-where,.deadline-note){display:none}
+.event.tight .mark-controls{right:2px;padding:0;border-radius:4px}
+.event.tight .mark-controls button{width:14px;height:14px;border-radius:3px}
+.event.tight .mark-controls button svg{width:11px;height:11px}
+.event.tight .handle{height:3px;right:34px}
 .event.layer{padding-left:7px;padding-right:5px;box-shadow:0 0 0 1px white,0 2px 5px #213b6414}
 @container (width<105px){
   .event-time,.event-where{font-size:13px;letter-spacing:0}
