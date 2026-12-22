@@ -273,8 +273,13 @@
       ?`<div class="day-cal-marks" aria-label="${esc(dayMarks.title)}">${dayMarks.items.map(item=>
           `<span class="cal-mark is-${item.kind}" data-kind="${item.kind}">${esc(item.name)}</span>`).join('')}</div>`
       :'';
+    const academic=AcademicWeeks.getAcademicWeek(day,M.data);
     $('#tools').innerHTML=`<button id="pickMonth">${day.slice(0,4)} 年 ${+day.slice(5,7)} 月 ${icon('ChevronDown',15)}</button>`;
-    $('#top').innerHTML=`<div class="weekbar">
+    $('#top').innerHTML=`${academic?`<div class="academic-bar">
+      <button type="button" id="academicWeek" class="academic-week" data-kind="${academic.type}" title="${esc(academic.tooltip)}" aria-label="${esc(academic.tooltip)}">${esc(academic.label)}</button>
+      <span class="academic-meta">第 ${academic.week}/${academic.totalWeeks} 周</span>
+    </div>`:''}
+    <div class="weekbar">
       <button aria-label="上一周" id="prevWeek">${icon('ChevronLeft',17)}</button>
       ${dayButtons(week,7)}
       <button aria-label="下一周" id="nextWeek">${icon('ChevronRight',17)}</button>
@@ -285,6 +290,7 @@
       <div class="right display-mode">${dayIcon(!S.grid,'list','日程列表','ListOrdered')}${dayIcon(S.grid,'grid','时间轴','Clock3')}</div>
     </div>${marksBar}`;
     $('#pickMonth').onclick=()=>calendar();
+    if($('#academicWeek'))$('#academicWeek').onclick=()=>M.manageAcademic();
     $('#prevWeek').onclick=()=>M.goDay(P.shift(S.day,-7));
     $('#nextWeek').onclick=()=>M.goDay(P.shift(S.day,7));
     $('#today').onclick=()=>M.goDay(P.columnDate());

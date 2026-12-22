@@ -7,7 +7,7 @@ const dir = path.join(__dirname,'ios/Zhaomu/Web');
 const read = name => fs.readFileSync(path.join(__dirname,name),'utf8');
 const join = names => names.map(read).join('\n');
 const css = join(['mobile/app.css','mobile/agenda.css','mobile/lists.css','mobile/editor.css']);
-const js = join(['src/icons.js','src/model.js','src/festivals.js','mobile/core.js','mobile/agenda.js','mobile/lists.js',
+const js = join(['src/icons.js','src/academic-weeks.js','src/model.js','src/festivals.js','mobile/core.js','mobile/agenda.js','mobile/lists.js',
   'mobile/settings.js','mobile/editor.js','mobile/app.js']);
 const html = read('mobile/index.html')
   .replace('/*STYLES*/',()=>css)

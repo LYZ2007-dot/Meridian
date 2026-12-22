@@ -1,6 +1,7 @@
 'use strict';
 // Local calendar dates are represented as ISO dates. Minutes are wall-clock minutes, not elapsed UTC.
 const Planner = (() => {
+  const Academic = typeof AcademicWeeks==='object'?AcademicWeeks:(typeof require==='function'?require('./academic-weeks.js'):null);
   const DEFAULT_THEME='paper';
   const DEFAULT_DONE_STYLE='check';
   const DEFAULT_MARKER_COLOR='#7d4ec2';
@@ -14,6 +15,7 @@ const Planner = (() => {
   ];
   const validHexColor=c=>typeof c==='string'&&/^#[0-9a-fA-F]{6}$/.test(c);
   const doneStyle=p=>p?.doneStyle==='slash'?'slash':DEFAULT_DONE_STYLE;
+  const academicCalendar=p=>Academic.resolveCalendar(p);
   // "color" on existing tasks is the stable group ID. Styling is independent of order.
   const groupTones={0:'松绿',1:'暖金',2:'陶红',4:'天蓝',5:'丁香',6:'青碧',7:'蔷薇',8:'岩灰'};
   const groupSymbols={BookOpen:'书本',Coffee:'咖啡',NotebookPen:'笔记',House:'居家',Files:'文件',Sun:'太阳',CalendarDays:'日历',Tag:'标签',ListTodo:'清单',Bell:'铃铛'};
@@ -158,9 +160,11 @@ const Planner = (() => {
       markerIds.add(m.id);
       return {id:m.id,title:m.title.trim(),at:m.at,color:color.toLowerCase()};
     });
+    const academic=Academic.validateCalendar(data.academicCalendar);
     return {version:1,tasks,...(sessions.length?{sessions}:{}),...(markers.length?{markers}:{}),groups,showOverdue:data.showOverdue!==false,zoom:[44,60,84].includes(data.zoom)?data.zoom:60,
       theme:['clear','paper','focus','blue'].includes(data.theme)?data.theme:DEFAULT_THEME,
       ...(data.doneStyle==='slash'?{doneStyle:'slash'}:{}),
+      ...(academic?{academicCalendar:academic}:{}),
       titleSize:[16,18,20,22].includes(data.titleSize)?data.titleSize:18,
       step:[5,15,30].includes(data.step)?data.step:15, startHour:Number.isInteger(data.startHour)&&data.startHour>=0&&data.startHour<=23?data.startHour:8};
   }
@@ -368,7 +372,7 @@ const Planner = (() => {
     return {version:1,tasks:[],groups:defaultGroups(),showOverdue:true,zoom:60,theme:DEFAULT_THEME,titleSize:18,step:15,startHour:8};
   }
   return {dateKey,dateObj,shift,daysBetween,monday,validDate,time,minute,stamp,nowKey,id,blank,blankMarker,toPoint,offset,duration,scheduled,unscheduled,missed,validate,layout,placeBlocks,conflicts,initial,
-    START_MINUTE,columnDate,columnPoint,columnOffset,columnLabel,scrollMinute,outcome,itemOutcome,itemIncomplete,withOutcome,setOccurrenceOutcome,deadlineAt,deadlineState,missedAt,doneStyle,groupTones,groupSymbols,removeGroup,
+    START_MINUTE,columnDate,columnPoint,columnOffset,columnLabel,scrollMinute,outcome,itemOutcome,itemIncomplete,withOutcome,setOccurrenceOutcome,deadlineAt,deadlineState,missedAt,doneStyle,academicCalendar,groupTones,groupSymbols,removeGroup,
     DEFAULT_MARKER_COLOR,markerColors,validHexColor,putMarker,removeMarker,
     nextSlot,putSession,removeTask,arrangeTask,moveMember,cancelPlacement};
 })();

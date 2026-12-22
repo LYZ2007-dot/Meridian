@@ -1,4 +1,12 @@
 /* Week rail and calendar */
+.academic-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 var(--gutter) 6px}
+.academic-week{display:inline-flex;align-items:center;min-width:0;max-width:72%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;height:27px;padding:0 10px;border-radius:7px;font:580 13px/1 var(--serif);letter-spacing:.02em;color:#7d472e;background:#f5ebd9;border:1px solid #dec9a8}
+.academic-week[data-kind=break]{color:#375e48;background:#e6efe5;border-color:#c5d6c3}
+:root[data-theme=clear] .academic-week{color:#a8332c;background:#fdeceb;border-color:#f6cfc9;border-radius:999px}
+:root[data-theme=blue] .academic-week{color:#2d4a8a;background:#eaf0ff;border-color:#d1defa;border-radius:999px}
+:root[data-theme=focus] .academic-week{color:#33363b;background:#eff0f2;border-color:#d9dce0;border-radius:5px}
+:root[data-theme=clear] .academic-week[data-kind=break],:root[data-theme=blue] .academic-week[data-kind=break],:root[data-theme=focus] .academic-week[data-kind=break]{color:#2c6652;background:#e6f4ee;border-color:#c6e3d7}
+.academic-meta{font-size:12px;color:var(--muted);flex:none}
 .weekbar{
   display:grid;grid-template-columns:26px repeat(7,minmax(0,1fr)) 26px;
   align-items:stretch;border-bottom:1px solid var(--line);padding:8px 4px 12px

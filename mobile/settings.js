@@ -6,6 +6,7 @@
   const pref=(title,key,dict)=>`<label><span>${title}</span><select aria-label="${title}" data-pref="${key}">${Object.entries(dict).map(([k,v])=>option(k,String(key==='doneStyle'?P.doneStyle(M.data):M.data[key]),v)).join('')}</select></label>`;
 
   function settings(){
+    const cal=AcademicWeeks.resolveCalendar(M.data);
     const form=sheet({title:'设置与备份',action:'',html:`
       ${M.webApp ? `<section class="web-settings">
         <p class="web-status" id="webStatus" role="status"></p>
@@ -24,6 +25,8 @@
         ${pref('时间轴起始位置','startHour',Array.from({length:24},(_,i)=>P.time(i*60)))}
         ${pref('新建时段间隔','step',{5:'5 分钟',15:'15 分钟',30:'30 分钟'})}
         <label><span>显示已过时间的待办</span><input type="checkbox" id="showOverdue" ${M.data.showOverdue?'checked':''}></label>
+        <label><span>显示校历周数</span><input type="checkbox" id="academicEnabled" ${cal.enabled?'checked':''}></label>
+        ${row('academic','校历学期设置（'+cal.terms.length+'）','CalendarRange',M.locked)}
       </div>
       <p class="menu-label">本机数据 · ${M.data.tasks.length} 件事项${M.data.markers?.length?' · '+M.data.markers.length+' 个时间点':''}</p>
       <div class="menu">
@@ -48,11 +51,21 @@
         else field.value=key==='doneStyle'?P.doneStyle(M.data):M.data[key];
       };
     }
+    const acToggle=form.querySelector('#academicEnabled');
+    acToggle.disabled=M.locked;
+    acToggle.onchange=async()=>{
+      const next=AcademicWeeks.resolveCalendar(M.data);
+      next.enabled=acToggle.checked;
+      const ok=await M.change({...M.data,academicCalendar:next});
+      if(ok)form.querySelector('[data-action="undo"]').disabled=false;
+      else acToggle.checked=AcademicWeeks.resolveCalendar(M.data).enabled;
+    };
     for(const button of form.querySelectorAll('[data-action]'))button.onclick=async()=>{
       if(M.busy)return;
       switch(button.dataset.action){
         case 'retryOffline':M.webApp.check();break;
         case 'groups':manageGroups();break;
+        case 'academic':manageAcademic();break;
         case 'undo':if(await M.undo())close();break;
         case 'export':await exportFile();break;
         case 'import':if(native)await readText(()=>native.postMessage({action:'import'}));else $('#importFile').click();break;
@@ -157,5 +170,82 @@
       }
     };
   }
-  Object.assign(M,{settings,manageGroups});
+  function manageAcademic(){
+    const cal=AcademicWeeks.resolveCalendar(M.data);
+    const form=sheet({title:'校历学期设置',action:'',html:`
+      <div class="menu">
+        <label><span>显示校历周数</span><input type="checkbox" id="academicSheetEnabled" ${cal.enabled?'checked':''}></label>
+      </div>
+      <div class="menu">
+        ${cal.terms.map((t,i)=>`<button type="button" class="academic-item" data-term="${i}">
+          <span><b>${esc(t.name)}</b><small>${t.type==='break'?'假期':'学期'} · ${t.startDate} 起 ${t.weeks} 周</small></span>
+          ${icon('Pencil',16)}
+        </button>`).join('')}
+        ${row('addTerm','新增学期/假期','Plus',M.locked)}
+      </div>
+      <div class="menu">
+        ${row('loadShtech','载入上海科技大学校历（2025–2027）','RotateCcw',M.locked)}
+        ${row('clearAcademic','清空全部区间','Trash2',M.locked)}
+      </div>
+      <p class="menu-note">第 1 周开始日期会自动对齐到所在周的周一，与其他学校校历完全兼容。</p>`});
+    const toggle=form.querySelector('#academicSheetEnabled');
+    toggle.disabled=M.locked;
+    toggle.onchange=async()=>{
+      const next=AcademicWeeks.resolveCalendar(M.data);
+      next.enabled=toggle.checked;
+      if(!await M.change({...M.data,academicCalendar:next}))toggle.checked=AcademicWeeks.resolveCalendar(M.data).enabled;
+    };
+    for(const b of form.querySelectorAll('[data-term]'))b.onclick=()=>configureTerm(Number(b.dataset.term));
+    form.querySelector('[data-action="addTerm"]').onclick=()=>configureTerm();
+    form.querySelector('[data-action="loadShtech"]').onclick=async()=>{
+      const next=AcademicWeeks.resolveCalendar(M.data);
+      next.terms=AcademicWeeks.presetShanghaitech();
+      if(await M.change({...M.data,academicCalendar:next},'已载入上海科技大学 2025–2027 校历'))manageAcademic();
+    };
+    form.querySelector('[data-action="clearAcademic"]').onclick=async()=>{
+      const next=AcademicWeeks.resolveCalendar(M.data);
+      next.terms=[];
+      if(await M.change({...M.data,academicCalendar:next},'已清空校历区间'))manageAcademic();
+    };
+  }
+  function configureTerm(index){
+    const cal=AcademicWeeks.resolveCalendar(M.data);
+    const editing=index!==undefined;
+    const item=editing?cal.terms[index]:{name:'',startDate:AcademicWeeks.nextTermStartDate(cal.terms,S.day),weeks:16,type:'term'};
+    const back=()=>{manageAcademic();return false;};
+    const form=sheet({title:editing?'编辑学期/假期':'新增学期/假期',onCancel:back,html:`
+      <div class="menu">
+        <label><span>名称</span><input type="text" id="termName" maxlength="40" placeholder="如 2026 秋学期" value="${esc(item.name)}"></label>
+        <label><span>类型</span><select id="termType" aria-label="类型">
+          <option value="term" ${item.type==='term'?'selected':''}>学期</option>
+          <option value="break" ${item.type==='break'?'selected':''}>假期</option>
+        </select></label>
+        <label><span>第 1 周开始</span><input type="date" id="termStart" min="1900-01-01" max="2199-12-31" value="${item.startDate}"></label>
+        <label><span>总周数</span><input type="number" id="termWeeks" min="1" max="60" value="${item.weeks}"></label>
+      </div>
+      <p class="menu-note">如果填写的开始日期不是周一，保存时会自动对齐到该周周一。</p>
+      ${editing?`<div class="menu delete-group">${row('deleteTerm','删除此区间','Trash2')}</div>`:''}`,
+      onSubmit:async()=>{
+        const name=$('#termName').value.trim();
+        const type=$('#termType').value;
+        const startDate=$('#termStart').value;
+        const weeks=Number($('#termWeeks').value);
+        if(!name||!AcademicWeeks.validDate(startDate)||!Number.isInteger(weeks)||weeks<1||weeks>60){
+          toast('请填写有效名称、日期和 1–60 的周数');
+          return;
+        }
+        const aligned=AcademicWeeks.monday(startDate);
+        const next=AcademicWeeks.resolveCalendar(M.data);
+        const entry={name,type,startDate:aligned,weeks};
+        if(editing)next.terms[index]=entry;else next.terms.push(entry);
+        if(await M.change({...M.data,academicCalendar:next},aligned!==startDate?'已自动对齐到周一 '+aligned:''))back();
+      }});
+    if(!editing)$('#termName').focus();
+    if(editing)form.querySelector('[data-action="deleteTerm"]').onclick=async()=>{
+      const next=AcademicWeeks.resolveCalendar(M.data);
+      next.terms.splice(index,1);
+      if(await M.change({...M.data,academicCalendar:next},'已删除校历区间'))back();
+    };
+  }
+  Object.assign(M,{settings,manageGroups,manageAcademic});
 })(Mobile,Planner);

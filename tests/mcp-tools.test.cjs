@@ -273,3 +273,22 @@ test('可延长事项支持单次安排级红叉、改期保留与取消续排�
   assert.equal(markedAgain.placements[0].incomplete,true);
   assert.throws(()=>run('set_outcome',{taskId,placementId:'missing',outcome:'incomplete'}),/不存在/);
 });
+
+test('MCP 写入工具完整保留自定义校历配置',()=>{
+  const academicCalendar = {
+    enabled: true,
+    terms: [
+      {name:'自定义秋学期',startDate:'2026-09-07',weeks:16,type:'term'},
+      {name:'自定义寒假',startDate:'2027-01-11',weeks:5,type:'break'}
+    ]
+  };
+  const f = fixture({...P.initial(),academicCalendar});
+  const {task} = f.run('create_task',{title:'选课准备',day});
+  assert.deepEqual(f.plan.academicCalendar,academicCalendar);
+  f.run('update_task',{taskId:task.id,location:'教务处'});
+  assert.deepEqual(f.plan.academicCalendar,academicCalendar);
+  f.run('set_outcome',{taskId:task.id,outcome:'done'});
+  assert.deepEqual(f.plan.academicCalendar,academicCalendar);
+  f.run('delete_task',{taskId:task.id});
+  assert.deepEqual(f.plan.academicCalendar,academicCalendar);
+});

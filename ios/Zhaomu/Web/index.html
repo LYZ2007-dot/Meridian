@@ -143,6 +143,14 @@ h1,h2,h3,.brand{font-family:var(--serif)}
 }
 
 /* Week rail and calendar */
+.academic-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 var(--gutter) 6px}
+.academic-week{display:inline-flex;align-items:center;min-width:0;max-width:72%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;height:27px;padding:0 10px;border-radius:7px;font:580 13px/1 var(--serif);letter-spacing:.02em;color:#7d472e;background:#f5ebd9;border:1px solid #dec9a8}
+.academic-week[data-kind=break]{color:#375e48;background:#e6efe5;border-color:#c5d6c3}
+:root[data-theme=clear] .academic-week{color:#a8332c;background:#fdeceb;border-color:#f6cfc9;border-radius:999px}
+:root[data-theme=blue] .academic-week{color:#2d4a8a;background:#eaf0ff;border-color:#d1defa;border-radius:999px}
+:root[data-theme=focus] .academic-week{color:#33363b;background:#eff0f2;border-color:#d9dce0;border-radius:5px}
+:root[data-theme=clear] .academic-week[data-kind=break],:root[data-theme=blue] .academic-week[data-kind=break],:root[data-theme=focus] .academic-week[data-kind=break]{color:#2c6652;background:#e6f4ee;border-color:#c6e3d7}
+.academic-meta{font-size:12px;color:var(--muted);flex:none}
 .weekbar{
   display:grid;grid-template-columns:26px repeat(7,minmax(0,1fr)) 26px;
   align-items:stretch;border-bottom:1px solid var(--line);padding:8px 4px 12px
@@ -398,6 +406,11 @@ h1,h2,h3,.brand{font-family:var(--serif)}
 .menu select{appearance:none;-webkit-appearance:none;background:transparent;color:var(--accent);text-align:right;text-align-last:right;max-width:55%;min-height:44px;text-overflow:ellipsis;overflow:hidden}
 .menu label:has(select)::after{content:"";width:6px;height:6px;border:solid var(--muted);border-width:0 1.5px 1.5px 0;transform:rotate(45deg);margin:-3px 2px 0 0}
 .menu input[type=text]{color:var(--ink);text-align:right;flex:1;outline:none;min-height:44px}
+.menu input[type=date],.menu input[type=number]{color:var(--ink);text-align:right;flex:1;outline:none;min-height:44px}
+.academic-item span{display:flex;flex-direction:column;gap:2px;padding:7px 0}
+.academic-item b{font-weight:560;font-size:15px}
+.academic-item small{font-size:12px;color:var(--muted)}
+[data-action=clearAcademic],[data-action=deleteTerm]{color:var(--danger)}
 .menu button svg:first-child{color:var(--tone,var(--accent))}
 .menu button svg:last-child{color:var(--muted)}
 .menu input[type=checkbox]{appearance:none;-webkit-appearance:none;width:46px;height:28px;position:relative;border-radius:14px;background:var(--line)}
@@ -660,8 +673,173 @@ const ICONS = {
 };
 
 'use strict';
+// Academic calendar week calculation shared by desktop, mobile and MCP.
+const AcademicWeeks = (() => {
+  const pad = n => String(n).padStart(2, '0');
+  const dateKey = (d = new Date()) => [d.getFullYear(), pad(d.getMonth() + 1), pad(d.getDate())].join('-');
+  const dateObj = s => new Date(s + 'T12:00:00');
+  const validDate = d => typeof d === 'string' && /^(19|20|21)\d\d-\d\d-\d\d$/.test(d) && dateKey(dateObj(d)) === d;
+  function shift(s, n) {
+    const d = dateObj(s);
+    d.setDate(d.getDate() + n);
+    return dateKey(d);
+  }
+  const daysBetween = (a, b) => Math.round((dateObj(b) - dateObj(a)) / 86400000);
+  const monday = s => shift(s, -((dateObj(s).getDay() + 6) % 7));
+
+  // ShanghaiTech University 2025-2027 academic calendar (weeks run Monday-Sunday).
+  const SHANGHAITECH_2025_2027 = Object.freeze([
+    { name: '2025 秋学期', startDate: '2025-09-15', weeks: 18, type: 'term' },
+    { name: '2026 寒假',   startDate: '2026-01-19', weeks: 6,  type: 'break' },
+    { name: '2026 春学期', startDate: '2026-03-02', weeks: 18, type: 'term' },
+    { name: '2026 暑学期', startDate: '2026-07-06', weeks: 4,  type: 'term' },
+    { name: '2026 暑假',   startDate: '2026-08-03', weeks: 6,  type: 'break' },
+    { name: '2026 秋学期', startDate: '2026-09-14', weeks: 18, type: 'term' },
+    { name: '2027 寒假',   startDate: '2027-01-18', weeks: 4,  type: 'break' },
+    { name: '2027 春学期', startDate: '2027-02-15', weeks: 18, type: 'term' },
+    { name: '2027 暑学期', startDate: '2027-06-21', weeks: 4,  type: 'term' },
+    { name: '2027 暑假',   startDate: '2027-07-19', weeks: 4,  type: 'break' }
+  ].map(t => Object.freeze(t)));
+
+  const presetShanghaitech = () => SHANGHAITECH_2025_2027.map(t => ({ ...t }));
+  const defaultTerms = presetShanghaitech;
+  const defaultCalendar = () => ({ enabled: true, terms: defaultTerms() });
+
+  function sameTerms(a, b) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      const x = a[i], y = b[i];
+      if (!x || !y || x.name !== y.name || x.startDate !== y.startDate || x.weeks !== y.weeks || x.type !== y.type) return false;
+    }
+    return true;
+  }
+  const isDefault = cal => !!cal && cal.enabled === true && sameTerms(cal.terms, SHANGHAITECH_2025_2027);
+
+  function validateTerm(t) {
+    if (!t || typeof t !== 'object' || Array.isArray(t)
+      || typeof t.name !== 'string' || !t.name.trim() || t.name.trim().length > 40
+      || !validDate(t.startDate)
+      || !Number.isInteger(t.weeks) || t.weeks < 1 || t.weeks > 60
+      || (t.type !== 'term' && t.type !== 'break')) {
+      throw Error('校历学期或假期格式有误。');
+    }
+    return { name: t.name.trim(), startDate: monday(t.startDate), weeks: t.weeks, type: t.type };
+  }
+
+  function validateCalendar(input) {
+    if (input === undefined) return undefined;
+    if (!input || typeof input !== 'object' || Array.isArray(input)
+      || typeof input.enabled !== 'boolean'
+      || !Array.isArray(input.terms) || input.terms.length > 200) {
+      throw Error('校历设置格式有误。');
+    }
+    const terms = input.terms.map(validateTerm);
+    const normalized = { enabled: input.enabled, terms };
+    return isDefault(normalized) ? undefined : normalized;
+  }
+
+  function resolveCalendar(source) {
+    if (!source) return defaultCalendar();
+    if (Array.isArray(source)) return { enabled: true, terms: source.map(t => ({ ...t })) };
+    if (Object.hasOwn(source, 'academicCalendar') || Array.isArray(source.tasks)) {
+      if (source.academicCalendar === undefined) return defaultCalendar();
+      return {
+        enabled: source.academicCalendar.enabled !== false,
+        terms: Array.isArray(source.academicCalendar.terms) ? source.academicCalendar.terms.map(t => ({ ...t })) : []
+      };
+    }
+    return {
+      enabled: source.enabled !== false,
+      terms: Array.isArray(source.terms) ? source.terms.map(t => ({ ...t })) : []
+    };
+  }
+
+  function shortTermName(name) {
+    const trimmed = String(name || '').trim();
+    const stripped = trimmed.replace(/^\d{4}\s+/, '');
+    return stripped || trimmed;
+  }
+
+  function termEndDate(startDate, weeks) {
+    if (!validDate(startDate) || !Number.isInteger(weeks) || weeks < 1) return '';
+    return shift(monday(startDate), weeks * 7 - 1);
+  }
+
+  function nextTermStartDate(terms, fallbackDate = dateKey()) {
+    let latestEnd = '';
+    for (const t of terms || []) {
+      const end = termEndDate(t?.startDate, t?.weeks);
+      if (end && end > latestEnd) latestEnd = end;
+    }
+    if (latestEnd) return shift(latestEnd, 1);
+    return validDate(fallbackDate) ? monday(fallbackDate) : monday(dateKey());
+  }
+
+  function getAcademicWeek(dateInput, calendarOrPlan) {
+    const raw = typeof dateInput === 'string' ? dateInput.slice(0, 10) : '';
+    if (!validDate(raw)) return null;
+    const cal = resolveCalendar(calendarOrPlan);
+    if (!cal.enabled || !cal.terms.length) return null;
+    const targetMonday = monday(raw);
+    let match = null;
+    for (const term of cal.terms) {
+      if (!term || typeof term.name !== 'string' || !term.name.trim()
+        || !validDate(term.startDate) || !Number.isInteger(term.weeks) || term.weeks < 1) continue;
+      const start = monday(term.startDate);
+      const diff = daysBetween(start, targetMonday);
+      const week = Math.floor(diff / 7) + 1;
+      if (week < 1 || week > term.weeks) continue;
+      if (!match || start >= match.startDate) {
+        const end = shift(start, term.weeks * 7 - 1);
+        const type = term.type === 'break' ? 'break' : 'term';
+        const name = term.name.trim();
+        const shortName = shortTermName(name);
+        const isLastTwoWeeks = type === 'term' && term.weeks >= 2 && week > term.weeks - 2;
+        match = {
+          name,
+          shortName,
+          type,
+          week,
+          totalWeeks: term.weeks,
+          startDate: start,
+          endDate: end,
+          weekStart: targetMonday,
+          weekEnd: shift(targetMonday, 6),
+          isLastTwoWeeks,
+          label: `${shortName} · 第${week}周`,
+          tooltip: `${name} · 第${week}/${term.weeks}周（${start} 至 ${end}）`
+        };
+      }
+    }
+    return match;
+  }
+
+  return {
+    SHANGHAITECH_2025_2027,
+    presetShanghaitech,
+    defaultTerms,
+    defaultCalendar,
+    sameTerms,
+    isDefault,
+    validateTerm,
+    validateCalendar,
+    resolveCalendar,
+    shortTermName,
+    termEndDate,
+    nextTermStartDate,
+    getAcademicWeek,
+    monday,
+    validDate,
+    shift,
+    daysBetween
+  };
+})();
+if (typeof module === 'object') module.exports = AcademicWeeks;
+
+'use strict';
 // Local calendar dates are represented as ISO dates. Minutes are wall-clock minutes, not elapsed UTC.
 const Planner = (() => {
+  const Academic = typeof AcademicWeeks==='object'?AcademicWeeks:(typeof require==='function'?require('./academic-weeks.js'):null);
   const DEFAULT_THEME='paper';
   const DEFAULT_DONE_STYLE='check';
   const DEFAULT_MARKER_COLOR='#7d4ec2';
@@ -675,6 +853,7 @@ const Planner = (() => {
   ];
   const validHexColor=c=>typeof c==='string'&&/^#[0-9a-fA-F]{6}$/.test(c);
   const doneStyle=p=>p?.doneStyle==='slash'?'slash':DEFAULT_DONE_STYLE;
+  const academicCalendar=p=>Academic.resolveCalendar(p);
   // "color" on existing tasks is the stable group ID. Styling is independent of order.
   const groupTones={0:'松绿',1:'暖金',2:'陶红',4:'天蓝',5:'丁香',6:'青碧',7:'蔷薇',8:'岩灰'};
   const groupSymbols={BookOpen:'书本',Coffee:'咖啡',NotebookPen:'笔记',House:'居家',Files:'文件',Sun:'太阳',CalendarDays:'日历',Tag:'标签',ListTodo:'清单',Bell:'铃铛'};
@@ -819,9 +998,11 @@ const Planner = (() => {
       markerIds.add(m.id);
       return {id:m.id,title:m.title.trim(),at:m.at,color:color.toLowerCase()};
     });
+    const academic=Academic.validateCalendar(data.academicCalendar);
     return {version:1,tasks,...(sessions.length?{sessions}:{}),...(markers.length?{markers}:{}),groups,showOverdue:data.showOverdue!==false,zoom:[44,60,84].includes(data.zoom)?data.zoom:60,
       theme:['clear','paper','focus','blue'].includes(data.theme)?data.theme:DEFAULT_THEME,
       ...(data.doneStyle==='slash'?{doneStyle:'slash'}:{}),
+      ...(academic?{academicCalendar:academic}:{}),
       titleSize:[16,18,20,22].includes(data.titleSize)?data.titleSize:18,
       step:[5,15,30].includes(data.step)?data.step:15, startHour:Number.isInteger(data.startHour)&&data.startHour>=0&&data.startHour<=23?data.startHour:8};
   }
@@ -1029,7 +1210,7 @@ const Planner = (() => {
     return {version:1,tasks:[],groups:defaultGroups(),showOverdue:true,zoom:60,theme:DEFAULT_THEME,titleSize:18,step:15,startHour:8};
   }
   return {dateKey,dateObj,shift,daysBetween,monday,validDate,time,minute,stamp,nowKey,id,blank,blankMarker,toPoint,offset,duration,scheduled,unscheduled,missed,validate,layout,placeBlocks,conflicts,initial,
-    START_MINUTE,columnDate,columnPoint,columnOffset,columnLabel,scrollMinute,outcome,itemOutcome,itemIncomplete,withOutcome,setOccurrenceOutcome,deadlineAt,deadlineState,missedAt,doneStyle,groupTones,groupSymbols,removeGroup,
+    START_MINUTE,columnDate,columnPoint,columnOffset,columnLabel,scrollMinute,outcome,itemOutcome,itemIncomplete,withOutcome,setOccurrenceOutcome,deadlineAt,deadlineState,missedAt,doneStyle,academicCalendar,groupTones,groupSymbols,removeGroup,
     DEFAULT_MARKER_COLOR,markerColors,validHexColor,putMarker,removeMarker,
     nextSlot,putSession,removeTask,arrangeTask,moveMember,cancelPlacement};
 })();
@@ -1807,8 +1988,13 @@ window.Mobile = (() => {
       ?`<div class="day-cal-marks" aria-label="${esc(dayMarks.title)}">${dayMarks.items.map(item=>
           `<span class="cal-mark is-${item.kind}" data-kind="${item.kind}">${esc(item.name)}</span>`).join('')}</div>`
       :'';
+    const academic=AcademicWeeks.getAcademicWeek(day,M.data);
     $('#tools').innerHTML=`<button id="pickMonth">${day.slice(0,4)} 年 ${+day.slice(5,7)} 月 ${icon('ChevronDown',15)}</button>`;
-    $('#top').innerHTML=`<div class="weekbar">
+    $('#top').innerHTML=`${academic?`<div class="academic-bar">
+      <button type="button" id="academicWeek" class="academic-week" data-kind="${academic.type}" title="${esc(academic.tooltip)}" aria-label="${esc(academic.tooltip)}">${esc(academic.label)}</button>
+      <span class="academic-meta">第 ${academic.week}/${academic.totalWeeks} 周</span>
+    </div>`:''}
+    <div class="weekbar">
       <button aria-label="上一周" id="prevWeek">${icon('ChevronLeft',17)}</button>
       ${dayButtons(week,7)}
       <button aria-label="下一周" id="nextWeek">${icon('ChevronRight',17)}</button>
@@ -1819,6 +2005,7 @@ window.Mobile = (() => {
       <div class="right display-mode">${dayIcon(!S.grid,'list','日程列表','ListOrdered')}${dayIcon(S.grid,'grid','时间轴','Clock3')}</div>
     </div>${marksBar}`;
     $('#pickMonth').onclick=()=>calendar();
+    if($('#academicWeek'))$('#academicWeek').onclick=()=>M.manageAcademic();
     $('#prevWeek').onclick=()=>M.goDay(P.shift(S.day,-7));
     $('#nextWeek').onclick=()=>M.goDay(P.shift(S.day,7));
     $('#today').onclick=()=>M.goDay(P.columnDate());
@@ -1953,6 +2140,7 @@ window.Mobile = (() => {
   const pref=(title,key,dict)=>`<label><span>${title}</span><select aria-label="${title}" data-pref="${key}">${Object.entries(dict).map(([k,v])=>option(k,String(key==='doneStyle'?P.doneStyle(M.data):M.data[key]),v)).join('')}</select></label>`;
 
   function settings(){
+    const cal=AcademicWeeks.resolveCalendar(M.data);
     const form=sheet({title:'设置与备份',action:'',html:`
       ${M.webApp ? `<section class="web-settings">
         <p class="web-status" id="webStatus" role="status"></p>
@@ -1971,6 +2159,8 @@ window.Mobile = (() => {
         ${pref('时间轴起始位置','startHour',Array.from({length:24},(_,i)=>P.time(i*60)))}
         ${pref('新建时段间隔','step',{5:'5 分钟',15:'15 分钟',30:'30 分钟'})}
         <label><span>显示已过时间的待办</span><input type="checkbox" id="showOverdue" ${M.data.showOverdue?'checked':''}></label>
+        <label><span>显示校历周数</span><input type="checkbox" id="academicEnabled" ${cal.enabled?'checked':''}></label>
+        ${row('academic','校历学期设置（'+cal.terms.length+'）','CalendarRange',M.locked)}
       </div>
       <p class="menu-label">本机数据 · ${M.data.tasks.length} 件事项${M.data.markers?.length?' · '+M.data.markers.length+' 个时间点':''}</p>
       <div class="menu">
@@ -1995,11 +2185,21 @@ window.Mobile = (() => {
         else field.value=key==='doneStyle'?P.doneStyle(M.data):M.data[key];
       };
     }
+    const acToggle=form.querySelector('#academicEnabled');
+    acToggle.disabled=M.locked;
+    acToggle.onchange=async()=>{
+      const next=AcademicWeeks.resolveCalendar(M.data);
+      next.enabled=acToggle.checked;
+      const ok=await M.change({...M.data,academicCalendar:next});
+      if(ok)form.querySelector('[data-action="undo"]').disabled=false;
+      else acToggle.checked=AcademicWeeks.resolveCalendar(M.data).enabled;
+    };
     for(const button of form.querySelectorAll('[data-action]'))button.onclick=async()=>{
       if(M.busy)return;
       switch(button.dataset.action){
         case 'retryOffline':M.webApp.check();break;
         case 'groups':manageGroups();break;
+        case 'academic':manageAcademic();break;
         case 'undo':if(await M.undo())close();break;
         case 'export':await exportFile();break;
         case 'import':if(native)await readText(()=>native.postMessage({action:'import'}));else $('#importFile').click();break;
@@ -2104,7 +2304,84 @@ window.Mobile = (() => {
       }
     };
   }
-  Object.assign(M,{settings,manageGroups});
+  function manageAcademic(){
+    const cal=AcademicWeeks.resolveCalendar(M.data);
+    const form=sheet({title:'校历学期设置',action:'',html:`
+      <div class="menu">
+        <label><span>显示校历周数</span><input type="checkbox" id="academicSheetEnabled" ${cal.enabled?'checked':''}></label>
+      </div>
+      <div class="menu">
+        ${cal.terms.map((t,i)=>`<button type="button" class="academic-item" data-term="${i}">
+          <span><b>${esc(t.name)}</b><small>${t.type==='break'?'假期':'学期'} · ${t.startDate} 起 ${t.weeks} 周</small></span>
+          ${icon('Pencil',16)}
+        </button>`).join('')}
+        ${row('addTerm','新增学期/假期','Plus',M.locked)}
+      </div>
+      <div class="menu">
+        ${row('loadShtech','载入上海科技大学校历（2025–2027）','RotateCcw',M.locked)}
+        ${row('clearAcademic','清空全部区间','Trash2',M.locked)}
+      </div>
+      <p class="menu-note">第 1 周开始日期会自动对齐到所在周的周一，与其他学校校历完全兼容。</p>`});
+    const toggle=form.querySelector('#academicSheetEnabled');
+    toggle.disabled=M.locked;
+    toggle.onchange=async()=>{
+      const next=AcademicWeeks.resolveCalendar(M.data);
+      next.enabled=toggle.checked;
+      if(!await M.change({...M.data,academicCalendar:next}))toggle.checked=AcademicWeeks.resolveCalendar(M.data).enabled;
+    };
+    for(const b of form.querySelectorAll('[data-term]'))b.onclick=()=>configureTerm(Number(b.dataset.term));
+    form.querySelector('[data-action="addTerm"]').onclick=()=>configureTerm();
+    form.querySelector('[data-action="loadShtech"]').onclick=async()=>{
+      const next=AcademicWeeks.resolveCalendar(M.data);
+      next.terms=AcademicWeeks.presetShanghaitech();
+      if(await M.change({...M.data,academicCalendar:next},'已载入上海科技大学 2025–2027 校历'))manageAcademic();
+    };
+    form.querySelector('[data-action="clearAcademic"]').onclick=async()=>{
+      const next=AcademicWeeks.resolveCalendar(M.data);
+      next.terms=[];
+      if(await M.change({...M.data,academicCalendar:next},'已清空校历区间'))manageAcademic();
+    };
+  }
+  function configureTerm(index){
+    const cal=AcademicWeeks.resolveCalendar(M.data);
+    const editing=index!==undefined;
+    const item=editing?cal.terms[index]:{name:'',startDate:AcademicWeeks.nextTermStartDate(cal.terms,S.day),weeks:16,type:'term'};
+    const back=()=>{manageAcademic();return false;};
+    const form=sheet({title:editing?'编辑学期/假期':'新增学期/假期',onCancel:back,html:`
+      <div class="menu">
+        <label><span>名称</span><input type="text" id="termName" maxlength="40" placeholder="如 2026 秋学期" value="${esc(item.name)}"></label>
+        <label><span>类型</span><select id="termType" aria-label="类型">
+          <option value="term" ${item.type==='term'?'selected':''}>学期</option>
+          <option value="break" ${item.type==='break'?'selected':''}>假期</option>
+        </select></label>
+        <label><span>第 1 周开始</span><input type="date" id="termStart" min="1900-01-01" max="2199-12-31" value="${item.startDate}"></label>
+        <label><span>总周数</span><input type="number" id="termWeeks" min="1" max="60" value="${item.weeks}"></label>
+      </div>
+      <p class="menu-note">如果填写的开始日期不是周一，保存时会自动对齐到该周周一。</p>
+      ${editing?`<div class="menu delete-group">${row('deleteTerm','删除此区间','Trash2')}</div>`:''}`,
+      onSubmit:async()=>{
+        const name=$('#termName').value.trim();
+        const type=$('#termType').value;
+        const startDate=$('#termStart').value;
+        const weeks=Number($('#termWeeks').value);
+        if(!name||!AcademicWeeks.validDate(startDate)||!Number.isInteger(weeks)||weeks<1||weeks>60){
+          toast('请填写有效名称、日期和 1–60 的周数');
+          return;
+        }
+        const aligned=AcademicWeeks.monday(startDate);
+        const next=AcademicWeeks.resolveCalendar(M.data);
+        const entry={name,type,startDate:aligned,weeks};
+        if(editing)next.terms[index]=entry;else next.terms.push(entry);
+        if(await M.change({...M.data,academicCalendar:next},aligned!==startDate?'已自动对齐到周一 '+aligned:''))back();
+      }});
+    if(!editing)$('#termName').focus();
+    if(editing)form.querySelector('[data-action="deleteTerm"]').onclick=async()=>{
+      const next=AcademicWeeks.resolveCalendar(M.data);
+      next.terms.splice(index,1);
+      if(await M.change({...M.data,academicCalendar:next},'已删除校历区间'))back();
+    };
+  }
+  Object.assign(M,{settings,manageGroups,manageAcademic});
 })(Mobile,Planner);
 
 // Task and shared-session editing for the phone. Drafts stay in the sheet until Save.

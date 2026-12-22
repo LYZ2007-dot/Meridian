@@ -406,9 +406,11 @@ function download(){
   a.download='Meridian备份-'+dateKey()+'.json';
   a.click();setTimeout(()=>URL.revokeObjectURL(a.href),15000);
 }
-function openSettings(){
+function openSettings(options){
   const el=$('#settings');
   const style=doneStyle(data);
+  let editorOpen=options?.expandAcademic===true;
+  const cal=AcademicWeeks.resolveCalendar(data);
   const choices=(key,label,items)=>`<label class="pref"><span>${label}</span><select id="${key}">${items.map(([v,n])=>`<option value="${v}" ${data[key]===v?'selected':''}>${n}</option>`).join('')}</select></label>`;
   el.innerHTML=`${titleBar('设置与备份')}
     <div id="themeField"><strong>界面外观</strong><div class="theme-grid">${[['clear','清爽日历'],['paper','纸质手帐'],['focus','专业效率'],['blue','湖蓝']].map(([id,name])=>`<button data-appearance="${id}" aria-pressed="${data.theme===id}"><i></i>${name}</button>`).join('')}</div></div>
@@ -425,11 +427,117 @@ function openSettings(){
       const hour=(i+START_MINUTE/60)%24;
       return [hour,(hour<6?'次日 ':'')+time(hour*60)];
     }))}
+    <section id="academicField" class="academic-field">
+      <div class="pref academic-head">
+        <label class="academic-switch-label" for="academicEnabled">显示校历周数</label>
+        <div class="academic-head-controls">
+          <button type="button" id="toggleAcademicEditor" class="academic-toggle-editor" aria-expanded="${editorOpen}"><span id="academicSummary"></span>${icon('ChevronDown',15)}</button>
+          <input type="checkbox" id="academicEnabled" class="toggle-switch" aria-label="显示校历周数" ${cal.enabled?'checked':''}>
+        </div>
+      </div>
+      <div id="academicPanel" class="academic-panel" ${editorOpen?'':'hidden'}>
+        <div class="academic-toolbar">
+          <button type="button" id="loadShtech" class="academic-chip">载入上海科技大学校历（2025–2027）</button>
+          <button type="button" id="clearAcademic" class="academic-chip danger">清空</button>
+          <button type="button" id="addTerm" class="academic-chip accent">${icon('Plus',14)}新增学期/假期</button>
+        </div>
+        <div id="academicList" class="academic-list"></div>
+        <p class="academic-hint">第 1 周开始日期会自动对齐到所在周的周一，修改后立即生效。</p>
+      </div>
+    </section>
     <div class="data-box"><b>本机数据</b><p>${nativeStore?'数据存放在 %LOCALAPPDATA%\\ShiyuPlanner，自动保留上一版。':'数据仅存在当前浏览器中。移动网页文件、更换浏览器或清理浏览数据前请导出备份。'} 不会自动同步到其他设备。</p>
     ${saveFailure?'<p class="danger">'+esc(saveFailure)+'</p>':''}
     <div class="backup"><button class="secondary" id="export">${icon('Download',16)}导出备份</button>
     <button class="secondary" id="import">${icon('Upload',16)}导入备份</button></div></div>
     <div class="actions"><button class="primary" data-close>完成</button></div>`;
+  function renderAcademic(){
+    const current=AcademicWeeks.resolveCalendar(data);
+    $('#academicEnabled',el).checked=current.enabled;
+    $('#academicSummary',el).textContent=current.terms.length?current.terms.length+' 个学期/假期':'未配置';
+    const list=$('#academicList',el);
+    if(!current.terms.length){
+      list.innerHTML='<p class="academic-empty">尚未配置学期或假期，可新增自定义校历或载入预设。</p>';
+      return;
+    }
+    list.innerHTML=current.terms.map((t,i)=>`<div class="academic-row" data-index="${i}">
+      <input type="text" data-field="name" aria-label="学期或假期名称" maxlength="40" placeholder="如 2026 秋学期" value="${esc(t.name)}">
+      <select data-field="type" aria-label="类型">
+        <option value="term" ${t.type==='term'?'selected':''}>学期</option>
+        <option value="break" ${t.type==='break'?'selected':''}>假期</option>
+      </select>
+      <input type="date" data-field="startDate" aria-label="第 1 周开始日期" min="1900-01-01" max="2199-12-31" value="${t.startDate}">
+      <label class="academic-weeks-input"><input type="number" data-field="weeks" aria-label="总周数" min="1" max="60" value="${t.weeks}"><span>周</span></label>
+      <button type="button" class="icon-btn" data-remove-term="${i}" title="删除" aria-label="删除 ${esc(t.name)}">${icon('Trash2',15)}</button>
+      <small class="academic-range">${t.startDate} 至 ${AcademicWeeks.termEndDate(t.startDate,t.weeks)}</small>
+    </div>`).join('');
+  }
+  renderAcademic();
+  $('#toggleAcademicEditor',el).onclick=()=>{
+    editorOpen=!editorOpen;
+    $('#academicPanel',el).hidden=!editorOpen;
+    $('#toggleAcademicEditor',el).setAttribute('aria-expanded',editorOpen);
+  };
+  $('#academicEnabled',el).onchange=e=>{
+    const next=AcademicWeeks.resolveCalendar(data);
+    next.enabled=e.target.checked;
+    if(!change({...data,academicCalendar:next},''))e.target.checked=AcademicWeeks.resolveCalendar(data).enabled;
+    renderAcademic();
+  };
+  $('#loadShtech',el).onclick=()=>{
+    const next=AcademicWeeks.resolveCalendar(data);
+    next.terms=AcademicWeeks.presetShanghaitech();
+    if(change({...data,academicCalendar:next},'已载入上海科技大学 2025–2027 校历'))renderAcademic();
+  };
+  $('#clearAcademic',el).onclick=()=>{
+    const next=AcademicWeeks.resolveCalendar(data);
+    next.terms=[];
+    if(change({...data,academicCalendar:next},'已清空校历区间'))renderAcademic();
+  };
+  $('#addTerm',el).onclick=()=>{
+    const next=AcademicWeeks.resolveCalendar(data);
+    const startDate=AcademicWeeks.nextTermStartDate(next.terms,weekDay);
+    next.terms.push({name:'新学期',startDate,weeks:16,type:'term'});
+    if(change({...data,academicCalendar:next},'')){
+      renderAcademic();
+      const input=$$('.academic-row input[data-field="name"]',el).at(-1);
+      if(input){input.scrollIntoView({block:'nearest'});input.focus();input.select();}
+    }
+  };
+  $('#academicList',el).onchange=e=>{
+    const row=e.target.closest('.academic-row');
+    if(!row)return;
+    const index=Number(row.dataset.index);
+    const nameEl=$('[data-field="name"]',row), typeEl=$('[data-field="type"]',row);
+    const startEl=$('[data-field="startDate"]',row), weeksEl=$('[data-field="weeks"]',row);
+    const name=nameEl.value.trim(), type=typeEl.value, startDate=startEl.value, weeks=Number(weeksEl.value);
+    const current=AcademicWeeks.resolveCalendar(data);
+    const prev=current.terms[index];
+    if(!prev)return;
+    if(!name||!AcademicWeeks.validDate(startDate)||!Number.isInteger(weeks)||weeks<1||weeks>60){
+      toast('请填写有效名称、开始日期和 1–60 的周数');
+      nameEl.value=prev.name;typeEl.value=prev.type;startEl.value=prev.startDate;weeksEl.value=prev.weeks;
+      return;
+    }
+    const aligned=AcademicWeeks.monday(startDate);
+    current.terms[index]={name,type,startDate:aligned,weeks};
+    if(!change({...data,academicCalendar:current},aligned!==startDate?'已自动对齐到周一 '+aligned:'')){
+      nameEl.value=prev.name;typeEl.value=prev.type;startEl.value=prev.startDate;weeksEl.value=prev.weeks;
+      return;
+    }
+    nameEl.value=name;
+    startEl.value=aligned;
+    weeksEl.value=weeks;
+    $('.academic-range',row).textContent=aligned+' 至 '+AcademicWeeks.termEndDate(aligned,weeks);
+    $('[data-remove-term]',row).setAttribute('aria-label','删除 '+name);
+  };
+  $('#academicList',el).onclick=e=>{
+    const btn=e.target.closest('[data-remove-term]');
+    if(!btn)return;
+    const index=Number(btn.dataset.removeTerm);
+    const next=AcademicWeeks.resolveCalendar(data);
+    next.terms.splice(index,1);
+    if(change({...data,academicCalendar:next},''))renderAcademic();
+  };
   for(const btn of $$('[data-appearance]',el))btn.onclick=()=>{
     if(btn.dataset.appearance===data.theme)return;
     if(!change({...data,theme:btn.dataset.appearance},''))return;
@@ -440,7 +548,7 @@ function openSettings(){
     if(!change({...data,doneStyle:btn.dataset.doneChoice},''))return;
     for(const other of $$('[data-done-choice]',el))other.setAttribute('aria-pressed',other===btn);
   };
-  for(const select of $$('select',el))select.onchange=()=>{
+  for(const select of $$('.pref select',el))select.onchange=()=>{
     const at=(scrollArea.scrollTop+14)/data.zoom;
     const val=Number(select.value);
     if(!change({...data,[select.id]:val},'')){select.value=data[select.id];return;}
@@ -449,7 +557,9 @@ function openSettings(){
   };
   $('#export').onclick=download; $('#import').onclick=()=>$('#importFile').click();
   el.showModal();
+  if(editorOpen)$('#academicField',el)?.scrollIntoView({block:'nearest'});
 }
+$('#academicWeek').onclick=()=>openSettings({expandAcademic:true});
 $('#importFile').onchange=async e=>{
   const file=e.target.files[0]; if(!file)return;
   e.target.value='';

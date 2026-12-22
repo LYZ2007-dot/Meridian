@@ -148,3 +148,23 @@ test('单次安排级红叉字段支持兼容解析、空值归一、未知字�
   const bad={...disk,sessions:[{...disk.sessions[0],items:[{taskId:'a',incomplete:true,futureKey:1},{taskId:'b'}]}]};
   assert.throws(()=>parse(file(bad)),Incompatible);
 });
+test('校历配置支持兼容解析、并发合并与未知字段保护',()=>{
+  const AW=require('../src/academic-weeks.js');
+  const base=plan(task('a'));
+  const customCal={enabled:true,terms:[{name:'复旦秋学期',startDate:'2026-09-07',weeks:18,type:'term'}]};
+  const customLocal=P.validate({...base,academicCalendar:customCal});
+  const remoteAdded=plan(task('remote'),task('a'));
+  assert.deepEqual(parse(file({...base,academicCalendar:AW.defaultCalendar()})),base);
+  assert.deepEqual(parse(file(customLocal)).academicCalendar,customCal);
+  assert.throws(()=>parse(file({...base,academicCalendar:{...customCal,futureFlag:true}})),Incompatible);
+  assert.throws(()=>parse(file({...base,academicCalendar:{enabled:true,terms:[{...customCal.terms[0],futureProp:1}]}})),Incompatible);
+  assert.throws(()=>parse(file({...base,academicCalendar:{enabled:true,terms:[{...customCal.terms[0],type:'future'}]}})),Incompatible);
+  const mergedCustom=commit(memory(remoteAdded),file(base),customLocal);
+  assert.deepEqual(mergedCustom.next.academicCalendar,customCal);
+  assert.equal(mergedCustom.next.tasks.length,2);
+  const resetDefault=P.validate({...mergedCustom.next,academicCalendar:AW.defaultCalendar()});
+  const remoteDone=P.validate({...mergedCustom.next,tasks:mergedCustom.next.tasks.map(t=>t.id==='a'?{...t,done:true}:t)});
+  const mergedReset=commit(memory(remoteDone),file(mergedCustom.next),resetDefault);
+  assert.equal(Object.hasOwn(mergedReset.next,'academicCalendar'),false);
+  assert.equal(mergedReset.next.tasks.find(t=>t.id==='a').done,true);
+});

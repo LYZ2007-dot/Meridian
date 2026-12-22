@@ -11,6 +11,9 @@ const DesktopSync = (model=>{
     const input=JSON.parse(text);
     if(input?.version>model.initial().version)throw new Incompatible();
     if(input?.doneStyle!==undefined&&!['check','slash'].includes(input.doneStyle))throw new Incompatible();
+    if(input?.academicCalendar!==undefined&&Array.isArray(input.academicCalendar?.terms)&&
+      input.academicCalendar.terms.some(t=>typeof t?.type==='string'&&!['term','break'].includes(t.type)))
+      throw new Incompatible();
     const plan=model.validate(input);
     // Keep the existing v1 migrations (including removal of old "sample"
     // flags), but don't normalize away fields added by a newer application.
@@ -18,7 +21,11 @@ const DesktopSync = (model=>{
       if(Object.keys(row).some(key=>!Object.hasOwn(normalized,key)&&!optional.includes(key)))
         throw new Incompatible();
     }
-    check(input,plan,['sessions','markers','doneStyle']);
+    check(input,plan,['sessions','markers','doneStyle','academicCalendar']);
+    if(input.academicCalendar!==undefined){
+      check(input.academicCalendar,{enabled:true,terms:[]});
+      input.academicCalendar.terms.forEach(t=>check(t,{name:'',startDate:'',weeks:1,type:'term'}));
+    }
     input.groups?.forEach((g,i)=>check(g,plan.groups[i]));
     input.tasks.forEach((t,i)=>check(t,plan.tasks[i],['sample','incomplete','starred','extendable','progress','deadline']));
     input.sessions?.forEach((s,i)=>{

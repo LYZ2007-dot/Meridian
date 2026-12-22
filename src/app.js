@@ -366,6 +366,20 @@ function timeGrid(){
   const thursday=shift(monday(first),3);
   const weekNum=1+Math.floor(Planner.daysBetween(monday(thursday.slice(0,4)+'-01-04'),thursday)/7);
   $('#weekIndex').textContent=dayCount===7?'W'+String(weekNum).padStart(2,'0'):'';
+  const academic=AcademicWeeks.getAcademicWeek(first,data);
+  const weekBadge=$('#academicWeek');
+  if(academic){
+    weekBadge.hidden=false;
+    weekBadge.textContent=academic.label;
+    weekBadge.title=academic.tooltip;
+    weekBadge.dataset.kind=academic.type;
+    weekBadge.setAttribute('aria-label',academic.tooltip+'，点击管理校历');
+  }else{
+    weekBadge.hidden=true;
+    weekBadge.textContent='';
+    weekBadge.title='';
+    delete weekBadge.dataset.kind;
+  }
   $('#calendar').style.setProperty('--days',dayCount);
   for(const b of $$('#views button')) {
     b.classList.toggle('active',+b.dataset.count===dayCount);

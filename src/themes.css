@@ -91,6 +91,10 @@
 :root[data-theme=clear] .brand strong{font-size:22px;letter-spacing:.2px}
 [data-theme=clear] #dateBtn{font-size:27px;font-weight:685}
 [data-theme=clear] #dateBtn .year{font-weight:465}
+[data-theme=clear] .academic-week{color:#a8332c;background:#fdeceb;border-color:#f6cfc9}
+[data-theme=clear] .academic-week:hover{background:#fbdcd9;border-color:#efb8b0}
+[data-theme=clear] .academic-week[data-kind=break]{color:#2c674f;background:#e8f5ee;border-color:#c5e4d4}
+[data-theme=clear] .academic-week[data-kind=break]:hover{background:#d9eee3;border-color:#aed9c3}
 [data-theme=clear] .nav{background:none;border:0;gap:2px}
 [data-theme=clear] #today{font-weight:530}
 [data-theme=clear] .switch{border-radius:11px;height:36px;padding:3px;background:#f0f0f2}
@@ -152,6 +156,10 @@
 [data-theme=paper] .date-head.is-today b::before{inset:2px -4px -1px -1px;transform:rotate(10deg);border-width:1px;opacity:.64}
 [data-theme=paper] .time-title svg{display:none}
 [data-theme=paper] #weekIndex:not(:empty){display:block;font:italic 15px Georgia;color:#947453;letter-spacing:.07em;border-left:1px solid #d8c9b3;padding:3px 0 3px 16px}
+[data-theme=paper] .academic-week{font:580 13.5px/1 var(--book);letter-spacing:.03em;height:29px;padding:0 11px;border-radius:6px;color:#7d472e;background:#f5ebd9;border:1px solid #dec9a8}
+[data-theme=paper] .academic-week:hover{background:#efe1c7;border-color:#cfb58d}
+[data-theme=paper] .academic-week[data-kind=break]{color:#375e48;background:#e6efe5;border-color:#c5d6c3}
+[data-theme=paper] .academic-week[data-kind=break]:hover{background:#dae8d8;border-color:#b1c8af}
 [data-theme=paper] .column.is-today{background-color:#fdf6e9}
 :root[data-theme=paper] .column::before{opacity:.6}
 [data-theme=paper] .times{font:normal 14px/1 "Cambria","Noto Serif SC",serif}
@@ -202,6 +210,10 @@
 [data-theme=focus] #dateBtn{font:640 21px var(--digits)}
 [data-theme=focus] #dateBtn svg{width:14px}
 [data-theme=focus] #weekIndex:not(:empty){display:block;font:13px var(--mono);color:#55575b;background:#f3f3f4;padding:2px 6px;border:1px solid var(--line);border-radius:4px}
+[data-theme=focus] .academic-week{height:25px;padding:0 8px;border-radius:4px;font-size:12px;font-weight:540;color:#33363b;background:#f2f3f5;border:1px solid #d9dce0}
+[data-theme=focus] .academic-week:hover{background:#e7e9ec;border-color:#c5c9cf}
+[data-theme=focus] .academic-week[data-kind=break]{color:#325746;background:#ebf2ee;border-color:#cadad1}
+[data-theme=focus] .academic-week[data-kind=break]:hover{background:#dfebe4;border-color:#b5cdbf}
 [data-theme=focus] .nav{border:0;padding:0;background:none;gap:0}
 [data-theme=focus] .nav .icon-btn{height:30px;width:28px;border-radius:5px}
 [data-theme=focus] #today{font-size:13px;font-weight:535;padding:0 9px}
@@ -260,13 +272,17 @@
 [data-theme=paper] #windowControls,[data-theme=focus] #windowControls{border-bottom:1px solid var(--line)}
 @media(max-width:1230px){
   :root.desktop .bar .tools{gap:8px;padding:0 10px}
+  :root.desktop .bar .date-cluster{gap:7px}
   :root.desktop .bar #weekIndex{display:none}
+  :root.desktop .bar .academic-week{font-size:12px;height:25px;padding:0 8px;max-width:142px}
   #windowControls{padding-right:4px}
   #windowControls button{width:35px}
   #windowControls:before{margin-right:4px}
 }
 @media(max-width:940px){
   :root.desktop .bar .tools{gap:4px;padding:0 5px}
+  :root.desktop .bar .date-cluster{gap:5px}
+  :root.desktop .bar .academic-week{font-size:11.5px;height:23px;padding:0 6px;max-width:106px}
   #windowControls button{width:32px}
 }
 @media(max-width:760px){
@@ -355,9 +371,11 @@
 @media(max-width:1180px){
   :root:not([data-theme=blue]){--side:248px;--gutter:55px}
   :root:not([data-theme=blue]) .tools{gap:10px;padding:0 15px}
+  :root:not([data-theme=blue]) .date-cluster{gap:8px}
   :root:not([data-theme=blue]) #dateBtn{font-size:22px}
   :root:not([data-theme=blue]) #dateLabel.span-month{font-size:17px}
   :root[data-theme=paper] #weekIndex{display:none}
+  :root:not([data-theme=blue]) .academic-week{font-size:12px;height:25px;padding:0 8px;max-width:146px}
   :root:not([data-theme=blue]) .event{padding-left:7px;padding-right:5px}
   :root:not([data-theme=blue]) #inbox{padding-left:11px;padding-right:11px}
   :root:not([data-theme=blue]) .group-top{margin-left:6px}
@@ -367,6 +385,8 @@
   :root:not([data-theme=blue]) .brand strong{font-size:19px}
   :root:not([data-theme=blue]) #weekIndex,:root[data-theme=focus] #newTask:after{display:none}
   :root:not([data-theme=blue]) .tools{padding:0 9px;gap:4px}
+  :root:not([data-theme=blue]) .date-cluster{gap:5px}
+  :root:not([data-theme=blue]) .academic-week{font-size:11.5px;height:23px;padding:0 6px;max-width:110px}
   :root:not([data-theme=blue]) #dateBtn{font-size:18px}
   :root:not([data-theme=blue]) #dateLabel.span-month{font-size:15px}
   :root[data-theme=paper] #dateLabel .year{font-size:14px}

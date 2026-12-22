@@ -54,6 +54,11 @@
 .menu select{appearance:none;-webkit-appearance:none;background:transparent;color:var(--accent);text-align:right;text-align-last:right;max-width:55%;min-height:44px;text-overflow:ellipsis;overflow:hidden}
 .menu label:has(select)::after{content:"";width:6px;height:6px;border:solid var(--muted);border-width:0 1.5px 1.5px 0;transform:rotate(45deg);margin:-3px 2px 0 0}
 .menu input[type=text]{color:var(--ink);text-align:right;flex:1;outline:none;min-height:44px}
+.menu input[type=date],.menu input[type=number]{color:var(--ink);text-align:right;flex:1;outline:none;min-height:44px}
+.academic-item span{display:flex;flex-direction:column;gap:2px;padding:7px 0}
+.academic-item b{font-weight:560;font-size:15px}
+.academic-item small{font-size:12px;color:var(--muted)}
+[data-action=clearAcademic],[data-action=deleteTerm]{color:var(--danger)}
 .menu button svg:first-child{color:var(--tone,var(--accent))}
 .menu button svg:last-child{color:var(--muted)}
 .menu input[type=checkbox]{appearance:none;-webkit-appearance:none;width:46px;height:28px;position:relative;border-radius:14px;background:var(--line)}
