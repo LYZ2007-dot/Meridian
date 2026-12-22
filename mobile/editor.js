@@ -62,11 +62,16 @@
     const dates = [['day','只定日期'],['time','指定时段']];
     if (!fixedExtension) dates.unshift(['none','待安排']);
 
+    const canSwitch = !id && !groupOnly && !continueTask;
     const form = M.sheet({
       title: continueTask ? '继续安排' : groupOnly ? '编辑整组安排' : id ? '编辑事项' : '新建事项',
       onSubmit: () => save(false),
       onCancel: () => !busy && (!dirty || M.confirm('放弃这次修改？','尚未保存的内容会丢失。','放弃修改')),
       html: `<div class="task-editor">
+        ${canSwitch ? `<div class="te-block te-kind"><div class="te-segment" role="group" aria-label="创建类型">
+          <button type="button" data-entry-kind="task" aria-pressed="true">日程事项</button>
+          <button type="button" data-entry-kind="marker" aria-pressed="false">时间点</button>
+        </div></div>` : ''}
         ${groupOnly ? '' : `<div class="te-block">
           <div class="te-line te-title">
             <input id="titleField" aria-label="事项名称" placeholder="要做什么？" maxlength="300" enterkeyhint="done" value="${esc(t.title)}">
@@ -223,6 +228,10 @@
       update();
     }
     for (const input of all('.te-dates input')) input.oninput = updateTime;
+    for (const b of all('[data-entry-kind="marker"]')) b.onclick = () => {
+      const s = readTime('start');
+      editMarker({day, at: validTime(s) ? s : from, title: $('titleField')?.value || '', allowSwitch: true});
+    };
     for (const b of all('[data-mode]')) b.onclick = () => {
       const next = b.dataset.mode;
       if (next === mode) return;
@@ -435,5 +444,115 @@
     update();
     if (!id && !groupOnly) $('titleField').focus({preventScroll:true});
   }
+
+  function editMarker({id, day = P.columnDate(), at: atSeed, title: titleSeed = '', allowSwitch = false} = {}) {
+    const M = window.Mobile;
+    const {data:plan, icon, esc} = M;
+    const existing = id ? (plan.markers || []).find(m => m.id === id) : null;
+    if (id && !existing) return M.toast('找不到这个时间点');
+    const baseAt = existing ? existing.at : (atSeed || M.defaultTime(day));
+    let selectedColor = (existing ? existing.color : P.DEFAULT_MARKER_COLOR).toLowerCase();
+    let dirty = false, busy = false;
+    const isPreset = c => P.markerColors.some(item => item.color === c);
+    const form = M.sheet({
+      title: existing ? '编辑时间点' : '新建时间点',
+      onSubmit: save,
+      onCancel: () => !busy && (!dirty || M.confirm('放弃这次修改？','尚未保存的内容会丢失。','放弃修改')),
+      html: `<div class="task-editor">
+        ${!existing && allowSwitch ? `<div class="te-block te-kind"><div class="te-segment" role="group" aria-label="创建类型">
+          <button type="button" data-entry-kind="task" aria-pressed="false">日程事项</button>
+          <button type="button" data-entry-kind="marker" aria-pressed="true">时间点</button>
+        </div></div>` : ''}
+        <div class="te-block">
+          <div class="te-line te-title">
+            <input id="titleField" aria-label="时间点标题" placeholder="标记什么时刻？如演唱会开抢" maxlength="300" enterkeyhint="done" value="${esc(existing ? existing.title : titleSeed)}">
+          </div>
+          <div class="te-line te-dates"><span>时刻</span>
+            ${dateInput('markerDate','时间点日期',baseAt.slice(0,10))}${timeInput('markerTime','时间点时刻',baseAt.slice(11))}
+          </div>
+          <p class="te-hint" id="markerNightHint" hidden></p>
+        </div>
+        <div class="te-block te-marker-colors">
+          <p class="te-hint">线条颜色</p>
+          <div class="te-marker-preview" id="markerPreview" style="--marker-color:${selectedColor}" aria-hidden="true">
+            <span class="te-preview-line"></span>
+            <span class="te-preview-tag"><i class="marker-dot"></i><time id="previewClock">${baseAt.slice(11)}</time><span id="previewTitle">${esc((existing ? existing.title : titleSeed).trim() || '时间点预览')}</span></span>
+          </div>
+          <div class="te-swatches">
+            ${P.markerColors.map(c => `<label title="${c.name}"><input type="radio" name="markerColor" value="${c.color}" aria-label="${c.name}" ${selectedColor === c.color ? 'checked' : ''}><i style="--swatch:${c.color}">${icon('Check',16)}</i></label>`).join('')}
+            <label class="te-custom-color${isPreset(selectedColor) ? '' : ' active'}" title="自定义颜色">
+              <input type="color" id="markerCustomColor" aria-label="自定义颜色" value="${selectedColor}">
+              <i style="--swatch:${selectedColor}">${icon('Pencil',14)}</i>
+            </label>
+          </div>
+          <p class="te-hint">仅在时间表上用半透明横线标出，不进入待办，也不占用日程时段。</p>
+        </div>
+        ${existing ? `<button type="button" class="te-block te-action te-alert" id="deleteMarker">${icon('Trash2',18)}删除时间点</button>` : ''}
+      </div>`
+    });
+    const $ = key => form.querySelector('#' + key);
+    const all = s => [...form.querySelectorAll(s)];
+    const titleField = $('titleField'), dateField = $('markerDate'), timeField = $('markerTime');
+    const customInput = $('markerCustomColor'), customWrap = customInput.parentElement;
+    function refresh() {
+      const title = titleField.value.trim();
+      const clk = timeField.value || '00:00';
+      $('markerPreview').style.setProperty('--marker-color', selectedColor);
+      $('previewClock').textContent = clk;
+      $('previewTitle').textContent = title || '时间点预览';
+      customWrap.querySelector('i').style.setProperty('--swatch', selectedColor);
+      customWrap.classList.toggle('active', !isPreset(selectedColor));
+      const d = dateField.value;
+      const night = P.validDate(d) && clk.length === 5 && P.minute(clk) < P.START_MINUTE;
+      $('markerNightHint').hidden = !night;
+      if (night) $('markerNightHint').textContent = '凌晨时刻将显示在 ' + M.pretty(P.columnDate(d + 'T' + clk)) + ' 列的 24:00 下方';
+    }
+    form.querySelector('.task-editor').oninput = () => { dirty = true; refresh(); };
+    for (const radio of all('[name=markerColor]')) radio.onchange = () => {
+      selectedColor = radio.value;
+      customInput.value = selectedColor;
+      dirty = true;
+      refresh();
+    };
+    customInput.oninput = () => {
+      selectedColor = customInput.value.toLowerCase();
+      for (const radio of all('[name=markerColor]')) radio.checked = radio.value === selectedColor;
+      dirty = true;
+      refresh();
+    };
+    for (const b of all('[data-entry-kind="task"]')) b.onclick = () => {
+      const d = dateField.value, clk = timeField.value;
+      const start = P.validDate(d) && clk ? d + 'T' + clk : baseAt;
+      const draft = titleField.value;
+      editTask({day, start});
+      if (draft) form.querySelector('#titleField').value = draft;
+    };
+    async function save() {
+      if (busy) return;
+      if (M.data !== plan) return M.toast('数据有变动，请重新打开');
+      const title = titleField.value.trim();
+      if (!title) { titleField.focus(); return M.toast('请填写时间点名称'); }
+      const d = dateField.value, clk = timeField.value;
+      if (!P.validDate(d) || !clk) { dateField.focus(); return M.toast('请填写有效日期和时刻'); }
+      const marker = {id: existing ? existing.id : P.id(), title, at: d + 'T' + clk, color: selectedColor};
+      busy = true;
+      try {
+        if (!await M.change(P.putMarker(plan, marker), existing ? '已更新时间点' : '已添加时间点')) return;
+        M.close();
+        M.locate({start: marker.at, id: marker.id});
+      } finally { busy = false; }
+    }
+    if (existing) $('deleteMarker').onclick = async () => {
+      if (busy) return;
+      if (!await M.confirm('删除时间点？', '将删除时间点「' + existing.title + '」。', '删除')) return;
+      busy = true;
+      try {
+        if (await M.change(P.removeMarker(plan, existing.id), '已删除时间点')) M.close();
+      } finally { busy = false; }
+    };
+    refresh();
+    if (!existing) titleField.focus({preventScroll:true});
+  }
   window.editTask = editTask;
+  window.editMarker = editMarker;
 })();

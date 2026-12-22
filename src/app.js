@@ -4,9 +4,9 @@ const $$ = (s,root=document) => [...root.querySelectorAll(s)];
 const icon = (name,size=18) => `<svg viewBox="0 0 24 24" width="${size}" height="${size}" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" fill="none" aria-hidden="true">${ICONS[name]}</svg>`;
 for(const el of $$('[data-i]')) el.innerHTML=icon(el.dataset.i);
 const esc = s => String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const {dateKey,dateObj,shift,monday,validDate,time,minute,stamp,nowKey,blank,toPoint,offset,duration,scheduled,unscheduled,missed,validate,layout,placeBlocks,conflicts,initial}=Planner;
+const {dateKey,dateObj,shift,monday,validDate,time,minute,stamp,nowKey,blank,blankMarker,toPoint,offset,duration,scheduled,unscheduled,missed,validate,layout,placeBlocks,conflicts,initial}=Planner;
 const {START_MINUTE,columnDate,columnPoint,columnOffset,columnLabel,scrollMinute}=Planner;
-const {outcome,withOutcome,deadlineAt,deadlineState,doneStyle}=Planner;
+const {outcome,withOutcome,deadlineAt,deadlineState,doneStyle,markerColors,DEFAULT_MARKER_COLOR}=Planner;
 const isSlashDone=()=>doneStyle(data)==='slash';
 const marks={unmarked:'未标记',done:'已完成',incomplete:'没完成'};
 const markIcons={unmarked:'Circle',done:'Check',incomplete:'X'};
@@ -31,6 +31,8 @@ function deadlineNote(t){
 }
 const detail = t => [t.title,slotText(slotFor(t)),deadlineText(t),t.location,t.notes].filter(Boolean).join('\n');
 const byId = id => data.tasks.find(t=>t.id===id);
+const markerById = id => (data.markers||[]).find(m=>m.id===id);
+const markerText = m => m.at.slice(0,4)+'年'+pretty(m.at)+' '+clock(m.at);
 const mobile = matchMedia('(max-width: 760px)');
 const storeKey='shiyu.planner.v1';
 let nativeStore, readFailed=false, raw=null, data, lastSaved='', saveFailure='';
@@ -294,9 +296,9 @@ function toggleQuick(k){
   renderSide(); $('#quickForm input')?.focus();
 }
 const titleLine=()=>Math.ceil(data.titleSize*1.25);
-// Only move the secondary text. The card edges and the deadline must stay on their real times.
+// Only move the secondary text. The card edges, deadlines and markers must stay on their real times.
 function fitAroundDeadlines(card,note){
-  const labels=$$('.deadline-caption',card.parentElement);
+  const labels=$$('.deadline-caption,.marker-caption',card.parentElement).sort((a,b)=>a.offsetTop-b.offsetTop);
   if(!labels.length)return;
   const bottom=note?.style.visibility==='visible'?note.offsetTop+3:card.clientHeight-2;
   let shift=0;
@@ -376,48 +378,96 @@ function timeGrid(){
   alignDayColumns();
   showNow();
 }
-// Deadline ink never reserves a time slot or changes the layout of meetings.
+// Deadline and time-marker ink never reserve a time slot or change the layout of meetings.
 function deadlineLines(day,blocks){
   const start=columnPoint(day,0),end=columnPoint(day,1440);
-  const scale=data.zoom/60;
-  const groups=new Map();
+  const scale=data.zoom/60,limit=1440*scale;
+  const dueGroups=new Map();
   for(const task of data.tasks){
     const at=deadlineAt(task.deadline);
     if(!at||at<start||at>=end||outcome(task)!=='unmarked')continue;
-    if(!groups.has(at))groups.set(at,[]);
-    groups.get(at).push(task);
+    if(!dueGroups.has(at))dueGroups.set(at,[]);
+    dueGroups.get(at).push(task);
   }
-  const captions=[],rules=[];
-  for(const at of [...groups.keys()].sort()){
-    const minute=columnOffset(at,day), y=minute*scale;
-    rules.push(`<div class="deadline-line" data-at="${at}" style="top:${y}px" aria-hidden="true"></div>`);
-    // Keep the line exact. Put its caption on the less crowded side of the line.
-    const spots=[y-22,y+3].filter(top=>top>=0&&top+19<=1440*scale&&
-      !captions.some(c=>Math.abs(c.top-top)<21));
-    const cost=top=>blocks.reduce((sum,b)=>{
-      if(top+19<=b.start*scale||top>=b.end*scale)return sum;
-      const offset=top-b.start*scale-titleLine()-10;
-      if(offset<0)return sum+8;
-      if(offset<20)return sum+5;
-      if(b.t.location&&offset<36)return sum+3;
-      return sum+(b.t.deadline&&top+19>b.end*scale-24?4:1);
-    },0);
-    if(spots.length){
-      const top=spots.sort((a,b)=>cost(a)-cost(b))[0];
-      captions.push({top,minute,items:groups.get(at)});
+  const entries=[
+    ...[...dueGroups.entries()].map(([at,items])=>({kind:'deadline',at,items})),
+    ...(data.markers||[]).filter(m=>m.at>=start&&m.at<end).map(marker=>({kind:'marker',at:marker.at,marker}))
+  ].sort((a,b)=>a.at.localeCompare(b.at)||(a.kind===b.kind?0:a.kind==='deadline'?-1:1));
+  const occupied=[],dueCaptions=[],markerCaptions=[],rules=[];
+  const cost=top=>blocks.reduce((sum,b)=>{
+    if(top+19<=b.start*scale||top>=b.end*scale)return sum;
+    const off=top-b.start*scale-titleLine()-10;
+    if(off<0)return sum+8;
+    if(off<20)return sum+5;
+    if(b.t.location&&off<36)return sum+3;
+    return sum+(b.t.deadline&&top+19>b.end*scale-24?4:1);
+  },0);
+  const freeSpots=candidates=>candidates.filter(top=>top>=0&&top+19<=limit&&!occupied.some(c=>Math.abs(c.top-top)<21));
+  const pickSpot=(y,tiers)=>{
+    for(const tier of tiers){
+      const spots=freeSpots(tier);
+      if(spots.length)return spots.sort((a,b)=>cost(a)-cost(b))[0];
+    }
+    return null;
+  };
+  for(const entry of entries){
+    const min=columnOffset(entry.at,day), y=min*scale;
+    if(entry.kind==='deadline'){
+      rules.push(`<div class="deadline-line" data-at="${entry.at}" style="top:${y}px" aria-hidden="true"></div>`);
+      // Keep the line exact. Put its caption on the less crowded side of the line.
+      const top=pickSpot(y,[[y-22,y+3]]);
+      if(top!==null){
+        dueCaptions.push({top,minute:min,items:entry.items});
+        occupied.push({top});
+      }else if(dueCaptions.length){
+        dueCaptions.at(-1).items.push(...entry.items);
+      }else{
+        const alt=pickSpot(y,[[y-43,y+24],[y-64,y+45]]);
+        const finalTop=alt!==null?alt:Math.max(0,Math.min(limit-19,y-22));
+        dueCaptions.push({top:finalTop,minute:min,items:entry.items});
+        occupied.push({top:finalTop});
+      }
     }else{
-      captions.at(-1).items.push(...groups.get(at));
+      const m=entry.marker;
+      rules.push(`<div class="marker-line" data-marker-id="${m.id}" data-at="${m.at}" style="top:${y}px;--marker-color:${m.color}" aria-hidden="true"></div>`);
+      const top=pickSpot(y,[[y-22,y+3],[y-43,y+24],[y-64,y+45]]);
+      if(top!==null){
+        markerCaptions.push({top,minute:min,items:[m]});
+        occupied.push({top});
+      }else if(markerCaptions.length){
+        markerCaptions.at(-1).items.push(m);
+      }else{
+        const fallback=Math.max(0,Math.min(limit-19,y-22));
+        markerCaptions.push({top:fallback,minute:min,items:[m]});
+        occupied.push({top:fallback});
+      }
     }
   }
-  return rules.join('')+captions.map(({top,minute,items})=>{
+  const near=top=>blocks.some(b=>top+19>b.start*scale&&top<Math.min(b.start*scale+56,b.end*scale));
+  return rules.join('')+dueCaptions.map(({top,minute:min,items})=>{
     const first=items[0], more=items.length-1;
     const label=items.map(t=>deadlineText(t)+' · '+t.title).join('\n');
     const action=more?`data-due-day="${day}"`:`data-edit="${first.id}"`;
-    const nearControls=blocks.some(b=>top+19>b.start*scale&&top<Math.min(b.start*scale+56,b.end*scale));
-    return `<button class="deadline-caption${nearControls?' near-controls':''}" style="top:${top}px" ${action} title="${esc(label)}" aria-label="${esc(label)}">
-      <time>${columnLabel(minute)}</time><span>${esc(first.title)}</span>${more?`<b>+${more}</b>`:'<em>截止</em>'}
+    return `<button class="deadline-caption${near(top)?' near-controls':''}" style="top:${top}px" ${action} title="${esc(label)}" aria-label="${esc(label)}">
+      <time>${columnLabel(min)}</time><span>${esc(first.title)}</span>${more?`<b>+${more}</b>`:'<em>截止</em>'}
+    </button>`;
+  }).join('')+markerCaptions.map(({top,minute:min,items})=>{
+    const first=items[0], more=items.length-1;
+    const label=items.map(m=>markerText(m)+' · '+m.title).join('\n');
+    const action=more?`data-markers-day="${day}"`:`data-marker="${first.id}"`;
+    return `<button class="marker-caption${near(top)?' near-controls':''}" style="top:${top}px;--marker-color:${first.color}" ${action} title="${esc(label)}" aria-label="${esc(label)}">
+      <i class="marker-dot" aria-hidden="true"></i><time>${columnLabel(min)}</time><span>${esc(first.title)}</span>${more?`<b>+${more}</b>`:''}
     </button>`;
   }).join('');
+}
+function showMarker(m){
+  const day=columnDate(m.at), off=columnOffset(m.at,day);
+  if(!days.includes(day))jump(day,dayCount,off);
+  else{
+    const y=off*data.zoom/60;
+    if(y<scrollArea.scrollTop+20||y>scrollArea.scrollTop+scrollArea.clientHeight-30)
+      scrollArea.scrollTop=Math.max(0,y-scrollArea.clientHeight*0.35);
+  }
 }
 function alignDayColumns(){
   const width=scrollArea.offsetWidth-scrollArea.clientWidth;

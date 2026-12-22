@@ -252,3 +252,39 @@ test('完成标记样式默认绿色对勾并兼容旧数据，切换为斜线�
   assert.equal(P.doneStyle(fallback),'check');
   assert.equal(Object.hasOwn(fallback,'doneStyle'),false);
 });
+test('时间点标记独立保存、支持默认紫与自定义色、凌晨时段换算并兼容旧版无 markers 数据',()=>{
+  const base=P.initial();
+  assert.equal(Object.hasOwn(base,'markers'),false);
+  assert.deepEqual(P.validate({...base,markers:[]}),base);
+  const concert=P.blankMarker('2026-12-18T12:00');
+  assert.equal(concert.color,P.DEFAULT_MARKER_COLOR);
+  const night={id:'m-night',title:' 凌晨抢票 ',at:'2026-12-19T01:30',color:'#2D6EC4'};
+  const untinted={id:'m-default',title:'默认紫色',at:'2026-12-18T15:30'};
+  const plan=P.validate(P.putMarker(P.putMarker(base,night),untinted));
+  assert.equal(plan.markers.length,2);
+  assert.deepEqual(plan.markers[0],{id:'m-night',title:'凌晨抢票',at:'2026-12-19T01:30',color:'#2d6ec4'});
+  assert.deepEqual(plan.markers[1],{id:'m-default',title:'默认紫色',at:'2026-12-18T15:30',color:P.DEFAULT_MARKER_COLOR});
+  assert.equal(P.columnDate(plan.markers[0].at),'2026-12-18');
+  assert.equal(P.columnOffset(plan.markers[0].at,'2026-12-18'),1170);
+  // 编辑与删除
+  const edited=P.validate(P.putMarker(plan,{...plan.markers[0],title:'演唱会开抢',color:'#c24782'}));
+  assert.equal(edited.markers.length,2);
+  assert.equal(edited.markers[0].title,'演唱会开抢');
+  assert.equal(edited.markers[0].color,'#c24782');
+  const afterRemoveOne=P.validate(P.removeMarker(edited,'m-night'));
+  assert.deepEqual(afterRemoveOne.markers.map(m=>m.id),['m-default']);
+  const afterRemoveAll=P.validate(P.removeMarker(afterRemoveOne,'m-default'));
+  assert.equal(Object.hasOwn(afterRemoveAll,'markers'),false);
+  // 校验非法输入
+  const valid={id:'ok1',title:'有效',at:'2026-12-18T10:00',color:'#7d4ec2'};
+  assert.throws(()=>P.validate({...base,markers:'bad'}));
+  for(const bad of [
+    {id:''},{id:'bad id'},{title:'   '},{at:'2026-12-18'},{at:'2026-02-29T10:00'},
+    {at:'2026-12-18T24:00'},{color:'purple'},{color:'#123'},{color:''},{color:123}
+  ]){
+    assert.throws(()=>P.validate({...base,markers:[{...valid,...bad}]}));
+  }
+  assert.throws(()=>P.validate({...base,markers:[valid,valid]}));
+  const t=item(540,600);
+  assert.throws(()=>P.validate({...base,tasks:[t],markers:[{...valid,id:t.id}]}));
+});

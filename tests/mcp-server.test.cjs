@@ -95,3 +95,24 @@ test('MCP preserves doneStyle setting across writes and accepts legacy plans wit
   await call('undo_last_change',{revision:marked.revision});
   assert.equal(JSON.parse(fs.readFileSync(file,'utf8')).doneStyle,'slash');
 });
+test('MCP preserves time markers across writes & undo, and rejects unknown marker fields', async t=>{
+  const {call,raw,dir,file} = await fixture(t);
+  fs.mkdirSync(dir,{recursive:true});
+  const markers = [
+    {id:'m-concert',title:'演唱会开抢',at:'2026-12-18T12:00',color:'#7d4ec2'},
+    {id:'m-night',title:'凌晨抢票',at:'2026-12-19T00:45',color:'#c24782'}
+  ];
+  const initialPlan = P.validate({...P.initial(),markers});
+  fs.writeFileSync(file,JSON.stringify(initialPlan));
+  const created = await call('create_task',{title:'下午会议',start:'2026-12-18T11:00',end:'2026-12-18T13:00'});
+  assert.deepEqual(JSON.parse(fs.readFileSync(file,'utf8')).markers,markers);
+  const updated = await call('update_task',{taskId:created.task.id,location:'A301',revision:created.revision});
+  assert.deepEqual(JSON.parse(fs.readFileSync(file,'utf8')).markers,markers);
+  await call('undo_last_change',{revision:updated.revision});
+  assert.deepEqual(JSON.parse(fs.readFileSync(file,'utf8')).markers,markers);
+  // Unknown field inside markers must block overwrite.
+  const futureBody = JSON.stringify({...initialPlan,markers:[{...markers[0],futureFlag:true}]});
+  fs.writeFileSync(file,futureBody);
+  assert.ok((await raw('create_task',{title:'禁止覆写'})).isError);
+  assert.equal(fs.readFileSync(file,'utf8'),futureBody);
+});

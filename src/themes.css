@@ -52,7 +52,7 @@
 :root:not([data-theme=blue]) .task-text b{font-weight:470}
 :root:not([data-theme=blue]) .grip{display:none}
 :root:not([data-theme=blue]) .small-edit{background:var(--wash);color:var(--ink-soft)}
-:root:not([data-theme=blue]) :is(.task-text small,#saveInfo,#helpBtn,#settingsBtn,#allNum,#undo){color:var(--ink-soft)}
+:root:not([data-theme=blue]) :is(.task-text small,#saveInfo,#helpBtn,#settingsBtn,#allNum,#undo,#newMarker){color:var(--ink-soft)}
 :root:not([data-theme=blue]) .task-text small{font-weight:400}
 :root:not([data-theme=blue]) #allBtn{color:var(--ink);border-top-color:var(--line);font-weight:520}
 :root:not([data-theme=blue]) .savebar{height:58px}

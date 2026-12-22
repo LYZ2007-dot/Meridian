@@ -105,3 +105,32 @@ test('完成标记样式支持兼容解析、并发合并与未知值保护',()=
   assert.equal(Object.hasOwn(mergedCheck.next,'doneStyle'),false);
   assert.equal(mergedCheck.next.tasks.find(t=>t.id==='a').done,true);
 });
+test('时间点支持兼容解析、独立字段并发合并、冲突保护与未知字段拒绝',()=>{
+  const m1={id:'m1',title:'演唱会开抢',at:'2026-12-18T12:00',color:'#7d4ec2'};
+  const m2={id:'m2',title:'放票提醒',at:'2026-12-19T00:30',color:'#2d6ec4'};
+  const base=P.validate({...plan(task('a')),markers:[m1]});
+  assert.deepEqual(parse(file({...plan(task('a')),markers:[]})),plan(task('a')));
+  assert.deepEqual(parse(file(base)),base);
+  assert.throws(()=>parse(file({...base,markers:[{...m1,futureKey:1}]})),Incompatible);
+  // 本地改色 + 远端改标题并新增另一时间点与任务，自动合并
+  const localColor=P.validate(P.putMarker(base,{...m1,color:'#1f8a7d'}));
+  const remoteEdit=P.validate({...P.putMarker(P.putMarker(base,{...m1,title:'抢票开始'}),m2),tasks:[task('remote'),task('a')]});
+  const merged=commit(memory(remoteEdit),file(base),localColor);
+  assert.equal(merged.next.tasks.length,2);
+  assert.deepEqual(merged.next.markers,[
+    {id:'m1',title:'抢票开始',at:'2026-12-18T12:00',color:'#1f8a7d'},
+    m2
+  ]);
+  // 同一时间点同字段修改或编辑 vs 删除触发冲突
+  const localTitle=P.validate(P.putMarker(base,{...m1,title:'本地标题'}));
+  const localDelete=P.validate(P.removeMarker(base,'m1'));
+  const store=memory(remoteEdit);
+  assert.throws(()=>commit(store,file(base),localTitle),Conflict);
+  assert.throws(()=>commit(store,file(base),localDelete),Conflict);
+  assert.equal(store.text,file(remoteEdit));
+  // 仅本地删除时间点，远端改任务 -> 合并后删除时间点且保留远端任务改动
+  const remoteTaskOnly=P.validate({...base,tasks:[task('a',{done:true})]});
+  const deleted=commit(memory(remoteTaskOnly),file(base),localDelete);
+  assert.equal(Object.hasOwn(deleted.next,'markers'),false);
+  assert.equal(deleted.next.tasks[0].done,true);
+});

@@ -25,6 +25,7 @@
       if(t.deadline&&P.outcome(t)==='unmarked')mark(P.columnDate(P.deadlineAt(t.deadline)),3);
     }
     for(const s of M.data.sessions||[])markSlot(s,s.items.length?groups.get(tasks.get(s.items[0].taskId).color).tone:8);
+    for(const m of M.data.markers||[])if(between(m.at,from,to))mark(P.columnDate(m.at),m.color);
     return dots;
   }
   function dayButtons(first,n,month){
@@ -34,7 +35,7 @@
         aria-label="${pretty(d)} 周${days[i%7]}" aria-pressed="${S.day===d}" ${!label(d)?'aria-current="date"':''}
         ${P.validDate(d)?'':'disabled'}>
         ${month?'':'<span>'+days[i%7]+'</span>'}<b>${+d.slice(8)}</b>
-        <small>${[...(dots.get(d)||[])].slice(0,3).map(tone=>`<i style="background:var(--tone-${tone})"></i>`).join('')}</small>
+        <small>${[...(dots.get(d)||[])].slice(0,3).map(tone=>`<i style="background:${typeof tone==='number'?'var(--tone-'+tone+')':tone}"></i>`).join('')}</small>
       </button>`).join('');
   }
   function calendar(month=S.day.slice(0,7)){
@@ -84,15 +85,28 @@
     return `<div class="joint" data-id="${t.id}">${shared?`<button data-joint="${t.id}">${icon('ListChecks',16)}<span>${esc(t.title||'一起安排')} · ${t.items.length} 项</span>${icon('Pencil',15)}</button>`:''}
       ${t.items.map(i=>member(tasks.get(i.taskId),t,i.progress)).join('')}</div>`;
   }
-  function list(blocks,due){
+  function list(blocks,due,markers){
     const all=blocks.map(({t,start,end})=>({t,start,end}));
     for(const t of due)all.push({t,start:P.columnOffset(P.deadlineAt(t.deadline),S.day),deadline:true});
+    for(const m of markers)all.push({m,start:P.columnOffset(m.at,S.day),marker:true});
     all.sort((a,b)=>a.start-b.start);
     const now=P.nowKey(),ranges=P.conflicts(blocks);
-    return '<div class="day-list">'+all.map(({t,start,end,deadline})=>{
-      const live=!deadline&&between(now,t.start,t.end),next=start>1080;
-      const conflict=!deadline&&ranges.filter(r=>r.start<end&&r.end>start);
+    return '<div class="day-list">'+all.map(({t,m,start,end,deadline,marker})=>{
+      const live=!deadline&&!marker&&between(now,t.start,t.end),next=start>1080;
+      const conflict=!deadline&&!marker&&ranges.filter(r=>r.start<end&&r.end>start);
       const startLabel=P.columnLabel(start);
+      if(marker){
+        return `<section class="moment marker" data-at="${start}" data-id="${m.id}" style="--marker-color:${m.color}">
+          <div class="time-col">
+            <time>${startLabel}</time>
+            <small>时间点</small>
+            ${next?'<em>次日</em>':''}
+          </div>
+          <div class="event-wrap">
+            <button data-marker="${m.id}" class="marker-row"><i class="marker-dot" aria-hidden="true"></i><span>${esc(m.title)}</span></button>
+          </div>
+        </section>`;
+      }
       return `<section class="moment${deadline?' due':''}${live?' live':''}" data-at="${start}" data-id="${t.id}">
         <div class="time-col">
           <time>${startLabel}</time>
@@ -113,6 +127,11 @@
     return M.data.tasks.filter(t=>t.deadline&&P.outcome(t)==='unmarked'&&between(P.deadlineAt(t.deadline),from,to))
       .sort((a,b)=>P.deadlineAt(a.deadline).localeCompare(P.deadlineAt(b.deadline)));
   }
+  function markersOn(day){
+    const from=P.columnPoint(day,0),to=P.columnPoint(day,1440);
+    return (M.data.markers||[]).filter(m=>between(m.at,from,to))
+      .sort((a,b)=>a.at.localeCompare(b.at)||a.id.localeCompare(b.id));
+  }
   function showDeadlines(){
     const form=M.sheet({title:pretty(S.day)+'截止',action:'',html:
       '<div class="menu">'+dueOn(S.day).map(t=>{
@@ -122,22 +141,70 @@
     for(const b of form.querySelectorAll('[data-due-item]'))
       b.onclick=()=>editTask({id:b.dataset.dueItem,day:S.day});
   }
-  function deadlineLines(due,scale){
-    // Keep every line at its exact minute. Only the tappable captions are combined.
-    const captions=[],lines=new Set();
-    for(const task of due){
-      const at=P.columnOffset(P.deadlineAt(task.deadline),S.day);
-      const y=at*scale,top=Math.max(0,y-32),previous=captions.at(-1);
-      lines.add(y);
-      if(previous&&top-previous.top<36)previous.extra++;
-      else captions.push({at,top,task,extra:0});
+  function showMarkers(){
+    const form=M.sheet({title:pretty(S.day)+'时间点',action:'',html:
+      '<div class="menu">'+markersOn(S.day).map(m=>{
+        const at=P.columnOffset(m.at,S.day);
+        return `<button type="button" data-marker-item="${m.id}" style="--marker-color:${m.color}"><i class="marker-dot" aria-hidden="true"></i><time>${at>1080?'次日 ':''}${P.columnLabel(at)}</time><span>${esc(m.title)}</span>${icon('ChevronRight',16)}</button>`;
+      }).join('')+'</div>'});
+    for(const b of form.querySelectorAll('[data-marker-item]'))
+      b.onclick=()=>editMarker({id:b.dataset.markerItem,day:S.day});
+  }
+  function deadlineLines(due,markers,scale){
+    // Keep every line at its exact minute. Coordinate deadline and marker captions to avoid collisions.
+    const limit=1440*scale;
+    const dueCaps=[],markerCaps=[],dueLineYs=new Set(),markerRules=[],occupied=[];
+    const entries=[
+      ...due.map(task=>({kind:'deadline',at:P.deadlineAt(task.deadline),task})),
+      ...markers.map(marker=>({kind:'marker',at:marker.at,marker}))
+    ].sort((a,b)=>a.at.localeCompare(b.at)||(a.kind===b.kind?0:a.kind==='deadline'?-1:1));
+    const pick=(y,tiers)=>{
+      for(const tier of tiers){
+        const found=tier.find(top=>top>=0&&top+31<=limit&&!occupied.some(o=>Math.abs(o-top)<34));
+        if(found!==undefined)return found;
+      }
+      return null;
+    };
+    for(const entry of entries){
+      const at=P.columnOffset(entry.at,S.day),y=at*scale;
+      if(entry.kind==='deadline'){
+        dueLineYs.add(y);
+        const prev=dueCaps.at(-1);
+        const top=Math.max(0,y-32);
+        if(prev&&top-prev.top<36){
+          prev.extra++;
+        }else{
+          const spot=pick(y,[[top,y+4],[y-66,y+38]]);
+          const finalTop=spot!==null?spot:top;
+          dueCaps.push({at,top:finalTop,task:entry.task,extra:0});
+          occupied.push(finalTop);
+        }
+      }else{
+        const m=entry.marker;
+        markerRules.push(`<i class="marker-line" data-marker-id="${m.id}" data-at="${m.at}" style="top:${y}px;--marker-color:${m.color}" aria-hidden="true"></i>`);
+        const spot=pick(y,[[Math.max(0,y-32),y+4],[y-66,y+38]]);
+        if(spot!==null){
+          markerCaps.push({at,top:spot,marker:m,extra:0});
+          occupied.push(spot);
+        }else if(markerCaps.length){
+          markerCaps.at(-1).extra++;
+        }else{
+          const fallback=Math.max(0,Math.min(limit-31,y-32));
+          markerCaps.push({at,top:fallback,marker:m,extra:0});
+          occupied.push(fallback);
+        }
+      }
     }
-    return [...lines].map(y=>`<i class="deadline-line" style="top:${y}px"></i>`).join('')+
-      captions.map(({at,top,task,extra})=>`<button class="due-label" style="top:${top}px" ${extra?'data-dues':'data-edit="'+task.id+'"'}>
+    return [...dueLineYs].map(y=>`<i class="deadline-line" style="top:${y}px"></i>`).join('')+
+      markerRules.join('')+
+      dueCaps.map(({at,top,task,extra})=>`<button class="due-label" style="top:${top}px" ${extra?'data-dues':'data-edit="'+task.id+'"'}>
         <time>${P.columnLabel(at)}</time><span>${esc(task.title)}</span><strong>${extra?'+'+extra:'截止'}</strong>
+      </button>`).join('')+
+      markerCaps.map(({at,top,marker:m,extra})=>`<button class="marker-label" style="top:${top}px;--marker-color:${m.color}" ${extra?'data-markers':'data-marker="'+m.id+'"'}>
+        <i class="marker-dot" aria-hidden="true"></i><time>${P.columnLabel(at)}</time><span>${esc(m.title)}</span>${extra?'<strong>+'+extra+'</strong>':''}
       </button>`).join('');
   }
-  function timeline(scheduled,due){
+  function timeline(scheduled,due,markers){
     const scale=(M.data.zoom+22)/60,height=1440*scale;
     const blocks=P.layout(scheduled,S.day);
     const placed=P.placeBlocks(blocks,{scale,minHeight:40,compactHeight:20,inset:1,gap:1});
@@ -161,7 +228,7 @@
         </button>`;
       }).join('')}
       ${P.conflicts(blocks).map(r=>`<i class="conflict-range" style="top:${r.start*scale}px;height:${(r.end-r.start)*scale}px"></i>`).join('')}
-      ${deadlineLines(due,scale)}
+      ${deadlineLines(due,markers,scale)}
       ${now>=0&&now<1440?`<div id="now" style="top:${now*scale}px"><span>${short(P.nowKey())}</span></div>`:''}
       </div><small class="next-day">次日 06:00</small></div></div>`;
   }
@@ -180,6 +247,7 @@
       <p>${pending?'有 '+pending+' 件待办还没定时间':'没定时间的事，可以先记在待办里。'}</p>
       <div class="actions">${pending?'<button data-pending>安排待办</button>':'<button data-note>记待办</button>'}
         <button data-new>${icon('Plus',17)}新建日程</button></div>
+      <button class="inline-button add-marker" data-new-marker>${icon('Bookmark',16)}添加时间点</button>
     </div>`;
   }
   function agenda(){
@@ -189,6 +257,7 @@
     const scheduled=[...M.data.tasks,...slots.filter(s=>!s.day)];
     const blocks=P.layout(scheduled,day);
     const due=dueOn(day);
+    const markers=markersOn(day);
     const count=loose.length+blocks.length;
     $('#tools').innerHTML=`<button id="pickMonth">${day.slice(0,4)} 年 ${+day.slice(5,7)} 月 ${icon('ChevronDown',15)}</button>`;
     $('#top').innerHTML=`<div class="weekbar">
@@ -206,8 +275,9 @@
     $('#nextWeek').onclick=()=>M.goDay(P.shift(S.day,7));
     $('#today').onclick=()=>M.goDay(P.columnDate());
     const dayOnly=loose.length?`<section class="loose"><h3>当天清单</h3>${loose.map(s=>card(s)).join('')}</section>`:'';
-    $('#view').innerHTML=dayOnly+(S.grid?timeline(scheduled,due):count||due.length?list(blocks,due):empty())+
-      (!S.grid&&(count||due.length)?`<button class="inline-button add-line" data-new>${icon('Plus',17)}添加日程</button>`:'');
+    const hasItems=count||due.length||markers.length;
+    $('#view').innerHTML=dayOnly+(S.grid?timeline(scheduled,due,markers):hasItems?list(blocks,due,markers):empty())+
+      (!S.grid&&hasItems?`<div class="agenda-foot"><button class="inline-button add-line" data-new>${icon('Plus',17)}添加日程</button><button class="inline-button add-line add-marker" data-new-marker>${icon('Bookmark',16)}添加时间点</button></div>`:'');
   }
   function scrollAgenda(range){
     const view=$('#view');
@@ -225,5 +295,5 @@
       view.scrollTop=row?Math.max(0,view.scrollTop+row.getBoundingClientRect().top-view.getBoundingClientRect().top-22):0;
     }
   }
-  Object.assign(M,{agenda,scrollAgenda,showDeadlines});
+  Object.assign(M,{agenda,scrollAgenda,showDeadlines,showMarkers});
 })(Mobile,Planner);

@@ -219,3 +219,22 @@ test('无效输入和重复续排不改动原计划',()=>{
   for (const [name,args] of bad) assert.throws(()=>f.run(name,args),name);
   assert.deepEqual(f.plan,original);
 });
+
+test('MCP 读写日程时完整保留时间点，且时间点不占用空档或触发冲突',()=>{
+  const markers = [
+    {id:'mk1',title:'演唱会开抢',at:day+'T14:30',color:'#7d4ec2'},
+    {id:'mk2',title:'凌晨抢号',at:P.shift(day,1)+'T01:15',color:'#1f8a7d'}
+  ];
+  const f = fixture({...P.initial(),markers});
+  assert.equal(f.run('check_conflicts',at(840,900)).available,true);
+  assert.deepEqual(f.run('find_free_time',at(840,900)).slots,[{...at(840,900),minutes:60}]);
+  const created = f.run('create_task',{title:'项目例会',...at(840,960)});
+  assert.deepEqual(f.plan.markers,markers);
+  assert.equal(f.run('check_conflicts',at(840,960)).conflicts.length,0);
+  f.run('update_task',{taskId:created.task.id,location:'会议室'});
+  assert.deepEqual(f.plan.markers,markers);
+  f.run('set_outcome',{taskId:created.task.id,outcome:'done'});
+  assert.deepEqual(f.plan.markers,markers);
+  f.run('delete_task',{taskId:created.task.id});
+  assert.deepEqual(f.plan.markers,markers);
+});

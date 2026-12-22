@@ -100,7 +100,7 @@ function openEditor(task=null,startTime=null,endTime=null,occurrence) {
     </div>
     <div class="group-select">${data.groups.map(g=>`<label class="c${g.tone}" title="${esc(g.name)}"><input type="radio" name="color" value="${g.id}" ${t.color===g.id?'checked':''}><span>${icon(g.icon,16)}<em>${esc(g.name)}</em></span></label>`).join('')}</div>
     <div class="form-mode"><button type="button" data-timed="0">${icon('Inbox',16)}放在待办</button>
-      <button type="button" data-timed="1">${icon('CalendarDays',16)}排进时间表</button></div>
+      <button type="button" data-timed="1">${icon('CalendarDays',16)}排进时间表</button>${task?'':`<button type="button" data-timed="marker">${icon('Bookmark',16)}时间点</button>`}</div>
     <div id="extensionOptions" hidden>
       <label><input type="checkbox" id="extendable" ${source||t.extendable===true?'checked':''}>可延长</label>
       <span id="extensionHint">可以另选一天接着做</span>
@@ -189,7 +189,15 @@ function openEditor(task=null,startTime=null,endTime=null,occurrence) {
     $('#startDate').disabled=!timed;
     $('#timing .date-line span').textContent=undatedHours()?'日期':'开始';
   }
-  for(const btn of $$('[data-timed]',editor))btn.onclick=()=>mode(!!+btn.dataset.timed);
+  for(const btn of $$('[data-timed]',editor))btn.onclick=()=>{
+    if(btn.dataset.timed==='marker'){
+      const date=$('#startDate').value, clockVal=$('#startTime').value;
+      const at=validDate(date)&&clockVal?date+'T'+clockVal:a;
+      openMarkerEditor(null,at,true,$('#titleField').value);
+      return;
+    }
+    mode(!!+btn.dataset.timed);
+  };
   for(const el of [extend,onlyDay,...$$('[name=outcome]',form)])el.onchange=()=>mode(timed);
   mode(timed);
   function readRange(){
@@ -231,10 +239,123 @@ function openEditor(task=null,startTime=null,endTime=null,occurrence) {
       if(slot)showSlot(slot);
     }else if(folded.delete(result.color))renderSide();
   }
-  editor.showModal();
+  if(!editor.open)editor.showModal();
   $('.group-select input:checked',editor)?.parentElement.scrollIntoView({block:'nearest'});
   $('#titleField').focus();
   if(task) $('#titleField').setSelectionRange(t.title.length,t.title.length);
+}
+function openMarkerEditor(marker=null,atTime=null,allowSwitch=false,initialTitle=''){
+  const m=marker||blankMarker(atTime||stamp(days.includes(columnDate())?columnDate():weekDay,Math.max(9,data.startHour)*60));
+  const titleVal=marker?marker.title:initialTitle;
+  let selectedColor=(m.color||DEFAULT_MARKER_COLOR).toLowerCase();
+  const isPreset=c=>markerColors.some(item=>item.color===c);
+  editor.innerHTML=`<form id="markerForm">
+    ${titleBar(marker?'编辑时间点':'新建时间点')}
+    <div class="title-row">
+      <input id="titleField" class="title-field" aria-label="时间点标题" placeholder="标记什么时刻？如演唱会开抢" required maxlength="300" autocomplete="off" value="${esc(titleVal)}">
+    </div>
+    ${!marker&&allowSwitch?`<div class="form-mode"><button type="button" data-switch-task="0">${icon('Inbox',16)}放在待办</button>
+      <button type="button" data-switch-task="1">${icon('CalendarDays',16)}排进时间表</button>
+      <button type="button" class="active" data-timed="marker">${icon('Bookmark',16)}时间点</button></div>`:''}
+    <div class="marker-timing">
+      <div class="date-line"><span>时刻</span><input aria-label="时间点日期" type="date" id="markerDate" required min="1900-01-01" max="2199-12-31" value="${m.at.slice(0,10)}"><input aria-label="时间点时刻" type="time" id="markerTime" required value="${clock(m.at)}"></div>
+      <p class="marker-hint" id="markerNightHint" hidden></p>
+    </div>
+    <fieldset class="marker-palette">
+      <legend>线条颜色</legend>
+      <div class="marker-preview" id="markerPreview" style="--marker-color:${selectedColor}" aria-hidden="true">
+        <span class="marker-preview-line"></span>
+        <span class="marker-preview-tag"><i class="marker-dot"></i><time id="previewClock">${clock(m.at)}</time><span id="previewTitle">${esc(titleVal.trim()||'时间点预览')}</span></span>
+      </div>
+      <div class="marker-swatches">
+        ${markerColors.map(c=>`<label title="${c.name}"><input type="radio" name="markerColor" value="${c.color}" aria-label="${c.name}" ${selectedColor===c.color?'checked':''}><i style="--swatch:${c.color}">${icon('Check',15)}</i></label>`).join('')}
+        <label class="marker-custom${isPreset(selectedColor)?'':' active'}" title="自定义颜色">
+          <input type="color" id="markerCustomColor" aria-label="自定义颜色" value="${selectedColor}">
+          <i style="--swatch:${selectedColor}">${icon('Pencil',13)}</i>
+        </label>
+      </div>
+    </fieldset>
+    <p class="marker-note">仅在时间表上用半透明横线标出，不进入左侧待办，也不占用日程时段。</p>
+    <div class="actions">
+      ${marker?`<button type="button" class="icon-btn danger" title="删除时间点" aria-label="删除时间点" id="deleteMarker">${icon('Trash2')}</button>`:''}
+      <div class="grow"></div>
+      <button type="button" class="secondary" data-close>取消</button>
+      <button class="primary" type="submit">保存</button>
+    </div>
+  </form>`;
+  const form=$('#markerForm'), dateField=$('#markerDate'), timeField=$('#markerTime');
+  const titleField=$('#titleField'), customInput=$('#markerCustomColor'), customWrap=customInput.parentElement;
+  function refreshPreview(){
+    const t=titleField.value.trim();
+    const clk=timeField.value||'00:00';
+    $('#markerPreview').style.setProperty('--marker-color',selectedColor);
+    $('#previewClock').textContent=clk;
+    $('#previewTitle').textContent=t||'时间点预览';
+    $('i',customWrap).style.setProperty('--swatch',selectedColor);
+    customWrap.classList.toggle('active',!isPreset(selectedColor));
+    const d=dateField.value;
+    const isNight=validDate(d)&&clk.length===5&&minute(clk)<START_MINUTE;
+    $('#markerNightHint').hidden=!isNight;
+    if(isNight)$('#markerNightHint').textContent='凌晨时刻将显示在 '+pretty(columnDate(d+'T'+clk))+' 列的 24:00 下方';
+  }
+  for(const radio of $$('[name=markerColor]',form))radio.onchange=()=>{
+    selectedColor=radio.value;
+    customInput.value=selectedColor;
+    refreshPreview();
+  };
+  customInput.oninput=()=>{
+    selectedColor=customInput.value.toLowerCase();
+    for(const radio of $$('[name=markerColor]',form))radio.checked=radio.value===selectedColor;
+    refreshPreview();
+  };
+  titleField.oninput=()=>{titleField.setCustomValidity('');refreshPreview();};
+  dateField.oninput=timeField.oninput=refreshPreview;
+  for(const btn of $$('[data-switch-task]',form))btn.onclick=()=>{
+    const d=dateField.value, clk=timeField.value;
+    const start=validDate(d)&&clk?d+'T'+clk:m.at;
+    const end=toPoint(start.slice(0,10),minute(clock(start))+60);
+    const draft=titleField.value;
+    openEditor(null,btn.dataset.switchTask==='1'?start:null,btn.dataset.switchTask==='1'?end:null);
+    if(draft){$('#titleField').value=draft;$('#titleField').setSelectionRange(draft.length,draft.length);}
+  };
+  if(marker)$('#deleteMarker').onclick=()=>{
+    confirmAction('删除时间点？','将删除时间点「'+marker.title+'」。','删除',()=>{
+      if(change(Planner.removeMarker(data,marker.id),'已删除时间点'))editor.close();
+    });
+  };
+  form.onsubmit=e=>{
+    e.preventDefault();
+    const title=titleField.value.trim();
+    if(!title){titleField.setCustomValidity('请填写时间点名称');titleField.reportValidity();return;}
+    const d=dateField.value, clk=timeField.value;
+    if(!validDate(d)||!clk)return;
+    const nextMarker={id:m.id,title,at:d+'T'+clk,color:selectedColor};
+    if(!change(Planner.putMarker(data,nextMarker),marker?'已更新时间点':'已添加时间点'))return;
+    editor.close();
+    showMarker(nextMarker);
+  };
+  refreshPreview();
+  if(!editor.open)editor.showModal();
+  titleField.focus();
+  if(titleVal)titleField.setSelectionRange(titleVal.length,titleVal.length);
+}
+function openDayMarkers(day){
+  const start=columnPoint(day,0),end=columnPoint(day,1440);
+  const items=(data.markers||[]).filter(m=>m.at>=start&&m.at<end).sort((a,b)=>a.at.localeCompare(b.at));
+  editor.innerHTML=`${titleBar(pretty(day)+' 时间点')}
+    <div class="marker-day-list">${items.map(m=>{
+      const off=columnOffset(m.at,day);
+      return `<button type="button" data-pick-marker="${m.id}" style="--marker-color:${m.color}">
+        <i class="marker-dot"></i><time>${off>1080?'次日 ':''}${columnLabel(off)}</time><span>${esc(m.title)}</span>${icon('ChevronRight',16)}
+      </button>`;
+    }).join('')}</div>
+    <div class="actions"><button type="button" class="secondary" id="addMarkerHere">${icon('Plus',15)}新增时间点</button><div class="grow"></div><button type="button" class="primary" data-close>关闭</button></div>`;
+  for(const btn of $$('[data-pick-marker]',editor))btn.onclick=()=>{
+    const found=markerById(btn.dataset.pickMarker);
+    if(found)openMarkerEditor(found);
+  };
+  $('#addMarkerHere').onclick=()=>openMarkerEditor(null,stamp(day,Math.max(9,data.startHour)*60));
+  if(!editor.open)editor.showModal();
 }
 function openLibrary(dueDay=''){
   library.dataset.dueDay=dueDay;
@@ -332,7 +453,8 @@ $('#importFile').onchange=async e=>{
     if(file.size>20*1024*1024)throw Error();
     const text=await file.text();
     const incoming=nativeStore?DesktopSync.parse(text):validate(JSON.parse(text));
-    confirmAction('恢复备份？','备份中有 '+incoming.tasks.length+' 条事项，将替换当前的 '+data.tasks.length+' 条记录。需要时可点击撤销。','恢复',()=>{
+    const extra=incoming.markers?.length?'和 '+incoming.markers.length+' 个时间点':'';
+    confirmAction('恢复备份？','备份中有 '+incoming.tasks.length+' 条事项'+extra+'，将替换当前的 '+data.tasks.length+' 条记录。需要时可点击撤销。','恢复',()=>{
       $('#settings').close();
       if(change(incoming,'已恢复备份',true,true))scrollStart();
     });
@@ -355,6 +477,7 @@ function openHelp(){
     <p><b>取消一次</b>把卡片或其中一行拖回左侧，或双击可延长事项，点垃圾桶后选「只取消这次」。其他安排会保留。误操作可按 Ctrl + Z 撤销。</p>
     <p><b>截止时间</b>新建或编辑时点「添加截止时间」。只填日期就按当天 24:00 截止。未安排的事项也能设置，改动日程不会改变截止时间。</p>
     <p><b>看截止线</b>半透明红线标在截止时刻，可穿过日程。点右侧的小字查看事项，多项挤在一起时可点开查看当列清单。标记完成情况后，红线会收起。按 Ctrl + K 选择「截止时间」可按先后查看。</p>
+    <p><b>时间点标记</b>点顶栏书签图标（或按 M、右键点击时间表、或在新建时切到「时间点」）可在具体时刻画一条半透明横线，默认紫色且支持自选颜色。横线直接覆盖在日程上方，不占用时段，也不放进左侧待办或标记完成。点线上标签即可编辑或删除。</p>
     <p><b>调整或编辑</b>拖动日程中间可移动，拖上、下边缘可改变起止时间。双击卡片编辑详情，触屏可轻点，长按后拖动。</p>
     <p><b>遇到冲突</b>重叠时段用斜纹标记。将鼠标放在卡片上可查看完整内容，点击日期可看单日。</p>
     <p><b>标记结果</b>绿勾表示已完成，红叉表示没完成且不再跟进。两种标记都会把事项从左侧待办移除，已安排的日程保留在原位。设置中可切换「绿色对勾」或「绿色斜线」完成样式。按 Ctrl + K 打开「全部事项」，清除标记即可恢复到待办。</p>

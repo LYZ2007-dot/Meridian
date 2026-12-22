@@ -25,7 +25,7 @@
         ${pref('新建时段间隔','step',{5:'5 分钟',15:'15 分钟',30:'30 分钟'})}
         <label><span>显示已过时间的待办</span><input type="checkbox" id="showOverdue" ${M.data.showOverdue?'checked':''}></label>
       </div>
-      <p class="menu-label">本机数据 · ${M.data.tasks.length} 件事项</p>
+      <p class="menu-label">本机数据 · ${M.data.tasks.length} 件事项${M.data.markers?.length?' · '+M.data.markers.length+' 个时间点':''}</p>
       <div class="menu">
         ${row('export','导出 JSON 备份','Download',M.locked)}
         ${row('import','导入备份','Upload')}
@@ -86,8 +86,9 @@
     try{parsed=JSON.parse(raw.replace(/^\uFEFF/,''));}
     catch{toast('无法识别这份 JSON 备份，原数据未变');return;}
     try{plan=P.validate(parsed);}catch(e){toast(e.message);return;}
+    const markerNote=plan.markers?.length?'、'+plan.markers.length+' 个时间点':'';
     if(!await M.confirm(previous?'恢复上一版？':'导入备份？',
-      '将用备份中的 '+plan.tasks.length+' 件事项和 '+plan.groups.length+' 个分组替换本机现有数据。',previous?'恢复':'替换并导入'))return;
+      '将用备份中的 '+plan.tasks.length+' 件事项'+markerNote+'和 '+plan.groups.length+' 个分组替换本机现有数据。',previous?'恢复':'替换并导入'))return;
     if(await M.change(plan,previous?'已恢复上一版':'已导入备份',{restore:true})){
       S.folded.clear();S.query='';S.filter='any';
       close();M.render(true);

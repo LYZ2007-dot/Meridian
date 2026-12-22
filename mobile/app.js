@@ -37,13 +37,16 @@
     const d=b.dataset;
     if(d.tab){S.tab=d.tab;render(true);}
     if(b.id==='add'||'new' in d)openNew(S.tab==='agenda');
+    if('newMarker' in d)editMarker({day:S.day,at:M.defaultTime(),allowSwitch:true});
     if('note' in d)openNew(false);
     if('pending' in d)M.pickPending();
     if(d.day)goDay(d.day);
     if(d.display){S.grid=d.display==='grid';render(true);}
     if(d.edit)editTask({id:d.edit,day:S.day,sessionId:d.slot===''?null:d.slot});
+    if(d.marker)editMarker({id:d.marker,day:S.day});
     if(d.joint)editTask({sessionId:d.joint,day:S.day});
     if('dues' in d)M.showDeadlines();
+    if('markers' in d)M.showMarkers();
     if(d.check)M.toggle(d.check);
     if(d.group){S.folded.delete(+d.group);editTask({group:+d.group,day:S.day});}
     if(d.action==='groups')M.manageGroups();

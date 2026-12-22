@@ -3,6 +3,16 @@
 const Planner = (() => {
   const DEFAULT_THEME='paper';
   const DEFAULT_DONE_STYLE='check';
+  const DEFAULT_MARKER_COLOR='#7d4ec2';
+  const markerColors=[
+    {color:'#7d4ec2',name:'紫罗兰'},
+    {color:'#2d6ec4',name:'靛蓝'},
+    {color:'#1f8a7d',name:'青绿'},
+    {color:'#c97b18',name:'琥珀'},
+    {color:'#c24782',name:'玫粉'},
+    {color:'#8d5a3b',name:'暖棕'}
+  ];
+  const validHexColor=c=>typeof c==='string'&&/^#[0-9a-fA-F]{6}$/.test(c);
   const doneStyle=p=>p?.doneStyle==='slash'?'slash':DEFAULT_DONE_STYLE;
   // "color" on existing tasks is the stable group ID. Styling is independent of order.
   const groupTones={0:'松绿',1:'暖金',2:'陶红',4:'天蓝',5:'丁香',6:'青碧',7:'蔷薇',8:'岩灰'};
@@ -29,6 +39,7 @@ const Planner = (() => {
   const nowKey = (d = new Date()) => stamp(dateKey(d), d.getHours()*60 + d.getMinutes());
   const id = () => (globalThis.crypto?.randomUUID?.() || Date.now().toString(36) + Math.random().toString(36).slice(2));
   const blank = () => ({id:id(), title:'', location:'', notes:'', start:null, end:null, duration:60, color:0, done:false});
+  const blankMarker = (at = nowKey()) => ({id:id(), title:'', at, color:DEFAULT_MARKER_COLOR});
   const toPoint = (day,m) => stamp(shift(day, Math.floor(m/1440)), ((m%1440)+1440)%1440);
   const offset = (s, day) => daysBetween(day,s.slice(0,10))*1440+minute(s.slice(11));
   const duration = (a,b) => offset(b, a.slice(0,10))-minute(a.slice(11));
@@ -132,7 +143,17 @@ const Planner = (() => {
       const range=dateOnly?{day:s.day}:{start:s.start,end:s.end};
       return {id:s.id,title:s.title.trim(),...range,items};
     });
-    return {version:1,tasks,...(sessions.length?{sessions}:{}),groups,showOverdue:data.showOverdue!==false,zoom:[44,60,84].includes(data.zoom)?data.zoom:60,
+    if(data.markers!==undefined&&!Array.isArray(data.markers))throw Error('时间点格式有误。');
+    const markerIds=new Set();
+    const markers=(data.markers||[]).map(m=>{
+      const color=m?.color===undefined?DEFAULT_MARKER_COLOR:m.color;
+      if(!m||typeof m.id!=='string'||!/^[a-zA-Z0-9_-]{1,80}$/.test(m.id)||ids.has(m.id)||sessionIds.has(m.id)||markerIds.has(m.id)||
+         typeof m.title!=='string'||!m.title.trim()||m.title.length>300||
+         !validStamp(m.at)||!validHexColor(color))throw Error('时间点名称、时刻或颜色有误。');
+      markerIds.add(m.id);
+      return {id:m.id,title:m.title.trim(),at:m.at,color:color.toLowerCase()};
+    });
+    return {version:1,tasks,...(sessions.length?{sessions}:{}),...(markers.length?{markers}:{}),groups,showOverdue:data.showOverdue!==false,zoom:[44,60,84].includes(data.zoom)?data.zoom:60,
       theme:['clear','paper','focus','blue'].includes(data.theme)?data.theme:DEFAULT_THEME,
       ...(data.doneStyle==='slash'?{doneStyle:'slash'}:{}),
       titleSize:[16,18,20,22].includes(data.titleSize)?data.titleSize:18,
@@ -244,6 +265,18 @@ const Planner = (() => {
     return {...plan,sessions:sessions.some(s=>s.id===session.id)
       ?sessions.map(s=>s.id===session.id?session:s):[...sessions,session]};
   }
+  function putMarker(plan,marker){
+    const markers=plan.markers||[];
+    return {...plan,markers:markers.some(m=>m.id===marker.id)
+      ?markers.map(m=>m.id===marker.id?marker:m):[...markers,marker]};
+  }
+  function removeMarker(plan,markerId){
+    const markers=(plan.markers||[]).filter(m=>m.id!==markerId);
+    const next={...plan};
+    if(markers.length)next.markers=markers;
+    else delete next.markers;
+    return next;
+  }
   // Detach just one appearance. The rest of a shared block retains its time and identity.
   function detach(plan,source,taskId){
     const items=source.items.filter(i=>i.taskId!==taskId);
@@ -302,8 +335,9 @@ const Planner = (() => {
   function initial() {
     return {version:1,tasks:[],groups:defaultGroups(),showOverdue:true,zoom:60,theme:DEFAULT_THEME,titleSize:18,step:15,startHour:8};
   }
-  return {dateKey,dateObj,shift,daysBetween,monday,validDate,time,minute,stamp,nowKey,id,blank,toPoint,offset,duration,scheduled,unscheduled,missed,validate,layout,placeBlocks,conflicts,initial,
+  return {dateKey,dateObj,shift,daysBetween,monday,validDate,time,minute,stamp,nowKey,id,blank,blankMarker,toPoint,offset,duration,scheduled,unscheduled,missed,validate,layout,placeBlocks,conflicts,initial,
     START_MINUTE,columnDate,columnPoint,columnOffset,columnLabel,scrollMinute,outcome,withOutcome,deadlineAt,deadlineState,missedAt,doneStyle,groupTones,groupSymbols,removeGroup,
+    DEFAULT_MARKER_COLOR,markerColors,validHexColor,putMarker,removeMarker,
     nextSlot,putSession,removeTask,arrangeTask,moveMember,cancelPlacement};
 })();
 if (typeof module==='object') module.exports=Planner;

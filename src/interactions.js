@@ -276,6 +276,8 @@ document.addEventListener('click',e=>{
   else if(d.done)toggleDone(d.done);
   else if(d.incomplete)toggleDone(d.incomplete,'incomplete');
   else if(d.edit)openEditor(byId(d.edit));
+  else if(d.marker){const m=markerById(d.marker);if(m)openMarkerEditor(m);}
+  else if(d.markersDay)openDayMarkers(d.markersDay);
   else if(d.openSession)openEditor(sessionById(d.openSession));
   else if(d.dueDay)openLibrary(d.dueDay);
   else if(d.locateDeadline){
@@ -313,6 +315,7 @@ document.addEventListener('keydown',e=>{
   if(modifier&&key==='z'){e.preventDefault();undo();}
   else if(modifier&&key==='k'){e.preventDefault();openLibrary();}
   else if(!modifier&&!e.altKey&&key==='n'){e.preventDefault();openEditor();}
+  else if(!modifier&&!e.altKey&&key==='m'){e.preventDefault();openMarkerEditor(null,null,true);}
   else if(key==='enter'&&e.target.dataset.id)editCard(e.target);
   else if(!modifier&&key==='arrowright')movePage(1);
   else if(!modifier&&key==='arrowleft')movePage(-1);
@@ -321,7 +324,18 @@ $('#today').onclick=()=>{jump(columnDate());scrollStart();};
 $('#prev').onclick=()=>movePage(-1);
 $('#next').onclick=()=>movePage(1);
 $('#undo').onclick=undo;
+$('#newMarker').onclick=()=>openMarkerEditor(null,null,true);
 $('#newTask').onclick=()=>openEditor();
+grid.addEventListener('contextmenu',e=>{
+  if(drag?.active||$('dialog[open]')||e.target.closest('.marker-caption,.deadline-caption'))return;
+  const col=e.target.closest('.column');
+  if(!col)return;
+  const p=pointAt(e.clientX,e.clientY);
+  if(!p)return;
+  e.preventDefault();
+  const snapped=clamp(Math.round(p.minute/data.step)*data.step,0,1440-data.step);
+  openMarkerEditor(null,columnPoint(p.day,snapped),true);
+});
 $('#allBtn').onclick=$('#searchBtn').onclick=()=>openLibrary();
 $('#settingsBtn').onclick=$('#saveInfo').onclick=openSettings;
 $('#helpBtn').onclick=openHelp;

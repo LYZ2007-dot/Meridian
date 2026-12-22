@@ -78,6 +78,33 @@ h2{font-size:20px}
 .deadline-options{display:flex;align-items:center;justify-content:space-between;gap:5px;margin:-5px 0 0 52px;font-size:12px;color:var(--ink-soft,var(--muted))}
 .deadline-options button{padding:4px 0}
 #deadlineConflict{margin-left:52px;font-size:13px}
+.marker-timing{margin-top:16px}
+.marker-hint{font-size:12px;color:var(--ink-soft,var(--muted));margin:-3px 0 0 52px}
+.marker-palette{border:none;margin:16px 0 0;padding:0;min-width:0}
+.marker-palette legend{padding:0;font-size:14px;color:var(--ink-soft,var(--muted));margin-bottom:10px}
+.marker-preview{position:relative;height:38px;border:1px solid var(--line);border-radius:10px;background:color-mix(in srgb,var(--wash,var(--soft)) 55%,var(--page,white));margin-bottom:12px;overflow:hidden}
+.marker-preview-line{position:absolute;left:10px;right:10px;top:24px;height:3px;border-radius:3px;background:color-mix(in srgb,var(--marker-color,#7d4ec2) 46%,transparent)}
+.marker-preview-tag{position:absolute;right:12px;top:4px;max-width:calc(100% - 24px);height:19px;display:inline-flex;align-items:center;gap:4px;padding:0 5px 0 4px;border-radius:4px;background:color-mix(in srgb,var(--page,white) 92%,transparent);color:color-mix(in srgb,var(--marker-color,#7d4ec2) 78%,#1e1714);font:560 12px/19px "Noto Sans SC","Microsoft YaHei UI",sans-serif}
+.marker-preview-tag time{font-size:11px;font-weight:540}
+.marker-preview-tag span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.marker-swatches{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.marker-swatches label{position:relative;cursor:pointer;display:inline-flex}
+.marker-swatches input{position:absolute;opacity:0;inset:0;width:100%;height:100%;cursor:pointer}
+.marker-swatches i{width:32px;height:32px;border-radius:50%;display:grid;place-items:center;color:white;background:var(--swatch);box-shadow:inset 0 0 0 1px #00000018;transition:transform .12s}
+.marker-swatches label:hover i{transform:scale(1.06)}
+.marker-swatches input[type=radio]+i svg{stroke-width:3;opacity:0}
+.marker-swatches input[type=radio]:checked+i svg{opacity:1}
+.marker-swatches input[type=radio]:checked+i,.marker-custom.active i{box-shadow:0 0 0 2px var(--page,white),0 0 0 4px var(--swatch)}
+.marker-swatches input:focus-visible+i{outline:2px solid var(--accent);outline-offset:3px}
+.marker-custom i{background:conic-gradient(from 45deg,#7d4ec2,#2d6ec4,#1f8a7d,#c97b18,#c24782,#7d4ec2)}
+.marker-custom.active i{background:var(--swatch)}
+.marker-note{font-size:12px;color:var(--ink-soft,var(--muted));margin-top:14px;line-height:1.6}
+.marker-day-list{max-height:48dvh;overflow:auto;border-top:1px solid var(--line)}
+.marker-day-list button{width:100%;display:flex;align-items:center;justify-content:flex-start;gap:9px;padding:11px 4px;border-bottom:1px solid var(--line);font-size:14px;color:var(--ink)}
+.marker-day-list button:hover{background:var(--wash,var(--soft))}
+.marker-day-list time{font:560 13px var(--digits);color:color-mix(in srgb,var(--marker-color,#7d4ec2) 78%,#1e1714);flex:none}
+.marker-day-list span{flex:1;min-width:0;text-align:left;overflow:hidden;text-overflow:ellipsis}
+.marker-day-list svg{color:var(--ink-soft,var(--muted));flex:none}
 .field{border:1px solid #dde5e7;border-radius:10px;padding:10px 12px;color:var(--muted);margin:12px 0}
 .field input,.field textarea{width:100%;padding:0;resize:vertical;color:var(--ink)}
 .field.notes{align-items:flex-start}
@@ -154,7 +181,7 @@ dialog p{font-size:14px;line-height:1.8;color:#52676e;overflow-wrap:anywhere}
   #dateBtn{font-size:17px}
   .nav .icon-btn{width:25px}
   .switch button{min-width:30px;padding:0 5px}
-  #undo{width:27px}
+  #undo,#newMarker{width:27px}
   .date-head{flex-direction:column;gap:1px;font-size:12px}
   .date-head b{font-size:20px;width:32px;height:32px;border-radius:11px}
   .task-text b{font-size:14px}
@@ -177,14 +204,15 @@ dialog p{font-size:14px;line-height:1.8;color:#52676e;overflow-wrap:anywhere}
   body #sidebar{display:none}
   body.show-side #sidebar{display:flex;position:fixed;z-index:72;inset:0 auto 0 0;width:min(86vw,344px);box-shadow:18px 0 70px #183f4322}
   body.show-side #mobileCover{display:block;position:fixed;z-index:71;inset:0;background:#26343845}
-  .tools{display:grid;grid-template-columns:auto 1fr auto auto;grid-template-rows:42px 34px;padding:8px 10px;gap:3px 8px}
+  .tools{display:grid;grid-template-columns:auto 1fr auto auto auto;grid-template-rows:42px 34px;padding:8px 10px;gap:3px 8px}
   #dateBtn{justify-content:start;gap:4px;font-size:17px}
   #undo{grid-row:1;grid-column:3;width:34px}
-  #newTask{grid-row:1;grid-column:4;height:34px;padding:0 8px}
+  #newMarker{grid-row:1;grid-column:4;width:34px}
+  #newTask{grid-row:1;grid-column:5;height:34px;padding:0 8px}
   .nav{grid-row:2;grid-column:1/3;justify-self:start;gap:4px}
   .nav .icon-btn{width:34px}
   #today,.switch{height:31px}
-  #views{grid-row:2;grid-column:3/5;justify-self:end}
+  #views{grid-row:2;grid-column:3/6;justify-self:end}
   .switch button{min-width:38px;font-size:12px}
   .tools .grow{display:none}
   .weekhead{height:61px}
@@ -201,7 +229,7 @@ dialog p{font-size:14px;line-height:1.8;color:#52676e;overflow-wrap:anywhere}
   #titleField{font-size:19px}
   .date-line{gap:7px;grid-template-columns:32px minmax(0,1.35fr) minmax(0,1fr);font-size:13px}
   .date-line input{padding:3px;font-size:14px;appearance:none}
-  .deadline-options,#deadlineConflict{margin-left:0}
+  .deadline-options,#deadlineConflict,.marker-hint{margin-left:0}
   #length{margin-left:39px}
   #editor,#library,dialog{padding:18px}
   .group-select{gap:4px}

@@ -18,13 +18,14 @@ const DesktopSync = (model=>{
       if(Object.keys(row).some(key=>!Object.hasOwn(normalized,key)&&!optional.includes(key)))
         throw new Incompatible();
     }
-    check(input,plan,['sessions','doneStyle']);
+    check(input,plan,['sessions','markers','doneStyle']);
     input.groups?.forEach((g,i)=>check(g,plan.groups[i]));
     input.tasks.forEach((t,i)=>check(t,plan.tasks[i],['sample','incomplete','starred','extendable','progress','deadline']));
     input.sessions?.forEach((s,i)=>{
       check(s,plan.sessions[i],['start','end']);
       s.items.forEach((item,j)=>check(item,plan.sessions[i].items[j],['progress']));
     });
+    input.markers?.forEach((m,i)=>check(m,plan.markers[i]));
     return plan;
   }
   function choose(base,local,disk){
@@ -43,35 +44,37 @@ const DesktopSync = (model=>{
     for(const key of keys)result[key]=choose(base[key],local[key],disk[key]);
     return result;
   }
-  function rows(base=[],local=[],disk=[],tasks=false){
+  function rows(base=[],local=[],disk=[],kind='session'){
     const index=list=>new Map(list.map(row=>[row.id,row]));
     const a=index(base), b=index(local), c=index(disk);
-    // Desktop creates tasks at the top and appends new sessions at the end.
-    const first=tasks?[...b.keys()].filter(id=>!a.has(id)):[];
+    // Desktop creates tasks at the top and appends new sessions/markers at the end.
+    const first=kind==='task'?[...b.keys()].filter(id=>!a.has(id)):[];
     const ids=new Set([...first,...c.keys(),...b.keys()]);
+    const bundles=kind==='task'
+      ?[['done','incomplete'],['start','end','duration','extendable','progress']]
+      :kind==='session'?[['day','start','end']]:[];
     const result=[];
     for(const id of ids){
       const before=a.get(id), mine=b.get(id), theirs=c.get(id);
-      // An edit vs. a deletion must never resurrect a deleted task, nor delete
+      // An edit vs. a deletion must never resurrect a deleted item, nor delete
       // someone else's edits. A range and an outcome each change as one unit.
       const row=before&&mine&&theirs
-        ?fields(before,mine,theirs,tasks
-          ?[['done','incomplete'],['start','end','duration','extendable','progress']]
-          :[['day','start','end']])
+        ?fields(before,mine,theirs,bundles)
         :choose(before,mine,theirs);
       if(row)result.push(row);
     }
     return result;
   }
   function merge(base,local,disk){
-    const settings=({tasks,sessions,...rest})=>rest;
+    const settings=({tasks,sessions,markers,...rest})=>rest;
     const next=fields(settings(base),settings(local),settings(disk));
-    next.tasks=rows(base.tasks,local.tasks,disk.tasks,true);
-    next.sessions=rows(base.sessions,local.sessions,disk.sessions);
+    next.tasks=rows(base.tasks,local.tasks,disk.tasks,'task');
+    next.sessions=rows(base.sessions,local.sessions,disk.sessions,'session');
+    next.markers=rows(base.markers,local.markers,disk.markers,'marker');
     // A concurrent group removal or session edit can break a reference even
     // when no single field conflicted.
     try{return model.validate(next);}
-    catch{throw new Conflict('分组、事项或共用时段有冲突，无法自动合并。');}
+    catch{throw new Conflict('分组、事项、共用时段或时间点有冲突，无法自动合并。');}
   }
   function commit(store,raw,local,replace=false){
     let expected=raw, next=local, disk;

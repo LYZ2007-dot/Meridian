@@ -190,6 +190,8 @@ h1,h2,h3,.brand{font-family:var(--serif)}
 }
 .moment.live .time-col :is(time,em),.moment.due .time-col :is(time,small){color:var(--accent)}
 .moment.live .time-col::after,.moment.due .time-col::after{background:var(--accent);border-color:var(--accent)}
+.moment.marker .time-col :is(time,small){color:color-mix(in srgb,var(--marker-color,#7d4ec2) 82%,#211915)}
+.moment.marker .time-col::after{background:var(--marker-color,#7d4ec2);border-color:var(--marker-color,#7d4ec2)}
 .event-wrap{padding-left:8px}
 .agenda-item{position:relative;display:flex;align-items:stretch;background:var(--wash);
   border-left:3px solid var(--tone);border-radius:4px 12px 12px 4px;overflow:hidden}
@@ -209,8 +211,13 @@ h1,h2,h3,.brand{font-family:var(--serif)}
 .cutoff{margin-top:6px;min-height:38px;color:var(--danger);font-size:14px;text-align:left;
   display:flex;align-items:center;gap:6px;width:100%;border-bottom:1px dashed currentColor}
 .cutoff em{margin-left:auto}
+.marker-row{margin-top:6px;min-height:38px;color:color-mix(in srgb,var(--marker-color,#7d4ec2) 82%,#1e1714);font-size:14px;font-weight:560;text-align:left;
+  display:flex;align-items:center;gap:7px;width:100%;padding:0 2px;border-bottom:3px solid color-mix(in srgb,var(--marker-color,#7d4ec2) 46%,transparent)}
+.marker-row span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .clash{display:flex;gap:5px;align-items:center;font-size:12px;color:var(--danger);padding:6px 0 0 2px}
-.add-line{margin:10px auto}
+.agenda-foot{display:flex;align-items:center;justify-content:center;gap:14px;flex-wrap:wrap;margin-top:10px}
+.add-line{margin:0}
+.day-empty .add-marker{margin-top:10px;border:0;min-width:0;font-size:14px;color:var(--muted)}
 .day-empty{
   display:flex;flex-direction:column;justify-content:center;align-items:center;
   min-height:86%;padding:15px 0;text-align:center
@@ -233,7 +240,7 @@ h1,h2,h3,.brand{font-family:var(--serif)}
 .next-day{position:absolute;top:100%;padding-top:5px;width:100%;border-top:1px solid var(--line);font-size:13px;color:var(--muted)}
 .track{position:absolute;inset:0 4px 0 50px;pointer-events:none}
 .track button{pointer-events:auto}
-.block{position:absolute;background:var(--wash);border-left:3px solid var(--tone);border-radius:4px 8px 8px 4px;
+.block{position:absolute;z-index:1;background:var(--wash);border-left:3px solid var(--tone);border-radius:4px 8px 8px 4px;
   text-align:left;display:flex;flex-direction:column;overflow:hidden;padding:3px 8px}
 .block b,.block small{flex:none;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .block b{font:640 var(--task-size)/1.3 var(--serif)}
@@ -252,15 +259,20 @@ h1,h2,h3,.brand{font-family:var(--serif)}
 [data-done-style=check] .block .done-stamp{right:6px;bottom:4px;height:min(66%,42px);max-width:56%;stroke-width:5px}
 [data-done-style=check] .block.tight .done-stamp{right:4px;bottom:2px;height:78%;stroke-width:2.5px}
 [data-theme=paper][data-done-style=check] .done-stamp{transform:rotate(-4deg)}
-.conflict-range{position:absolute;right:-2px;width:4px;background:repeating-linear-gradient(135deg,#bd6749 0 2px,transparent 2px 4px)}
-#now,.deadline-line{position:absolute;border-top:1px solid var(--danger);width:100%}
+.conflict-range{position:absolute;right:-2px;width:4px;z-index:2;background:repeating-linear-gradient(135deg,#bd6749 0 2px,transparent 2px 4px)}
+#now,.deadline-line{position:absolute;border-top:1px solid var(--danger);width:100%;z-index:4;pointer-events:none}
 #now span{position:absolute;right:100%;top:-11px;background:var(--danger);color:white;border-radius:5px;padding:2px 4px;font-size:12px}
 .deadline-line{border-top-style:dashed}
-.due-label{position:absolute;right:0;background:var(--surface);padding:5px 7px;z-index:1;
-  display:flex;align-items:center;gap:5px;color:var(--danger);font-size:13px;border-radius:6px;
+.marker-line{position:absolute;left:0;right:0;height:3px;border-radius:3px;transform:translateY(-50%);pointer-events:none;z-index:4;background:color-mix(in srgb,var(--marker-color,#7d4ec2) 46%,transparent)}
+.due-label,.marker-label{position:absolute;right:0;background:color-mix(in srgb,var(--surface) 94%,transparent);padding:5px 7px;z-index:5;
+  display:flex;align-items:center;gap:5px;font-size:13px;border-radius:6px;
   max-width:74%;white-space:nowrap;min-height:31px;box-shadow:0 1px 2px #5d382418}
-.due-label span{overflow:hidden;text-overflow:ellipsis}
+.due-label{color:var(--danger)}
+.marker-label{color:color-mix(in srgb,var(--marker-color,#7d4ec2) 78%,#1e1714);font-weight:550}
+.marker-dot{width:7px;height:7px;border-radius:50%;flex:none;background:var(--marker-color,#7d4ec2);opacity:.85}
+.due-label span,.marker-label span{overflow:hidden;text-overflow:ellipsis}
 [data-due-item] time{color:var(--danger);font-size:14px}
+[data-marker-item] time{color:color-mix(in srgb,var(--marker-color,#7d4ec2) 82%,#1e1714);font-size:14px}
 @media(max-width:365px){
   .weekbar{grid-template-columns:19px repeat(7,minmax(0,1fr)) 19px}
   .heading{gap:7px}
@@ -432,6 +444,21 @@ h1,h2,h3,.brand{font-family:var(--serif)}
 #teChoices span{flex:1;min-width:0;overflow-wrap:anywhere}
 #teChoices small{color:var(--muted);max-width:32%;text-overflow:ellipsis;white-space:nowrap;overflow:hidden}
 #teChoices svg{color:var(--accent)}
+.te-kind{padding-block:1px}
+.te-marker-colors{padding-block:10px 6px}
+.te-marker-preview{position:relative;height:40px;border:1px solid var(--line);border-radius:10px;background:var(--paper);margin:4px 0 12px;overflow:hidden}
+.te-preview-line{position:absolute;left:10px;right:10px;top:25px;height:3px;border-radius:3px;background:color-mix(in srgb,var(--marker-color,#7d4ec2) 46%,transparent)}
+.te-preview-tag{position:absolute;right:10px;top:4px;max-width:calc(100% - 20px);height:22px;display:inline-flex;align-items:center;gap:5px;padding:0 7px 0 6px;border-radius:5px;background:color-mix(in srgb,var(--surface) 94%,transparent);color:color-mix(in srgb,var(--marker-color,#7d4ec2) 78%,#1e1714);font-size:12px;font-weight:560}
+.te-preview-tag span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.te-swatches{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:2px 0 8px}
+.te-swatches label{position:relative;display:inline-flex;cursor:pointer}
+.te-swatches input{position:absolute;opacity:0;inset:0;width:100%;height:100%;min-height:0}
+.te-swatches i{width:36px;height:36px;border-radius:50%;display:grid;place-items:center;color:white;background:var(--swatch);box-shadow:inset 0 0 0 1px #00000018}
+.te-swatches input[type=radio]+i svg{stroke-width:3;opacity:0}
+.te-swatches input[type=radio]:checked+i svg{opacity:1}
+.te-swatches input[type=radio]:checked+i,.te-custom-color.active i{box-shadow:0 0 0 2px var(--surface),0 0 0 4px var(--swatch)}
+.te-custom-color i{background:conic-gradient(from 45deg,#7d4ec2,#2d6ec4,#1f8a7d,#c97b18,#c24782,#7d4ec2)}
+.te-custom-color.active i{background:var(--swatch)}
 @media(max-width:374px){
   .task-editor{--te-pad:10px;gap:11px}
   .te-dates{gap:4px}
@@ -574,7 +601,8 @@ const ICONS = {
   "House": "<path d=\"M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8\"/><path d=\"M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z\"/>",
   "SquareCheckBig": "<path d=\"M21 10.656V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h12.344\"/><path d=\"m9 11 3 3L22 4\"/>",
   "FolderOpen": "<path d=\"m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2\"/>",
-  "ListOrdered": "<path d=\"M11 5h10\"/><path d=\"M11 12h10\"/><path d=\"M11 19h10\"/><path d=\"M4 4h1v5\"/><path d=\"M4 9h2\"/><path d=\"M6.5 20H3.4c0-1 2.6-1.925 2.6-3.5a1.5 1.5 0 0 0-2.6-1.02\"/>"
+  "ListOrdered": "<path d=\"M11 5h10\"/><path d=\"M11 12h10\"/><path d=\"M11 19h10\"/><path d=\"M4 4h1v5\"/><path d=\"M4 9h2\"/><path d=\"M6.5 20H3.4c0-1 2.6-1.925 2.6-3.5a1.5 1.5 0 0 0-2.6-1.02\"/>",
+  "Bookmark": "<path d=\"m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z\"/>"
 };
 
 'use strict';
@@ -582,6 +610,16 @@ const ICONS = {
 const Planner = (() => {
   const DEFAULT_THEME='paper';
   const DEFAULT_DONE_STYLE='check';
+  const DEFAULT_MARKER_COLOR='#7d4ec2';
+  const markerColors=[
+    {color:'#7d4ec2',name:'紫罗兰'},
+    {color:'#2d6ec4',name:'靛蓝'},
+    {color:'#1f8a7d',name:'青绿'},
+    {color:'#c97b18',name:'琥珀'},
+    {color:'#c24782',name:'玫粉'},
+    {color:'#8d5a3b',name:'暖棕'}
+  ];
+  const validHexColor=c=>typeof c==='string'&&/^#[0-9a-fA-F]{6}$/.test(c);
   const doneStyle=p=>p?.doneStyle==='slash'?'slash':DEFAULT_DONE_STYLE;
   // "color" on existing tasks is the stable group ID. Styling is independent of order.
   const groupTones={0:'松绿',1:'暖金',2:'陶红',4:'天蓝',5:'丁香',6:'青碧',7:'蔷薇',8:'岩灰'};
@@ -608,6 +646,7 @@ const Planner = (() => {
   const nowKey = (d = new Date()) => stamp(dateKey(d), d.getHours()*60 + d.getMinutes());
   const id = () => (globalThis.crypto?.randomUUID?.() || Date.now().toString(36) + Math.random().toString(36).slice(2));
   const blank = () => ({id:id(), title:'', location:'', notes:'', start:null, end:null, duration:60, color:0, done:false});
+  const blankMarker = (at = nowKey()) => ({id:id(), title:'', at, color:DEFAULT_MARKER_COLOR});
   const toPoint = (day,m) => stamp(shift(day, Math.floor(m/1440)), ((m%1440)+1440)%1440);
   const offset = (s, day) => daysBetween(day,s.slice(0,10))*1440+minute(s.slice(11));
   const duration = (a,b) => offset(b, a.slice(0,10))-minute(a.slice(11));
@@ -711,7 +750,17 @@ const Planner = (() => {
       const range=dateOnly?{day:s.day}:{start:s.start,end:s.end};
       return {id:s.id,title:s.title.trim(),...range,items};
     });
-    return {version:1,tasks,...(sessions.length?{sessions}:{}),groups,showOverdue:data.showOverdue!==false,zoom:[44,60,84].includes(data.zoom)?data.zoom:60,
+    if(data.markers!==undefined&&!Array.isArray(data.markers))throw Error('时间点格式有误。');
+    const markerIds=new Set();
+    const markers=(data.markers||[]).map(m=>{
+      const color=m?.color===undefined?DEFAULT_MARKER_COLOR:m.color;
+      if(!m||typeof m.id!=='string'||!/^[a-zA-Z0-9_-]{1,80}$/.test(m.id)||ids.has(m.id)||sessionIds.has(m.id)||markerIds.has(m.id)||
+         typeof m.title!=='string'||!m.title.trim()||m.title.length>300||
+         !validStamp(m.at)||!validHexColor(color))throw Error('时间点名称、时刻或颜色有误。');
+      markerIds.add(m.id);
+      return {id:m.id,title:m.title.trim(),at:m.at,color:color.toLowerCase()};
+    });
+    return {version:1,tasks,...(sessions.length?{sessions}:{}),...(markers.length?{markers}:{}),groups,showOverdue:data.showOverdue!==false,zoom:[44,60,84].includes(data.zoom)?data.zoom:60,
       theme:['clear','paper','focus','blue'].includes(data.theme)?data.theme:DEFAULT_THEME,
       ...(data.doneStyle==='slash'?{doneStyle:'slash'}:{}),
       titleSize:[16,18,20,22].includes(data.titleSize)?data.titleSize:18,
@@ -823,6 +872,18 @@ const Planner = (() => {
     return {...plan,sessions:sessions.some(s=>s.id===session.id)
       ?sessions.map(s=>s.id===session.id?session:s):[...sessions,session]};
   }
+  function putMarker(plan,marker){
+    const markers=plan.markers||[];
+    return {...plan,markers:markers.some(m=>m.id===marker.id)
+      ?markers.map(m=>m.id===marker.id?marker:m):[...markers,marker]};
+  }
+  function removeMarker(plan,markerId){
+    const markers=(plan.markers||[]).filter(m=>m.id!==markerId);
+    const next={...plan};
+    if(markers.length)next.markers=markers;
+    else delete next.markers;
+    return next;
+  }
   // Detach just one appearance. The rest of a shared block retains its time and identity.
   function detach(plan,source,taskId){
     const items=source.items.filter(i=>i.taskId!==taskId);
@@ -881,8 +942,9 @@ const Planner = (() => {
   function initial() {
     return {version:1,tasks:[],groups:defaultGroups(),showOverdue:true,zoom:60,theme:DEFAULT_THEME,titleSize:18,step:15,startHour:8};
   }
-  return {dateKey,dateObj,shift,daysBetween,monday,validDate,time,minute,stamp,nowKey,id,blank,toPoint,offset,duration,scheduled,unscheduled,missed,validate,layout,placeBlocks,conflicts,initial,
+  return {dateKey,dateObj,shift,daysBetween,monday,validDate,time,minute,stamp,nowKey,id,blank,blankMarker,toPoint,offset,duration,scheduled,unscheduled,missed,validate,layout,placeBlocks,conflicts,initial,
     START_MINUTE,columnDate,columnPoint,columnOffset,columnLabel,scrollMinute,outcome,withOutcome,deadlineAt,deadlineState,missedAt,doneStyle,groupTones,groupSymbols,removeGroup,
+    DEFAULT_MARKER_COLOR,markerColors,validHexColor,putMarker,removeMarker,
     nextSlot,putSession,removeTask,arrangeTask,moveMember,cancelPlacement};
 })();
 if (typeof module==='object') module.exports=Planner;
@@ -1088,6 +1150,7 @@ window.Mobile = (() => {
       if(t.deadline&&P.outcome(t)==='unmarked')mark(P.columnDate(P.deadlineAt(t.deadline)),3);
     }
     for(const s of M.data.sessions||[])markSlot(s,s.items.length?groups.get(tasks.get(s.items[0].taskId).color).tone:8);
+    for(const m of M.data.markers||[])if(between(m.at,from,to))mark(P.columnDate(m.at),m.color);
     return dots;
   }
   function dayButtons(first,n,month){
@@ -1097,7 +1160,7 @@ window.Mobile = (() => {
         aria-label="${pretty(d)} 周${days[i%7]}" aria-pressed="${S.day===d}" ${!label(d)?'aria-current="date"':''}
         ${P.validDate(d)?'':'disabled'}>
         ${month?'':'<span>'+days[i%7]+'</span>'}<b>${+d.slice(8)}</b>
-        <small>${[...(dots.get(d)||[])].slice(0,3).map(tone=>`<i style="background:var(--tone-${tone})"></i>`).join('')}</small>
+        <small>${[...(dots.get(d)||[])].slice(0,3).map(tone=>`<i style="background:${typeof tone==='number'?'var(--tone-'+tone+')':tone}"></i>`).join('')}</small>
       </button>`).join('');
   }
   function calendar(month=S.day.slice(0,7)){
@@ -1147,15 +1210,28 @@ window.Mobile = (() => {
     return `<div class="joint" data-id="${t.id}">${shared?`<button data-joint="${t.id}">${icon('ListChecks',16)}<span>${esc(t.title||'一起安排')} · ${t.items.length} 项</span>${icon('Pencil',15)}</button>`:''}
       ${t.items.map(i=>member(tasks.get(i.taskId),t,i.progress)).join('')}</div>`;
   }
-  function list(blocks,due){
+  function list(blocks,due,markers){
     const all=blocks.map(({t,start,end})=>({t,start,end}));
     for(const t of due)all.push({t,start:P.columnOffset(P.deadlineAt(t.deadline),S.day),deadline:true});
+    for(const m of markers)all.push({m,start:P.columnOffset(m.at,S.day),marker:true});
     all.sort((a,b)=>a.start-b.start);
     const now=P.nowKey(),ranges=P.conflicts(blocks);
-    return '<div class="day-list">'+all.map(({t,start,end,deadline})=>{
-      const live=!deadline&&between(now,t.start,t.end),next=start>1080;
-      const conflict=!deadline&&ranges.filter(r=>r.start<end&&r.end>start);
+    return '<div class="day-list">'+all.map(({t,m,start,end,deadline,marker})=>{
+      const live=!deadline&&!marker&&between(now,t.start,t.end),next=start>1080;
+      const conflict=!deadline&&!marker&&ranges.filter(r=>r.start<end&&r.end>start);
       const startLabel=P.columnLabel(start);
+      if(marker){
+        return `<section class="moment marker" data-at="${start}" data-id="${m.id}" style="--marker-color:${m.color}">
+          <div class="time-col">
+            <time>${startLabel}</time>
+            <small>时间点</small>
+            ${next?'<em>次日</em>':''}
+          </div>
+          <div class="event-wrap">
+            <button data-marker="${m.id}" class="marker-row"><i class="marker-dot" aria-hidden="true"></i><span>${esc(m.title)}</span></button>
+          </div>
+        </section>`;
+      }
       return `<section class="moment${deadline?' due':''}${live?' live':''}" data-at="${start}" data-id="${t.id}">
         <div class="time-col">
           <time>${startLabel}</time>
@@ -1176,6 +1252,11 @@ window.Mobile = (() => {
     return M.data.tasks.filter(t=>t.deadline&&P.outcome(t)==='unmarked'&&between(P.deadlineAt(t.deadline),from,to))
       .sort((a,b)=>P.deadlineAt(a.deadline).localeCompare(P.deadlineAt(b.deadline)));
   }
+  function markersOn(day){
+    const from=P.columnPoint(day,0),to=P.columnPoint(day,1440);
+    return (M.data.markers||[]).filter(m=>between(m.at,from,to))
+      .sort((a,b)=>a.at.localeCompare(b.at)||a.id.localeCompare(b.id));
+  }
   function showDeadlines(){
     const form=M.sheet({title:pretty(S.day)+'截止',action:'',html:
       '<div class="menu">'+dueOn(S.day).map(t=>{
@@ -1185,22 +1266,70 @@ window.Mobile = (() => {
     for(const b of form.querySelectorAll('[data-due-item]'))
       b.onclick=()=>editTask({id:b.dataset.dueItem,day:S.day});
   }
-  function deadlineLines(due,scale){
-    // Keep every line at its exact minute. Only the tappable captions are combined.
-    const captions=[],lines=new Set();
-    for(const task of due){
-      const at=P.columnOffset(P.deadlineAt(task.deadline),S.day);
-      const y=at*scale,top=Math.max(0,y-32),previous=captions.at(-1);
-      lines.add(y);
-      if(previous&&top-previous.top<36)previous.extra++;
-      else captions.push({at,top,task,extra:0});
+  function showMarkers(){
+    const form=M.sheet({title:pretty(S.day)+'时间点',action:'',html:
+      '<div class="menu">'+markersOn(S.day).map(m=>{
+        const at=P.columnOffset(m.at,S.day);
+        return `<button type="button" data-marker-item="${m.id}" style="--marker-color:${m.color}"><i class="marker-dot" aria-hidden="true"></i><time>${at>1080?'次日 ':''}${P.columnLabel(at)}</time><span>${esc(m.title)}</span>${icon('ChevronRight',16)}</button>`;
+      }).join('')+'</div>'});
+    for(const b of form.querySelectorAll('[data-marker-item]'))
+      b.onclick=()=>editMarker({id:b.dataset.markerItem,day:S.day});
+  }
+  function deadlineLines(due,markers,scale){
+    // Keep every line at its exact minute. Coordinate deadline and marker captions to avoid collisions.
+    const limit=1440*scale;
+    const dueCaps=[],markerCaps=[],dueLineYs=new Set(),markerRules=[],occupied=[];
+    const entries=[
+      ...due.map(task=>({kind:'deadline',at:P.deadlineAt(task.deadline),task})),
+      ...markers.map(marker=>({kind:'marker',at:marker.at,marker}))
+    ].sort((a,b)=>a.at.localeCompare(b.at)||(a.kind===b.kind?0:a.kind==='deadline'?-1:1));
+    const pick=(y,tiers)=>{
+      for(const tier of tiers){
+        const found=tier.find(top=>top>=0&&top+31<=limit&&!occupied.some(o=>Math.abs(o-top)<34));
+        if(found!==undefined)return found;
+      }
+      return null;
+    };
+    for(const entry of entries){
+      const at=P.columnOffset(entry.at,S.day),y=at*scale;
+      if(entry.kind==='deadline'){
+        dueLineYs.add(y);
+        const prev=dueCaps.at(-1);
+        const top=Math.max(0,y-32);
+        if(prev&&top-prev.top<36){
+          prev.extra++;
+        }else{
+          const spot=pick(y,[[top,y+4],[y-66,y+38]]);
+          const finalTop=spot!==null?spot:top;
+          dueCaps.push({at,top:finalTop,task:entry.task,extra:0});
+          occupied.push(finalTop);
+        }
+      }else{
+        const m=entry.marker;
+        markerRules.push(`<i class="marker-line" data-marker-id="${m.id}" data-at="${m.at}" style="top:${y}px;--marker-color:${m.color}" aria-hidden="true"></i>`);
+        const spot=pick(y,[[Math.max(0,y-32),y+4],[y-66,y+38]]);
+        if(spot!==null){
+          markerCaps.push({at,top:spot,marker:m,extra:0});
+          occupied.push(spot);
+        }else if(markerCaps.length){
+          markerCaps.at(-1).extra++;
+        }else{
+          const fallback=Math.max(0,Math.min(limit-31,y-32));
+          markerCaps.push({at,top:fallback,marker:m,extra:0});
+          occupied.push(fallback);
+        }
+      }
     }
-    return [...lines].map(y=>`<i class="deadline-line" style="top:${y}px"></i>`).join('')+
-      captions.map(({at,top,task,extra})=>`<button class="due-label" style="top:${top}px" ${extra?'data-dues':'data-edit="'+task.id+'"'}>
+    return [...dueLineYs].map(y=>`<i class="deadline-line" style="top:${y}px"></i>`).join('')+
+      markerRules.join('')+
+      dueCaps.map(({at,top,task,extra})=>`<button class="due-label" style="top:${top}px" ${extra?'data-dues':'data-edit="'+task.id+'"'}>
         <time>${P.columnLabel(at)}</time><span>${esc(task.title)}</span><strong>${extra?'+'+extra:'截止'}</strong>
+      </button>`).join('')+
+      markerCaps.map(({at,top,marker:m,extra})=>`<button class="marker-label" style="top:${top}px;--marker-color:${m.color}" ${extra?'data-markers':'data-marker="'+m.id+'"'}>
+        <i class="marker-dot" aria-hidden="true"></i><time>${P.columnLabel(at)}</time><span>${esc(m.title)}</span>${extra?'<strong>+'+extra+'</strong>':''}
       </button>`).join('');
   }
-  function timeline(scheduled,due){
+  function timeline(scheduled,due,markers){
     const scale=(M.data.zoom+22)/60,height=1440*scale;
     const blocks=P.layout(scheduled,S.day);
     const placed=P.placeBlocks(blocks,{scale,minHeight:40,compactHeight:20,inset:1,gap:1});
@@ -1224,7 +1353,7 @@ window.Mobile = (() => {
         </button>`;
       }).join('')}
       ${P.conflicts(blocks).map(r=>`<i class="conflict-range" style="top:${r.start*scale}px;height:${(r.end-r.start)*scale}px"></i>`).join('')}
-      ${deadlineLines(due,scale)}
+      ${deadlineLines(due,markers,scale)}
       ${now>=0&&now<1440?`<div id="now" style="top:${now*scale}px"><span>${short(P.nowKey())}</span></div>`:''}
       </div><small class="next-day">次日 06:00</small></div></div>`;
   }
@@ -1243,6 +1372,7 @@ window.Mobile = (() => {
       <p>${pending?'有 '+pending+' 件待办还没定时间':'没定时间的事，可以先记在待办里。'}</p>
       <div class="actions">${pending?'<button data-pending>安排待办</button>':'<button data-note>记待办</button>'}
         <button data-new>${icon('Plus',17)}新建日程</button></div>
+      <button class="inline-button add-marker" data-new-marker>${icon('Bookmark',16)}添加时间点</button>
     </div>`;
   }
   function agenda(){
@@ -1252,6 +1382,7 @@ window.Mobile = (() => {
     const scheduled=[...M.data.tasks,...slots.filter(s=>!s.day)];
     const blocks=P.layout(scheduled,day);
     const due=dueOn(day);
+    const markers=markersOn(day);
     const count=loose.length+blocks.length;
     $('#tools').innerHTML=`<button id="pickMonth">${day.slice(0,4)} 年 ${+day.slice(5,7)} 月 ${icon('ChevronDown',15)}</button>`;
     $('#top').innerHTML=`<div class="weekbar">
@@ -1269,8 +1400,9 @@ window.Mobile = (() => {
     $('#nextWeek').onclick=()=>M.goDay(P.shift(S.day,7));
     $('#today').onclick=()=>M.goDay(P.columnDate());
     const dayOnly=loose.length?`<section class="loose"><h3>当天清单</h3>${loose.map(s=>card(s)).join('')}</section>`:'';
-    $('#view').innerHTML=dayOnly+(S.grid?timeline(scheduled,due):count||due.length?list(blocks,due):empty())+
-      (!S.grid&&(count||due.length)?`<button class="inline-button add-line" data-new>${icon('Plus',17)}添加日程</button>`:'');
+    const hasItems=count||due.length||markers.length;
+    $('#view').innerHTML=dayOnly+(S.grid?timeline(scheduled,due,markers):hasItems?list(blocks,due,markers):empty())+
+      (!S.grid&&hasItems?`<div class="agenda-foot"><button class="inline-button add-line" data-new>${icon('Plus',17)}添加日程</button><button class="inline-button add-line add-marker" data-new-marker>${icon('Bookmark',16)}添加时间点</button></div>`:'');
   }
   function scrollAgenda(range){
     const view=$('#view');
@@ -1288,7 +1420,7 @@ window.Mobile = (() => {
       view.scrollTop=row?Math.max(0,view.scrollTop+row.getBoundingClientRect().top-view.getBoundingClientRect().top-22):0;
     }
   }
-  Object.assign(M,{agenda,scrollAgenda,showDeadlines});
+  Object.assign(M,{agenda,scrollAgenda,showDeadlines,showMarkers});
 })(Mobile,Planner);
 
 'use strict';
@@ -1417,7 +1549,7 @@ window.Mobile = (() => {
         ${pref('新建时段间隔','step',{5:'5 分钟',15:'15 分钟',30:'30 分钟'})}
         <label><span>显示已过时间的待办</span><input type="checkbox" id="showOverdue" ${M.data.showOverdue?'checked':''}></label>
       </div>
-      <p class="menu-label">本机数据 · ${M.data.tasks.length} 件事项</p>
+      <p class="menu-label">本机数据 · ${M.data.tasks.length} 件事项${M.data.markers?.length?' · '+M.data.markers.length+' 个时间点':''}</p>
       <div class="menu">
         ${row('export','导出 JSON 备份','Download',M.locked)}
         ${row('import','导入备份','Upload')}
@@ -1478,8 +1610,9 @@ window.Mobile = (() => {
     try{parsed=JSON.parse(raw.replace(/^\uFEFF/,''));}
     catch{toast('无法识别这份 JSON 备份，原数据未变');return;}
     try{plan=P.validate(parsed);}catch(e){toast(e.message);return;}
+    const markerNote=plan.markers?.length?'、'+plan.markers.length+' 个时间点':'';
     if(!await M.confirm(previous?'恢复上一版？':'导入备份？',
-      '将用备份中的 '+plan.tasks.length+' 件事项和 '+plan.groups.length+' 个分组替换本机现有数据。',previous?'恢复':'替换并导入'))return;
+      '将用备份中的 '+plan.tasks.length+' 件事项'+markerNote+'和 '+plan.groups.length+' 个分组替换本机现有数据。',previous?'恢复':'替换并导入'))return;
     if(await M.change(plan,previous?'已恢复上一版':'已导入备份',{restore:true})){
       S.folded.clear();S.query='';S.filter='any';
       close();M.render(true);
@@ -1615,11 +1748,16 @@ window.Mobile = (() => {
     const dates = [['day','只定日期'],['time','指定时段']];
     if (!fixedExtension) dates.unshift(['none','待安排']);
 
+    const canSwitch = !id && !groupOnly && !continueTask;
     const form = M.sheet({
       title: continueTask ? '继续安排' : groupOnly ? '编辑整组安排' : id ? '编辑事项' : '新建事项',
       onSubmit: () => save(false),
       onCancel: () => !busy && (!dirty || M.confirm('放弃这次修改？','尚未保存的内容会丢失。','放弃修改')),
       html: `<div class="task-editor">
+        ${canSwitch ? `<div class="te-block te-kind"><div class="te-segment" role="group" aria-label="创建类型">
+          <button type="button" data-entry-kind="task" aria-pressed="true">日程事项</button>
+          <button type="button" data-entry-kind="marker" aria-pressed="false">时间点</button>
+        </div></div>` : ''}
         ${groupOnly ? '' : `<div class="te-block">
           <div class="te-line te-title">
             <input id="titleField" aria-label="事项名称" placeholder="要做什么？" maxlength="300" enterkeyhint="done" value="${esc(t.title)}">
@@ -1776,6 +1914,10 @@ window.Mobile = (() => {
       update();
     }
     for (const input of all('.te-dates input')) input.oninput = updateTime;
+    for (const b of all('[data-entry-kind="marker"]')) b.onclick = () => {
+      const s = readTime('start');
+      editMarker({day, at: validTime(s) ? s : from, title: $('titleField')?.value || '', allowSwitch: true});
+    };
     for (const b of all('[data-mode]')) b.onclick = () => {
       const next = b.dataset.mode;
       if (next === mode) return;
@@ -1988,7 +2130,117 @@ window.Mobile = (() => {
     update();
     if (!id && !groupOnly) $('titleField').focus({preventScroll:true});
   }
+
+  function editMarker({id, day = P.columnDate(), at: atSeed, title: titleSeed = '', allowSwitch = false} = {}) {
+    const M = window.Mobile;
+    const {data:plan, icon, esc} = M;
+    const existing = id ? (plan.markers || []).find(m => m.id === id) : null;
+    if (id && !existing) return M.toast('找不到这个时间点');
+    const baseAt = existing ? existing.at : (atSeed || M.defaultTime(day));
+    let selectedColor = (existing ? existing.color : P.DEFAULT_MARKER_COLOR).toLowerCase();
+    let dirty = false, busy = false;
+    const isPreset = c => P.markerColors.some(item => item.color === c);
+    const form = M.sheet({
+      title: existing ? '编辑时间点' : '新建时间点',
+      onSubmit: save,
+      onCancel: () => !busy && (!dirty || M.confirm('放弃这次修改？','尚未保存的内容会丢失。','放弃修改')),
+      html: `<div class="task-editor">
+        ${!existing && allowSwitch ? `<div class="te-block te-kind"><div class="te-segment" role="group" aria-label="创建类型">
+          <button type="button" data-entry-kind="task" aria-pressed="false">日程事项</button>
+          <button type="button" data-entry-kind="marker" aria-pressed="true">时间点</button>
+        </div></div>` : ''}
+        <div class="te-block">
+          <div class="te-line te-title">
+            <input id="titleField" aria-label="时间点标题" placeholder="标记什么时刻？如演唱会开抢" maxlength="300" enterkeyhint="done" value="${esc(existing ? existing.title : titleSeed)}">
+          </div>
+          <div class="te-line te-dates"><span>时刻</span>
+            ${dateInput('markerDate','时间点日期',baseAt.slice(0,10))}${timeInput('markerTime','时间点时刻',baseAt.slice(11))}
+          </div>
+          <p class="te-hint" id="markerNightHint" hidden></p>
+        </div>
+        <div class="te-block te-marker-colors">
+          <p class="te-hint">线条颜色</p>
+          <div class="te-marker-preview" id="markerPreview" style="--marker-color:${selectedColor}" aria-hidden="true">
+            <span class="te-preview-line"></span>
+            <span class="te-preview-tag"><i class="marker-dot"></i><time id="previewClock">${baseAt.slice(11)}</time><span id="previewTitle">${esc((existing ? existing.title : titleSeed).trim() || '时间点预览')}</span></span>
+          </div>
+          <div class="te-swatches">
+            ${P.markerColors.map(c => `<label title="${c.name}"><input type="radio" name="markerColor" value="${c.color}" aria-label="${c.name}" ${selectedColor === c.color ? 'checked' : ''}><i style="--swatch:${c.color}">${icon('Check',16)}</i></label>`).join('')}
+            <label class="te-custom-color${isPreset(selectedColor) ? '' : ' active'}" title="自定义颜色">
+              <input type="color" id="markerCustomColor" aria-label="自定义颜色" value="${selectedColor}">
+              <i style="--swatch:${selectedColor}">${icon('Pencil',14)}</i>
+            </label>
+          </div>
+          <p class="te-hint">仅在时间表上用半透明横线标出，不进入待办，也不占用日程时段。</p>
+        </div>
+        ${existing ? `<button type="button" class="te-block te-action te-alert" id="deleteMarker">${icon('Trash2',18)}删除时间点</button>` : ''}
+      </div>`
+    });
+    const $ = key => form.querySelector('#' + key);
+    const all = s => [...form.querySelectorAll(s)];
+    const titleField = $('titleField'), dateField = $('markerDate'), timeField = $('markerTime');
+    const customInput = $('markerCustomColor'), customWrap = customInput.parentElement;
+    function refresh() {
+      const title = titleField.value.trim();
+      const clk = timeField.value || '00:00';
+      $('markerPreview').style.setProperty('--marker-color', selectedColor);
+      $('previewClock').textContent = clk;
+      $('previewTitle').textContent = title || '时间点预览';
+      customWrap.querySelector('i').style.setProperty('--swatch', selectedColor);
+      customWrap.classList.toggle('active', !isPreset(selectedColor));
+      const d = dateField.value;
+      const night = P.validDate(d) && clk.length === 5 && P.minute(clk) < P.START_MINUTE;
+      $('markerNightHint').hidden = !night;
+      if (night) $('markerNightHint').textContent = '凌晨时刻将显示在 ' + M.pretty(P.columnDate(d + 'T' + clk)) + ' 列的 24:00 下方';
+    }
+    form.querySelector('.task-editor').oninput = () => { dirty = true; refresh(); };
+    for (const radio of all('[name=markerColor]')) radio.onchange = () => {
+      selectedColor = radio.value;
+      customInput.value = selectedColor;
+      dirty = true;
+      refresh();
+    };
+    customInput.oninput = () => {
+      selectedColor = customInput.value.toLowerCase();
+      for (const radio of all('[name=markerColor]')) radio.checked = radio.value === selectedColor;
+      dirty = true;
+      refresh();
+    };
+    for (const b of all('[data-entry-kind="task"]')) b.onclick = () => {
+      const d = dateField.value, clk = timeField.value;
+      const start = P.validDate(d) && clk ? d + 'T' + clk : baseAt;
+      const draft = titleField.value;
+      editTask({day, start});
+      if (draft) form.querySelector('#titleField').value = draft;
+    };
+    async function save() {
+      if (busy) return;
+      if (M.data !== plan) return M.toast('数据有变动，请重新打开');
+      const title = titleField.value.trim();
+      if (!title) { titleField.focus(); return M.toast('请填写时间点名称'); }
+      const d = dateField.value, clk = timeField.value;
+      if (!P.validDate(d) || !clk) { dateField.focus(); return M.toast('请填写有效日期和时刻'); }
+      const marker = {id: existing ? existing.id : P.id(), title, at: d + 'T' + clk, color: selectedColor};
+      busy = true;
+      try {
+        if (!await M.change(P.putMarker(plan, marker), existing ? '已更新时间点' : '已添加时间点')) return;
+        M.close();
+        M.locate({start: marker.at, id: marker.id});
+      } finally { busy = false; }
+    }
+    if (existing) $('deleteMarker').onclick = async () => {
+      if (busy) return;
+      if (!await M.confirm('删除时间点？', '将删除时间点「' + existing.title + '」。', '删除')) return;
+      busy = true;
+      try {
+        if (await M.change(P.removeMarker(plan, existing.id), '已删除时间点')) M.close();
+      } finally { busy = false; }
+    };
+    refresh();
+    if (!existing) titleField.focus({preventScroll:true});
+  }
   window.editTask = editTask;
+  window.editMarker = editMarker;
 })();
 
 'use strict';
@@ -2030,13 +2282,16 @@ window.Mobile = (() => {
     const d=b.dataset;
     if(d.tab){S.tab=d.tab;render(true);}
     if(b.id==='add'||'new' in d)openNew(S.tab==='agenda');
+    if('newMarker' in d)editMarker({day:S.day,at:M.defaultTime(),allowSwitch:true});
     if('note' in d)openNew(false);
     if('pending' in d)M.pickPending();
     if(d.day)goDay(d.day);
     if(d.display){S.grid=d.display==='grid';render(true);}
     if(d.edit)editTask({id:d.edit,day:S.day,sessionId:d.slot===''?null:d.slot});
+    if(d.marker)editMarker({id:d.marker,day:S.day});
     if(d.joint)editTask({sessionId:d.joint,day:S.day});
     if('dues' in d)M.showDeadlines();
+    if('markers' in d)M.showMarkers();
     if(d.check)M.toggle(d.check);
     if(d.group){S.folded.delete(+d.group);editTask({group:+d.group,day:S.day});}
     if(d.action==='groups')M.manageGroups();
