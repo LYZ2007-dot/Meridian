@@ -13,7 +13,7 @@ const click=(page,selector)=>page.locator(selector).first().click();
 async function backup(page,button){
   const [download]=await Promise.all([page.waitForEvent('download'),click(page,button)]);
   const filename=await download.path();
-  return {name:'朝暮备份.json',mimeType:'application/json',buffer:await fs.readFile(filename)};
+  return {name:'Meridian备份.json',mimeType:'application/json',buffer:await fs.readFile(filename)};
 }
 async function run(){
   const desktop=await chromium.launch({channel:'msedge'});
@@ -39,7 +39,7 @@ async function run(){
       {id:'late',title:'一起复习',start:'2026-12-18T23:30',end:'2026-12-19T01:00',
         items:[{taskId:first.id,progress:'第二章'},{taskId:second.id}]}
     ];
-    await pc.goto(url('朝暮.html'));
+    await pc.goto(url('Meridian.html'));
     await setPlan(pc,plan);
     await click(pc,'#settingsBtn');
     const original=await backup(pc,'#export');

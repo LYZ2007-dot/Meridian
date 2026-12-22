@@ -278,7 +278,7 @@ function download(){
   const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'});
   const a=document.createElement('a');
   a.href=URL.createObjectURL(blob);
-  a.download='朝暮备份-'+dateKey()+'.json';
+  a.download='Meridian备份-'+dateKey()+'.json';
   a.click();setTimeout(()=>URL.revokeObjectURL(a.href),15000);
 }
 function openSettings(){
@@ -325,13 +325,13 @@ $('#importFile').onchange=async e=>{
       if(change(incoming,'已恢复备份',true,true))scrollStart();
     });
   }catch(e){
-    const reason=nativeStore&&e instanceof DesktopSync.Incompatible?e.message:'请选择从朝暮导出的有效 JSON 备份文件。你的现有事项未受影响。';
+    const reason=nativeStore&&e instanceof DesktopSync.Incompatible?e.message:'请选择从 Meridian 导出的有效 JSON 备份文件。你的现有事项未受影响。';
     confirmAction('无法导入',reason,'知道了',()=>{});
   }
 };
 function openHelp(){
   const el=$('#help');
-  el.innerHTML=`${titleBar('使用朝暮')}
+  el.innerHTML=`${titleBar('使用 Meridian')}
   <div class="hints">
     <p><b>凌晨的安排</b>一列从当天 06:00 排到次日 06:00。凌晨事项显示在前一天的 24:00 下方，编辑时使用实际日期。</p>
     <p><b>快速记录</b>点分组右侧的 ＋，写下事项后按回车，接着记下一条。按 Esc 收起输入框。</p>

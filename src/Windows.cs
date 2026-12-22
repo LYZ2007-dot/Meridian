@@ -11,8 +11,8 @@ using System.Linq;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
-[assembly: AssemblyTitle("朝暮")]
-[assembly: AssemblyProduct("朝暮 · 个人时间表")]
+[assembly: AssemblyTitle("Meridian")]
+[assembly: AssemblyProduct("Meridian · 个人时间表")]
 [assembly: AssemblyVersion("1.7.0.0")]
 
 namespace Shiyu {
@@ -32,7 +32,7 @@ namespace Shiyu {
 #if VERIFY
       File.WriteAllText(Result,ex.ToString());
 #else
-      MessageBox.Show("朝暮未能打开。请检查本机是否装有 Microsoft Edge WebView2 运行时，以及数据目录是否可写。\n\n"+ex.Message,"朝暮",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+      MessageBox.Show("Meridian 未能打开。请检查本机是否装有 Microsoft Edge WebView2 运行时，以及数据目录是否可写。\n\n"+ex.Message,"Meridian",MessageBoxButtons.OK,MessageBoxIcon.Warning);
 #endif
     }
     static void Prepare(string file) {
@@ -43,7 +43,7 @@ namespace Shiyu {
     [STAThread] static void Main(){
       bool first;
       using(var mutex=new Mutex(true,@"Local\ShiyuTimePlanner-" + Path.GetFileName(Folder),out first)){
-        if(!first) { MessageBox.Show("朝暮已经打开了，请在任务栏切换到原来的窗口。","朝暮"); return; }
+        if(!first) { MessageBox.Show("Meridian 已经打开了，请在任务栏切换到原来的窗口。","Meridian"); return; }
         try {
           Directory.CreateDirectory(Lib);
           Prepare("Microsoft.Web.WebView2.Core.dll");
@@ -105,7 +105,7 @@ namespace Shiyu {
       }
     }
     internal PlannerWindow(){
-      Text="朝暮 · 我的时间表";
+      Text="Meridian · 我的时间表";
       BackColor=Color.FromArgb(255,253,246);
       StartPosition=FormStartPosition.CenterScreen;
       Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
@@ -198,10 +198,10 @@ namespace Shiyu {
       BeginInvoke((Action)delegate{
         try {
           using(var dlg=new SaveFileDialog()){
-            dlg.Filter="朝暮备份 (*.json)|*.json";
-            dlg.Title="导出朝暮备份";
+            dlg.Filter="Meridian 备份 (*.json)|*.json";
+            dlg.Title="导出 Meridian 备份";
             dlg.DefaultExt="json";
-            dlg.FileName="朝暮备份-"+DateTime.Now.ToString("yyyyMMdd-HHmm")+".json";
+            dlg.FileName="Meridian备份-"+DateTime.Now.ToString("yyyyMMdd-HHmm")+".json";
             if(dlg.ShowDialog(this)==DialogResult.OK)e.ResultFilePath=dlg.FileName;
             else e.Cancel=true;
           }
@@ -234,7 +234,7 @@ namespace Shiyu {
           return saveFailure?'error':drafting?'editing':'ok';})()");
         if(state!="\"ok\"") {
           string message=state=="\"editing\""?"有正在编辑的事项。确定要放弃这次编辑并退出吗？":"可能有数据未能保存。建议先在设置中导出备份。仍要退出吗？";
-          if(MessageBox.Show(this,message,"朝暮",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+          if(MessageBox.Show(this,message,"Meridian",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
         }
       }catch{ }
       closing=true;

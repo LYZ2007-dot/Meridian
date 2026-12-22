@@ -12,7 +12,7 @@ const maxChars = 20 * 1024 * 1024;
 function parse(text) {
   let original;
   try { original = text === '' ? P.initial() : JSON.parse(text); }
-  catch { throw Error('朝暮日程不是有效 JSON，已停止操作并保留原文件。'); }
+  catch { throw Error('Meridian 日程不是有效 JSON，已停止操作并保留原文件。'); }
   const plan = P.validate(original);
   // validate() normalizes older documents and strips unknown fields. Never
   // let a stale server silently downgrade files written by a future version.
@@ -39,7 +39,7 @@ function storage(args) {
       return text;
     } catch(e) {
       if (optional && e.code === 'ENOENT') return '';
-      throw Error('无法安全读取朝暮的 '+name+'，已停止操作。');
+      throw Error('无法安全读取 Meridian 的 '+name+'，已停止操作。');
     }
   }
   function previous(revision) {
@@ -52,7 +52,7 @@ function storage(args) {
     return {plan:old.plan,result:{undone:action}};
   }
   function commit(action,base,plan) {
-    if (!base.writable) throw Error('文件包含其他版本的字段。请先核对朝暮与 MCP 版本，以免丢失数据。');
+    if (!base.writable) throw Error('文件包含其他版本的字段。请先核对 Meridian 与 MCP 版本，以免丢失数据。');
     const text = JSON.stringify(P.validate(plan));
     if (text.length > maxChars) throw Error('日程超过桌面版容量限制。');
     const revision = revisionOf(text);
@@ -62,7 +62,7 @@ function storage(args) {
       case 0: return {revision,changed:true};
       case 5: return {revision,changed:true,warning:'日程已保存，但操作日志未写入。请勿重复操作。'};
       case 3: throw Error('保存期间日程已变化。请重新查询后再操作。');
-      case 4: throw Error('请先退出不支持同步的旧版朝暮。');
+      case 4: throw Error('请先退出不支持同步的旧版 Meridian（或朝暮）。');
       default: throw Error('无法确认写入结果。请先重新查询，检查存储目录和权限。');
     }
   }

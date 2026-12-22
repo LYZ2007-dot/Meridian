@@ -38,7 +38,7 @@ h1,h2,h3,.brand{font-family:var(--serif)}
 #app{display:flex;flex-direction:column;height:100%;padding-top:var(--top)}
 .mast,#tools,.brand,.square,.actions,.inline-button,.heading{display:flex;align-items:center}
 .mast{padding:8px calc(var(--gutter) - 10px) 4px var(--gutter);min-height:56px;flex:none}
-.brand{gap:7px;letter-spacing:3px;font-size:23px;font-weight:700;line-height:1}
+.brand{gap:7px;letter-spacing:.02em;font-size:22px;font-weight:700;line-height:1}
 .brand svg{margin-left:-2px;color:var(--accent)}
 #tools{margin-left:auto;gap:5px;color:var(--muted)}
 #tools>button{min-height:44px;display:flex;align-items:center;gap:6px;font-size:15px;padding:0 9px}

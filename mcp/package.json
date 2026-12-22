@@ -2,7 +2,7 @@
   "name": "zhaomu-mcp",
   "version": "1.0.0",
   "private": true,
-  "description": "Local Windows stdio MCP for 朝暮",
+  "description": "Local Windows stdio MCP for Meridian",
   "engines": { "node": ">=20" },
   "scripts": {
     "start": "node server.cjs",

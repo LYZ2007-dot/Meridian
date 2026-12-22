@@ -71,7 +71,7 @@ test('新建未排期待办，使用当前首分组，按备注搜索，修改�
   assert.deepEqual(f.run('list_tasks').tasks,[]);
 });
 
-test('自然日和朝暮列的跨夜边界，首尾时间不重复，日期安排不占时间',()=>{
+test('自然日和 Meridian 列的跨夜边界，首尾时间不重复，日期安排不占时间',()=>{
   const {run} = fixture();
   run('create_task',{title:'上午',...at(360,420)});
   run('create_task',{title:'凌晨',...at(30,60)});
@@ -180,7 +180,7 @@ test('创建可延长事项后调整单次排期，在指定时段与只定日�
   assert.equal(run('update_task',{taskId,progress:''}).task.placements[0].progress,'');
 });
 
-test('过期处理与截止筛选遵循朝暮规则，续排后不再按历史已过时段提醒',()=>{
+test('过期处理与截止筛选遵循 Meridian 规则，续排后不再按历史已过时段提醒',()=>{
   const {run} = fixture();
   const taskId = run('create_task',{title:'已过期',day:'2000-01-01',deadline:'2199-01-01'}).task.id;
   run('create_task',{title:'逾期',deadline:'2000-01-02T06:00'});

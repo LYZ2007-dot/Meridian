@@ -50,7 +50,7 @@ final class PlannerController: UIViewController, WKNavigationDelegate, WKUIDeleg
         view.addSubview(browser)
 
         retry.tintColor = UIColor(red: 171/255, green: 79/255, blue: 50/255, alpha: 1)
-        retry.setTitle("朝暮未能载入，轻点重试", for: .normal)
+        retry.setTitle("Meridian 未能载入，轻点重试", for: .normal)
         retry.translatesAutoresizingMaskIntoConstraints = false
         retry.addTarget(self, action: #selector(loadPage), for: .touchUpInside)
         view.addSubview(retry)
@@ -98,7 +98,7 @@ final class PlannerController: UIViewController, WKNavigationDelegate, WKUIDeleg
                  initiatedByFrame frame: WKFrameInfo) async -> Bool {
         guard trusts(webView, frame: frame), presentedViewController == nil else { return false }
         return await withCheckedContinuation { reply in
-            let alert = UIAlertController(title: "朝暮", message: message, preferredStyle: .alert)
+            let alert = UIAlertController(title: "Meridian", message: message, preferredStyle: .alert)
             alert.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in reply.resume(returning: false) })
             alert.addAction(UIAlertAction(title: "确定", style: .default) { _ in reply.resume(returning: true) })
             present(alert, animated: true)
@@ -109,7 +109,7 @@ final class PlannerController: UIViewController, WKNavigationDelegate, WKUIDeleg
                  initiatedByFrame frame: WKFrameInfo) async {
         guard trusts(webView, frame: frame), presentedViewController == nil else { return }
         await withCheckedContinuation { (reply: CheckedContinuation<Void, Never>) in
-            let alert = UIAlertController(title: "朝暮", message: message, preferredStyle: .alert)
+            let alert = UIAlertController(title: "Meridian", message: message, preferredStyle: .alert)
             alert.addAction(UIAlertAction(title: "好", style: .default) { _ in reply.resume() })
             present(alert, animated: true)
         }

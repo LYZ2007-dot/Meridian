@@ -42,7 +42,7 @@ actor PlanStore {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyyMMdd-HHmmss"
-        let name = "朝暮备份-\(formatter.string(from: Date()))-\(UUID().uuidString.prefix(6)).json"
+        let name = "Meridian备份-\(formatter.string(from: Date()))-\(UUID().uuidString.prefix(6)).json"
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(name)
         try checkedPlan(value).write(to: file, options: options)
         return file
@@ -72,7 +72,7 @@ actor PlanStore {
         case invalid, tooLarge
         var errorDescription: String? {
             switch self {
-            case .invalid: return "无法读取文件，请选择朝暮导出的 JSON 备份。"
+            case .invalid: return "无法读取文件，请选择 Meridian 导出的 JSON 备份。"
             case .tooLarge: return "备份大小不能超过 20 MB。"
             }
         }

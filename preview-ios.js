@@ -78,7 +78,7 @@ for (const address of addresses) {
   });
   servers.push(server);
 }
-console.log('朝暮 · 按 Ctrl+C 停止预览。重新构建后请重启预览。');
+console.log('Meridian · 按 Ctrl+C 停止预览。重新构建后请重启预览。');
 
 function stop() {
   for (const server of servers) {

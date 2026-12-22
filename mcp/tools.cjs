@@ -14,7 +14,7 @@ const page = {offset:integer('从第几条开始，从 0 计'), limit:integer('�
 const interval = {
   start:str('起点，包含。本地 YYYY-MM-DD 或 YYYY-MM-DDTHH:mm', 16, 10),
   end:str('终点，不包含。查一天时填写次日日期。', 16, 10),
-  plannerDay:flag('日期按朝暮列的 06:00 划分，默认按 00:00 划分。明确填写的时刻不变。')
+  plannerDay:flag('日期按 Meridian 列的 06:00 划分，默认按 00:00 划分。明确填写的时刻不变。')
 };
 const timing = {
   start:str('本地开始时刻 YYYY-MM-DDTHH:mm，和 end 一起传', 16, 16),
@@ -38,7 +38,7 @@ function tool(name, description, properties, required = [], mode = 'read') {
   };
 }
 const tools = [
-  tool('list_groups','列出朝暮待办分组，第一组是新事项的默认分组。',{}),
+  tool('list_groups','列出 Meridian 待办分组，第一组是新事项的默认分组。',{}),
   tool('list_tasks','查找事项并列出各次安排和进度。默认包含所有状态。指定 taskId 可查看完整备注。',{
     taskId, query:str('在标题、地点、备注中搜索', 300), groupId, outcome, starred:flag('只返回指定重点状态'),
     unscheduled:flag('只返回未安排或已安排的事项'), overdue:flag('已过截止时间、仍未标记'),

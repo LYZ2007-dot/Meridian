@@ -9,5 +9,5 @@ const html=read('template.html').replace('/*APP_STYLE*/',()=>css)
   .replace('/*APP_SCRIPT*/',()=>js)
   .replaceAll('LOGO64',Buffer.from(read('logo.svg')).toString('base64'))
   .replace('</html>',()=>'\n<!--\n'+read('LICENSE-lucide.txt').replaceAll('--','==')+'\n-->\n</html>');
-fs.writeFileSync(path.join(__dirname,'朝暮.html'),html);
+fs.writeFileSync(path.join(__dirname,'Meridian.html'),html);
 console.log('Standalone planner built.');

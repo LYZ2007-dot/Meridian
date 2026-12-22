@@ -21,4 +21,4 @@ const version=crypto.createHash('sha256').update(sw);
 for(const name of ['index.html','manifest.webmanifest','icon-180.png','icon-192.png','icon-512.png'])
   version.update(fs.readFileSync(path.join(dir,name)));
 fs.writeFileSync(path.join(dir,'sw.js'),sw.replace('BUILD_ID',version.digest('hex').slice(0,16)));
-console.log('朝暮 iOS · '+path.join(dir,'index.html'));
+console.log('Meridian iOS · '+path.join(dir,'index.html'));

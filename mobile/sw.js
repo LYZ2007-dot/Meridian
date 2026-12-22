@@ -16,7 +16,7 @@ async function download(url){
        !html.includes('id="phone"')||!html.includes('window.Mobile ='))throw Error('Not the planner');
   }else if(url.endsWith('.webmanifest')){
     const manifest=await res.clone().json();
-    if(manifest.short_name!=='朝暮'||manifest.display!=='standalone')throw Error('Invalid manifest');
+    if(manifest.short_name!=='Meridian'||manifest.display!=='standalone')throw Error('Invalid manifest');
   }else{
     const bytes=new Uint8Array(await res.clone().arrayBuffer());
     if(bytes.length<24||bytes[0]!==137||bytes[1]!==80||bytes[2]!==78||bytes[3]!==71)throw Error('Invalid icon');

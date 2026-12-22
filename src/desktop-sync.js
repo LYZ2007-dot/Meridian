@@ -5,7 +5,7 @@ const DesktopSync = (model=>{
   const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
   class Conflict extends Error {}
   class Incompatible extends Error {
-    constructor(){super('日程含有当前版本不支持的数据，已保护原文件。请更新朝暮。');}
+    constructor(){super('日程含有当前版本不支持的数据，已保护原文件。请更新 Meridian。');}
   }
   function parse(text){
     const input=JSON.parse(text);

@@ -4,7 +4,7 @@ const assert=require('node:assert/strict');
 const path=require('node:path');
 const P=require('../src/model');
 const {setPlan}=require('./week-plan');
-const url=require('node:url').pathToFileURL(path.resolve(__dirname,'../朝暮.html')).href;
+const url=require('node:url').pathToFileURL(path.resolve(__dirname,'../Meridian.html')).href;
 const dir=process.env.SHIYU_TEST||require('node:os').tmpdir();
 const make=(title,color)=>({...P.blank(),title,color});
 const pair=[make('复习条件概率',0),make('模电作业',2)];

@@ -10,7 +10,7 @@
       ${M.webApp ? `<section class="web-settings">
         <p class="web-status" id="webStatus" role="status"></p>
         ${M.webApp.standalone ? '' : `<p>${M.webApp.steps}。若提示登录，请使用同一 ChatGPT 账号。</p>
-          <p>Safari 与主屏幕可能分开存储。请联网从主屏幕打开「朝暮」，确认离线就绪后再记录事项或导入备份。</p>`}
+          <p>Safari 与主屏幕可能分开存储。请联网从主屏幕打开「Meridian」，确认离线就绪后再记录事项或导入备份。</p>`}
         <button type="button" data-action="retryOffline" hidden>重新检查离线状态</button>
       </section>` : ''}
       <p class="menu-label">我的手帐</p>
@@ -66,7 +66,7 @@
         if(await native.postMessage({action:'export',value}))toast('备份已导出');
         return;
       }
-      const file=new File([value],'朝暮-'+P.dateKey()+'.json',{type:'application/json'});
+      const file=new File([value],'Meridian-'+P.dateKey()+'.json',{type:'application/json'});
       if(location.protocol==='https:'&&navigator.canShare?.({files:[file]})){
         await navigator.share({files:[file]});
         return;

@@ -1,6 +1,6 @@
-# 朝暮 · 项目交接
+# Meridian · 项目交接
 
-朝暮帮助用户随手记下容易忘的事，再自己决定什么时候做。改动前先看[需求与使用流程](需求与使用流程.md)的相关章节，核对当前源码、测试和已有改动。旧对话和预览图可能早于当前实现。以下是已有设计，用户最新明确的调整优先。
+Meridian（原名「朝暮」）帮助用户随手记下容易忘的事，再自己决定什么时候做。改动前先看[需求与使用流程](需求与使用流程.md)的相关章节，核对当前源码、测试和已有改动。旧对话和预览图可能早于当前实现。以下是已有设计，用户最新明确的调整优先。
 
 ## 容易互相影响的行为
 
@@ -13,8 +13,8 @@
 ## 从哪里改，如何验证
 
 - 共用数据模型在 `src/model.js`。改字段或读写逻辑时兼顾旧计划、Windows、iPhone 和 Muse，使用测试数据验证，保护用户真实计划和未保存的编辑。模型测试用 `node --test tests/model.test.js`。
-- 桌面界面在 `src/`，拖动看 `interactions.js`，并列和续排看 `sessions.js` 与 `sessions.css`。先用 `node build.js` 生成 `朝暮.html`，再按改动选跑 `node tests/occurrences.js`、`node tests/continuation.js`、`node tests/parallel.js` 等。避免直接修改生成文件。
-- Windows 外壳和存储见 `src/Windows.cs`、`src/PlanFiles.cs`。`.\build.ps1` 构建桌面版。`.\build.ps1 -Verify` 运行验证，也会重新生成网页和 `mcp/PlanWriter.exe`。
+- 桌面界面在 `src/`，拖动看 `interactions.js`，并列和续排看 `sessions.js` 与 `sessions.css`。先用 `node build.js` 生成 `Meridian.html`，再按改动选跑 `node tests/occurrences.js`、`node tests/continuation.js`、`node tests/parallel.js` 等。避免直接修改生成文件。
+- Windows 外壳和存储见 `src/Windows.cs`、`src/PlanFiles.cs`。`.\build.ps1` 构建桌面版 `Meridian.exe`。`.\build.ps1 -Verify` 运行验证，也会重新生成网页和 `mcp/PlanWriter.exe`。为兼容既有日程，本地数据目录保持 `%LOCALAPPDATA%\ShiyuPlanner`。
 - [Muse 接入](mcp/README.md)与 Windows 共用计划文件，注意并发修改和版本检查。[iPhone 端](ios/README.md)使用 `mobile/` 和共享模型，运行 `node build-ios.js` 构建。两端通过备份交换计划，存储各自独立。`zhaomu-iphone/` 是单独的发布仓库。
 
 若用户改变长期使用规则，随改动更新相关说明和测试。保留与本次请求无关的已有修改。

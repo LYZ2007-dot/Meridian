@@ -19,7 +19,7 @@
 :root:not([data-theme=blue]) .brand img{display:none}
 :root:not([data-theme=blue]) .wordmark{display:block}
 :root:not([data-theme=blue]) .brand{color:var(--ink);gap:9px;padding-left:23px}
-:root:not([data-theme=blue]) .brand strong{color:inherit;font-size:22px;font-weight:680;letter-spacing:1.5px}
+:root:not([data-theme=blue]) .brand strong{color:inherit;font-size:22px;font-weight:680;letter-spacing:.3px}
 :root:not([data-theme=blue]) :is(.brand,aside){background:var(--rail);border-right:1px solid var(--line)}
 :root:not([data-theme=blue]) :is(.tools,#calendar){background:var(--page)}
 :root:not([data-theme=blue]) .tools{padding:0 25px 0 28px;gap:18px}
@@ -88,7 +88,7 @@
 [data-theme=clear] .c0{--tint:#deeeff;--deep:#103f71;--sub:#34618a;--edge:#cde2f6;--color:#3485ea}
 [data-theme=clear] .c1{--tint:#ffeacf;--deep:#743809;--sub:#94541d;--edge:#f5d9b4;--color:#ff9a32}
 [data-theme=clear] .c2{--tint:#eee8ff;--deep:#482b75;--sub:#634395;--edge:#e8dafa;--color:#9968e4}
-:root[data-theme=clear] .brand strong{font-size:23px;letter-spacing:.5px}
+:root[data-theme=clear] .brand strong{font-size:22px;letter-spacing:.2px}
 [data-theme=clear] #dateBtn{font-size:27px;font-weight:685}
 [data-theme=clear] #dateBtn .year{font-weight:465}
 [data-theme=clear] .nav{background:none;border:0;gap:2px}
@@ -128,7 +128,7 @@
 [data-theme=paper] .c2{--tint:#f6e1d9;--deep:#6c3126;--sub:#894739;--edge:#eccdc0;--color:#be715d}
 :root[data-theme=paper] :is(.brand,aside){border-right:1px solid #d9cfbd;box-shadow:inset -5px 0 8px -7px #6b533442}
 :root[data-theme=paper] .brand{gap:11px;padding-left:26px}
-:root[data-theme=paper] .brand strong{font:710 24px var(--book);letter-spacing:4px}
+:root[data-theme=paper] .brand strong{font:710 23px var(--book);letter-spacing:.03em}
 [data-theme=paper] .wordmark{color:#8d492d}
 [data-theme=paper] .wordmark path{stroke-width:2.1}
 :root[data-theme=paper] .tools{padding-left:32px;border-bottom:1px solid var(--line);gap:20px}
@@ -195,7 +195,7 @@
 :root[data-theme=focus] :is(.tools,.brand){border-bottom:1px solid #e0e1e3}
 :root[data-theme=focus] .tools{padding:0 19px;gap:13px}
 :root[data-theme=focus] .brand{padding:0 12px 0 19px;gap:9px}
-:root[data-theme=focus] .brand strong{font-size:18px;letter-spacing:.5px}
+:root[data-theme=focus] .brand strong{font-size:18px;letter-spacing:.2px}
 [data-theme=focus] .wordmark{width:26px;height:26px;padding:3px;border-radius:6px;background:#202122;color:white;--accent:white}
 [data-theme=focus] #dateBtn{font:640 21px var(--digits)}
 [data-theme=focus] #dateBtn svg{width:14px}
@@ -362,6 +362,7 @@
 }
 @media(max-width:990px){
   :root:not([data-theme=blue]){--side:224px;--gutter:48px}
+  :root:not([data-theme=blue]) .brand strong{font-size:19px}
   :root:not([data-theme=blue]) #weekIndex,:root[data-theme=focus] #newTask:after{display:none}
   :root:not([data-theme=blue]) .tools{padding:0 9px;gap:4px}
   :root:not([data-theme=blue]) #dateBtn{font-size:18px}

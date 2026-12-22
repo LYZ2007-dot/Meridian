@@ -19,7 +19,7 @@ Push-Location -LiteralPath $PSScriptRoot
 try{
   node build.js
   if($LASTEXITCODE){throw 'Build failed'}
-  $name=([string][char]0x671D)+[char]0x66AE
+  $name='Meridian'
   $exe=Join-Path $PSScriptRoot "$name.exe"
   $files=@("src\Windows.cs","src\PlanFiles.cs")
   if($Verify){

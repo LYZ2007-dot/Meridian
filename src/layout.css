@@ -36,7 +36,7 @@ b,strong,h1,h2{font-weight:680}
 .bar{grid-column:1/-1;display:flex;user-select:none}
 .brand{display:flex;align-items:center;width:var(--side);padding:0 20px 0 25px;gap:12px}
 .brand img{height:40px;width:40px;filter:drop-shadow(0 3px 4px #2742a21c)}
-.brand strong{font-size:25px;font-weight:760;letter-spacing:2px;color:#162950}
+.brand strong{font-size:24px;font-weight:760;letter-spacing:.4px;color:#162950}
 .brand .icon-btn{margin-left:auto}
 .tools{flex:1;display:flex;align-items:center;gap:17px;padding:0 21px 0 7px;min-width:0}
 #dateBtn{font:700 clamp(21px,1.78vw,28px)/1.25 var(--digits);letter-spacing:-.45px;gap:8px}
