@@ -1,0 +1,141 @@
+/* A dated list shares the column heading, without reserving any time in the grid. */
+#dayLists{display:grid;grid-template-columns:var(--gutter) repeat(var(--days),minmax(0,1fr));flex:none;border-bottom:1px solid var(--line);max-height:min(24vh,210px);overflow-y:auto;overscroll-behavior:contain;background:var(--page,white)}
+.day-list-label{font-size:13px;color:var(--ink-soft,var(--muted));padding:13px 10px 0 0;text-align:right}
+.day-list-cell{min-width:0;border-left:1px solid var(--line);padding:4px 3px}
+.event-progress{position:relative;height:18px;line-height:18px;font-size:12px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--sub)}
+.single-session:is([data-lines="0"],[data-lines="1"]) .event-progress,.single-session[data-lines="2"] .event-progress+.event-where{display:none}
+.event.brief-progress .event-name b{line-height:calc(var(--title-size) + 3px)}
+.event.brief-progress :is(.event-time,.event-progress){font-size:12px;line-height:15px;height:15px;margin-top:0}
+.continue-mark{position:absolute;bottom:6px;right:7px;border:1px solid currentColor;border-radius:3px 4px 3px 4px;width:18px;height:18px;font:650 13px/16px var(--book,serif);text-align:center;color:var(--deep);opacity:.78;pointer-events:none;transform:rotate(-5deg)}
+.single-session:has(.continue-mark) .deadline-note{right:31px;bottom:6px}
+.single-session:has(.highlight-frame) .continue-mark{right:11px;bottom:11px}
+.single-session:has(.highlight-frame):has(.continue-mark) .deadline-note{right:34px;bottom:11px}
+.single-session.short:has(.continue-mark) :is(.event-progress,.event-time,.event-name){padding-right:19px}
+.single-session.short .continue-mark{right:5px;bottom:5px}
+.single-session.compact .continue-mark{bottom:calc(50% - 9px)}
+.single-session:has(.highlight-frame) .event-progress{margin-inline:5px}
+@container (width < 104px){
+  .continue-mark{width:15px;height:15px;font-size:11px;line-height:13px}
+}
+/* The band's empty space and time move the group. Only an individual row owns its colour and ink. */
+.mixed-session{--tint:var(--wash,var(--soft));--deep:var(--ink);--sub:var(--ink-soft,var(--muted));--color:var(--rule,var(--muted));--edge:var(--line)}
+.day-list{position:relative;cursor:pointer;background:var(--tint);overflow:hidden;border-radius:3px 6px 4px 3px;container-type:inline-size}
+.day-list+.day-list{margin-top:5px}
+#grid .event.bundle{display:flex;flex-direction:column;padding:0!important;container-type:inline-size}
+.event.bundle:before{display:none}
+.session-stack{position:relative;display:grid;grid-auto-rows:minmax(0,1fr);min-height:0;flex:1;overflow:hidden}
+.session-strip{display:flex;position:relative;align-items:center;gap:4px;min-width:0;min-height:var(--strip-height,34px);padding:calc((var(--strip-height,34px) - var(--title-line,23px)) / 2) 7px;color:var(--deep);background:var(--tint);cursor:grab;border-left:3px solid var(--color);line-height:var(--title-line,23px)}
+.session-strip:has(.frame-area){padding-inline:9px}
+.session-strip .frame-area{inset:0}
+.parallel .session-strip{--own-tint:var(--tint);--own-edge:var(--color);border-left:0;padding-inline:calc(var(--edge-width) + 7px) 7px}
+.parallel .session-strip:has(.frame-area){padding-inline:calc(var(--edge-width) + 9px) 9px}
+.parallel .session-strip .frame-area{left:var(--edge-width)}
+.parallel .session-strip :is(.frame-area,.strip-ink,.session-copy,.deadline-note,.continue-mark),.parallel .session-time{z-index:2}
+.session-blend{position:absolute;left:0;right:0;top:0;transform:translateY(-50%);height:clamp(9px,48%,48px);pointer-events:none;background:linear-gradient(to bottom,var(--tint),var(--own-tint))}
+.session-blend.same-tone{background:linear-gradient(to bottom,var(--tint),color-mix(in srgb,var(--tint) 74%,var(--page,white)),var(--own-tint))}
+.session-edge-grip{position:absolute;inset:0 auto 0 0;width:12px;z-index:2;cursor:grab}
+.parallel :is(.session-strip,.session-footer,.session-blend):before{content:"";position:absolute;inset:0 auto 0 0;border-radius:0}
+.parallel .session-blend:before{background:linear-gradient(to bottom,var(--color),var(--own-edge))}
+.parallel .session-strip:first-child:before{top:var(--edge-inset);border-start-end-radius:min(5px,var(--edge-inset))}
+.parallel .session-footer:before{bottom:var(--edge-inset);border-end-end-radius:min(5px,var(--edge-inset))}
+.bundle .session-strip{min-height:0;padding-block:0}
+.bundle .session-copy{display:flex;flex-direction:column;justify-content:center;min-height:min(100%,calc(var(--title-line) + 26px));max-height:100%}
+.day-list.parallel{display:grid;grid-auto-rows:1fr}
+.strip-ink{position:absolute;inset:0;container-type:size;pointer-events:none;overflow:hidden}
+.completed-card,.completed-run{z-index:1}
+.completed-run{--fade:min(20px,calc(24% / var(--run-length)));mask-image:linear-gradient(to bottom,transparent,#000 var(--fade-in,0px),#000 calc(100% - var(--fade-out,0px)),transparent)}
+.completed-run.fade-top{--fade-in:var(--fade)}
+.completed-run.fade-bottom,.bundle .completed-run{--fade-out:var(--fade)}
+.session-strip .incomplete-stamp,.event.short .session-strip .incomplete-stamp{height:88%;right:7%;bottom:6%}
+.session-copy{min-width:0;flex:1;position:relative}
+.session-copy span,.session-copy small,.session-time{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.session-copy .session-name{font-family:var(--book,inherit);font-size:var(--title-size);font-weight:650}
+.wrap-titles .session-name:only-child,.wrap-progress .session-name{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;white-space:normal;overflow-wrap:anywhere;text-wrap:balance}
+[data-theme=paper] .session-copy .session-name{font-weight:710}
+.session-copy small{font-size:12px;line-height:17px;color:var(--sub)}
+.session-strip .continue-mark{position:static;flex:none;align-self:center}
+.session-strip .deadline-note{font-size:11px;line-height:18px}
+.event .session-strip .deadline-note{position:static;visibility:visible}
+.session-strip .mark-controls{flex-direction:row;top:50%;transform:translateY(-50%);right:3px;gap:0;z-index:5}
+.day-list .session-edit{position:absolute;right:3px;top:6px}
+.day-list .session-strip:first-child .mark-controls{right:26px}
+.session-footer{display:flex;flex:none;align-items:center;color:var(--sub);font:500 14px/18px var(--digits);padding:2px 5px 5px;gap:3px;height:28px}
+.parallel .session-footer{position:relative;padding-left:calc(var(--edge-width) + 7px)}
+.parallel.mixed-session .session-footer{background:linear-gradient(to bottom,var(--tint),var(--wash,var(--soft)));color:var(--ink-soft,var(--muted))}
+[data-theme=paper] .session-time{font-family:"Cambria","Noto Serif SC",serif}
+.session-edit{color:var(--sub);width:21px;height:21px;flex:none;border-radius:4px;margin-left:auto;background:var(--page,white);opacity:0;z-index:4}
+.session-card:hover .session-edit,.session-edit:focus-visible{opacity:1}
+.session-edit:hover{color:var(--accent)}
+.session-empty{display:block;padding:5px 9px;font-size:13px;color:var(--sub)}
+.more-count{position:absolute;right:2px;top:2px;z-index:2;padding-inline:4px;background:var(--page,white);font-size:12px;border-radius:5px;pointer-events:none}
+.bundle.crowded:is(:hover,:focus-within){min-height:min(var(--expanded),55vh);z-index:41!important}
+.bundle.crowded:is(:hover,:focus-within) .session-stack{grid-auto-rows:minmax(calc(var(--strip-height) + 7px),1fr);overflow-y:auto}
+.bundle.crowded:is(:hover,:focus-within) .more-count{display:none}
+.bundle.crowded:not(:hover,:focus-within) .session-footer{display:none}
+.bundle.crowded:not(:hover,:focus-within) .session-stack{grid-auto-rows:calc(100% / var(--visible-rows))}
+.session-card.joining{outline:2px dashed var(--accent);outline-offset:-3px}
+#peek:has(>p:nth-child(6)){max-height:min(68vh,430px);overflow:hidden}
+@container (width<245px){.session-strip .deadline-note{display:none}}
+@container (width<125px){
+  .parallel .session-strip,.parallel .session-footer{padding-inline:calc(var(--edge-width) + 4px) 4px}
+  .session-footer{font-size:12px;padding-inline:3px;gap:1px}
+  .session-strip{padding-inline:4px}
+}
+@container (width<104px){
+  .session-copy .session-name{font-size:15px}
+  .session-time{font-size:11px}
+}
+#deleteEntireTask{padding:4px 0;font-size:14px}
+:root:not([data-theme=blue]) .can-return #returnZone{background:color-mix(in srgb,var(--page) 92%,transparent);border-color:var(--rule,var(--accent));border-radius:8px}
+:root:not([data-theme=blue]) .returning #returnZone{background:var(--wash);border-color:var(--accent)}
+/* Session editor and task history */
+#extensionOptions{display:flex;align-items:center;gap:12px;margin:-6px 0 13px;font-size:14px}
+#extensionOptions label{display:flex;align-items:center;gap:6px;cursor:pointer}
+#extensionOptions input{width:15px;height:15px;cursor:pointer}
+#extensionHint,.shared-hint{color:var(--ink-soft,var(--muted));font-size:12px}
+#dayOption{margin-left:auto}
+#extensionDetails{margin:0 0 8px}
+#taskProgress{width:100%;padding:6px 0;border-bottom:1px dashed var(--line);font-size:14px}
+#taskProgress:focus{border-color:var(--accent)}
+#newSession{font-size:14px;color:var(--accent);padding:9px 0 3px}
+#saveAndContinue{font-size:14px;color:var(--accent);font-weight:600}
+#timing.date-only .date-line:first-child{grid-template-columns:42px 1fr}
+#timing.date-only :is(.date-line:nth-child(2),#length,#startTime){display:none}
+.session-history{font-size:13px;color:var(--ink-soft,var(--muted));margin:10px 0}
+.session-history summary{cursor:pointer;padding:4px 0}
+.session-history p{border-left:2px solid #73858775;margin:7px 0;padding-left:10px;color:inherit;font-size:13px}
+.session-date{grid-template-columns:42px 1fr}
+.session-intro{display:flex;justify-content:space-between;align-items:center;gap:5px;margin:16px 0 4px}
+.session-intro span,.last-progress{font-size:12px;color:var(--ink-soft,var(--muted))}
+.session-row{display:grid;grid-template-columns:23px 1fr 24px;padding:9px 0;border-top:1px solid var(--line)}
+.session-row label{grid-column:1/3;display:flex;align-items:center;gap:7px;min-width:0;cursor:pointer}
+.session-row label b{font-size:16px;font-weight:600;overflow-wrap:anywhere}
+.session-row label:has(:checked) b{color:var(--done);text-decoration:line-through}
+.session-row label input{width:16px;height:16px;accent-color:var(--done);flex:none}
+.session-row .deadline-note{margin-left:auto}
+.session-row button{color:var(--ink-soft,var(--muted))}
+.session-row button:hover{color:var(--incomplete);background:var(--wash,var(--soft))}
+.session-row .last-progress,.session-row .progress-input{grid-column:2/-1}
+.last-progress{overflow-wrap:anywhere}
+.last-progress:not(:empty){margin-top:5px}
+.progress-input{padding:5px 0 2px;font-size:14px;border-bottom:1px dashed var(--line)}
+.progress-input:focus{border-color:var(--accent)}
+.session-add{display:flex;gap:6px;align-items:center;padding:8px 10px;margin-top:8px;border-radius:6px;color:var(--ink-soft,var(--muted));border:1px solid var(--line)}
+.session-add:focus-within{border-color:var(--accent)}
+#sessionQuery{flex:1;color:var(--ink)}
+#sessionChoices{max-height:134px;overflow-y:auto;color:var(--ink-soft,var(--muted));font-size:13px}
+#sessionChoices button{width:100%;display:flex;align-items:center;justify-content:flex-start;padding:8px;border-bottom:1px solid var(--line);color:var(--ink)}
+#sessionChoices span{font-size:14px;text-overflow:ellipsis;overflow:hidden}
+#sessionChoices small{margin-left:auto;color:var(--deep);font-size:12px;max-width:32%;text-overflow:ellipsis;overflow:hidden}
+#sessionChoices button:hover{background:var(--wash,var(--soft))}
+#sessionCreate{display:flex;align-items:center;justify-content:space-between;padding:9px 0;font-size:14px}
+#sessionCreate select{max-width:58%;padding:6px;border-radius:4px;border:1px solid var(--line)}
+#createMember,#continueSession{font-size:14px;color:var(--accent);font-weight:600;padding:6px}
+@media(max-width:550px){
+  #editor .actions{gap:4px}
+  #editor .actions .secondary,#editor .actions .primary{padding:0 12px}
+  #continueSession{font-size:13px;padding-inline:2px}
+  #sessionForm .session-date{grid-template-columns:32px 1fr}
+  .day-list-label{font-size:12px;padding-right:5px}
+  .day-list{padding-inline:4px}
+}

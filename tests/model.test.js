@@ -1,0 +1,198 @@
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const P=require('../src/model');
+const {weekPlan}=require('./week-plan');
+const day='2026-12-18';
+test('初次使用从空白手帐开始，旧计划保留时间和外观',()=>{
+  assert.deepEqual(P.initial().tasks,[]);
+  const current=weekPlan();
+  assert.equal(current.theme,'paper');
+  const {theme,titleSize,...legacy}=current;
+  const loaded=P.validate(legacy);
+  assert.equal(loaded.theme,'paper');
+  assert.deepEqual(loaded.tasks,legacy.tasks);
+  assert.equal(loaded.startHour,8);
+  for(const selected of ['clear','paper','focus','blue']){
+    assert.equal(P.validate({...legacy,theme:selected}).theme,selected);
+  }
+});
+test('旧记录全部按普通事项处理，保留标记、时间、备注、分组和顺序',()=>{
+  const plan=weekPlan();
+  const gym=plan.tasks.find(t=>t.title==='羽毛球');
+  Object.assign(gym,{incomplete:true,notes:'改到周末'});
+  const {groups,showOverdue,...legacy}=plan;
+  const old={...legacy,tasks:plan.tasks.map(t=>({...t,sample:t.title!=='英语课'}))};
+  const migrated=P.validate(old);
+  assert.deepEqual(migrated,plan);
+  assert.deepEqual(P.validate(migrated),plan);
+  const past=migrated.tasks.filter(t=>P.missed(t,day+'T21:50'));
+  assert.equal(past.length,8);
+  assert.ok(!past.some(t=>t.id===gym.id));
+  assert.equal(new Set(past.map(t=>t.color)).size,3);
+});
+test('分组独立于颜色和顺序，删除分组保留全部事项，禁止丢失分组引用',()=>{
+  const plan=weekPlan();
+  const extra={id:99,name:'阅读',tone:0,icon:'Tag'};
+  const updated=P.validate({...plan,groups:[extra,...plan.groups].reverse()});
+  assert.deepEqual(updated.tasks,plan.tasks);
+  const moved=P.removeGroup(updated,0,99);
+  assert.deepEqual(P.validate(moved).tasks,plan.tasks.map(t=>t.color===0?{...t,color:99}:t));
+  assert.throws(()=>P.removeGroup(updated,0,0));
+  assert.throws(()=>P.validate({...updated,groups:[extra]}));
+  assert.throws(()=>P.validate({...updated,groups:[extra,...updated.groups]}));
+  assert.throws(()=>P.validate({...plan,groups:[...plan.groups,{...extra,icon:'bad'}]}));
+  assert.throws(()=>P.removeGroup({groups:[extra],tasks:[]},99));
+});
+function item(a,b){return P.scheduled({...P.blank(),title:'test'}, P.toPoint(day,a),P.toPoint(day,b));}
+test('留白、绿斜线和手动红叉互斥。时间过去不会替人选择',()=>{
+  const t=item(60,120);
+  assert.equal(P.missed(t,day+'T20:00'),true);
+  assert.equal(P.outcome(t),'unmarked');
+  const red=P.withOutcome(t,'incomplete');
+  assert.equal(P.outcome(red),'incomplete');
+  assert.equal(P.missed(red,day+'T20:00'),false);
+  assert.equal(P.missed(P.withOutcome(red,'unmarked'),day+'T20:00'),true);
+  assert.equal(P.outcome(P.unscheduled(red)),'incomplete');
+  assert.equal(P.validate({...P.initial(),tasks:[red]}).tasks[0].incomplete,true);
+  const green=P.withOutcome(red,'done');
+  assert.equal(P.outcome(green),'done');
+  assert.equal(!!green.incomplete,false);
+  assert.deepEqual(P.withOutcome(green,'unmarked'),t);
+  assert.throws(()=>P.validate({...P.initial(),tasks:[{...red,done:true}]}));
+});
+test('重点标记独立于排期和完成情况，导入后保留，旧事项默认不标为重点',()=>{
+  const old=item(540,660);
+  const parse=t=>P.validate({...P.initial(),tasks:[t]}).tasks[0];
+  assert.deepEqual(parse(old),old);
+  const starred=parse({...old,starred:true});
+  for(const mark of ['done','incomplete','unmarked']){
+    assert.equal(parse(P.unscheduled(P.withOutcome(starred,mark))).starred,true);
+  }
+  assert.deepEqual(parse({...starred,starred:false}),old);
+  assert.throws(()=>parse({...old,starred:'false'}));
+});
+test('截止时间独立保存，排期、取消和手动标记均不改动截止时间',()=>{
+  const parse=task=>P.validate({...P.initial(),tasks:[task]}).tasks[0];
+  const t={...P.blank(),title:'交报告',deadline:'2027-01-01T01:00'};
+  assert.deepEqual(parse(t),t);
+  const meeting=P.scheduled(t,'2026-12-30T18:00','2026-12-30T19:00');
+  assert.deepEqual(P.unscheduled(parse(meeting)),t);
+  for(const mark of ['done','incomplete']){
+    const closed=parse(P.withOutcome(meeting,mark));
+    assert.equal(closed.deadline,t.deadline);
+    assert.equal(P.deadlineState(closed,'2027-01-02T12:00'),'closed');
+  }
+  assert.equal(P.deadlineState(t,'2026-12-31T22:00'),'tomorrow');
+  assert.equal(P.deadlineState(t,'2027-01-01T00:59'),'today');
+  assert.equal(P.deadlineState(t,'2027-01-01T01:00'),'late');
+  assert.equal(P.missed(t,'2027-01-01T00:59'),false);
+  assert.equal(P.missed(t,'2027-01-01T01:00'),true);
+  assert.equal(P.missedAt(meeting,'2026-12-30T21:00'),meeting.end);
+  assert.equal(P.missedAt(meeting,'2027-01-01T01:30'),t.deadline);
+  assert.equal(P.outcome(t),'unmarked');
+  assert.ok(!Object.hasOwn(parse({...t,deadline:null}),'deadline'));
+  for(const deadline of ['2026-02-29','2026-01-01T24:01','2026-12-18T14:60','',true,123]){
+    assert.throws(()=>parse({...t,deadline}));
+  }
+});
+test('仅设置截止日期时按本地自然日结束计算，支持闰日',()=>{
+  const t={deadline:'2028-02-29'};
+  assert.equal(P.deadlineAt(t.deadline),'2028-03-01T00:00');
+  assert.equal(P.deadlineState(t,'2028-02-29T23:59'),'today');
+  assert.equal(P.deadlineState(t,'2028-03-01T00:00'),'late');
+  assert.equal(P.deadlineState({}),'');
+});
+test('弹性安排跨天共用同一个事项，进度属于当次，删除安排不删除事项',()=>{
+  const t={...P.blank(),title:'模电',deadline:'2026-12-22T16:00'};
+  const sunday={id:'work',title:'周末',start:'2026-12-20T14:00',end:'2026-12-20T21:00',items:[{taskId:t.id,progress:'第 5 题'}]};
+  const monday={id:'more',title:'',day:'2026-12-21',items:[{taskId:t.id}]};
+  const base={...P.initial(),tasks:[t]};
+  const plan=P.validate(P.putSession(P.putSession(base,sunday),monday));
+  assert.deepEqual(plan.tasks,[t]);
+  assert.deepEqual(P.validate(JSON.parse(JSON.stringify(plan))),plan);
+  assert.equal(P.layout(plan.sessions,'2026-12-20').length,1);
+  assert.equal(P.layout(plan.sessions,'2026-12-21').length,0);
+  const now='2026-12-20T21:30';
+  assert.equal(P.missedAt(t,now,P.nextSlot(t,[sunday],now)),sunday.end);
+  assert.equal(P.missedAt(t,now,P.nextSlot(t,plan.sessions,now)),null);
+  assert.equal(P.nextSlot(t,plan.sessions,now).id,'more');
+  const moved=P.putSession(plan,{...sunday,end:'2026-12-20T22:00'});
+  assert.equal(moved.sessions.length,2);
+  assert.equal(moved.sessions[0].items[0].progress,'第 5 题');
+  assert.equal(moved.sessions[1].items[0].progress,undefined);
+  assert.deepEqual(P.validate({...plan,sessions:[]}),base);
+  assert.equal(P.validate(P.removeTask(plan,t.id)).sessions,undefined);
+  for(const broken of [{day:'2026-12-20'},{id:t.id},{end:sunday.start},{items:[{taskId:'missing'}]},
+    {items:[...sunday.items,...sunday.items]},{items:[{taskId:t.id,progress:3}]}]){
+    assert.throws(()=>P.validate({...base,sessions:[{...sunday,...broken}]}));
+  }
+  assert.throws(()=>P.validate({...base,sessions:[monday,monday]}));
+});
+test('周一开头的日期边界',()=>{
+  assert.equal(P.monday('2027-01-03'),'2026-12-28');
+  assert.equal(P.shift('2028-02-28',1),'2028-02-29');
+  assert.equal(P.toPoint(day,-15),'2026-12-17T23:45');
+  assert.equal(P.toPoint(day,1440),'2026-12-19T00:00');
+  assert.equal(P.validDate('2026-02-29'),false);
+});
+test('待办排期再退回不损失信息',()=>{
+  const t={...P.blank(),title:'实验',notes:'备忘',location:'实验室',color:2};
+  const s=P.scheduled(t,day+'T10:05',day+'T11:40');
+  assert.deepEqual(P.unscheduled(s),{...t,duration:95});
+  assert.equal(P.missed(s,day+'T11:39'),false);
+  assert.equal(P.missed(s,day+'T11:40'),true);
+  assert.equal(P.missed({...s,done:true},day+'T12:00'),false);
+  assert.equal(P.missed(t,day+'T23:59'),false);
+});
+test('部分重叠与相邻会议',()=>{
+  const list=[item(840,900),item(870,930),item(930,960)];
+  const b=P.layout(list,day);
+  assert.deepEqual(b.map(o=>[o.count,o.lane]),[[2,0],[2,1],[1,0]]);
+  assert.deepEqual(P.conflicts(b),[{start:510,end:540}]);
+  assert.deepEqual(P.conflicts(P.layout([list[0],item(900,930)],day)),[]);
+  assert.equal(P.layout(list.map(t=>({...t,done:true})),day).length,3);
+});
+test('同起点、三重冲突与跨午夜',()=>{
+  const arr=[item(1380,1530),item(1380,1440),item(1420,1460)];
+  const b=P.layout(arr,day);
+  assert.deepEqual(b.map(o=>o.count),[3,3,3]);
+  assert.deepEqual(P.conflicts(b),[{start:1020,end:1100}]);
+  assert.equal(P.layout(arr,P.shift(day,1)).length,0);
+});
+test('备份往返、重复 ID 和错误日期',()=>{
+  const data=weekPlan();
+  assert.deepEqual(P.validate(JSON.parse(JSON.stringify(data))),data);
+  assert.throws(()=>P.validate({...data,tasks:[data.tasks[0],data.tasks[0]]}));
+  assert.throws(()=>P.validate({...data,tasks:[{...item(40,50),end:'2026-13-01T12:00'}]}));
+  assert.throws(()=>P.validate({...data,tasks:[{...item(40,50),duration:20}]}));
+});
+test('从上午六点到次日六点，跨月、跨周、跨年日期正确',()=>{
+  for (const date of [day,'2026-12-20','2026-12-31','2028-02-29']){
+    for (const m of [0,15,120,1079,1080,1100,1439]){
+      const point=P.columnPoint(date,m);
+      assert.equal(P.columnDate(point),date);
+      assert.equal(P.columnOffset(point),m);
+    }
+    assert.equal(P.columnDate(P.columnPoint(date,1440)),P.shift(date,1));
+  }
+  assert.equal(P.columnLabel(0),'06:00');
+  assert.equal(P.columnLabel(1080),'24:00');
+  assert.equal(P.columnLabel(1140),'01:00');
+  assert.equal(P.columnLabel(1440),'06:00');
+  assert.equal(P.scrollMinute(8),120);
+  assert.equal(P.scrollMinute(1),1140);
+});
+test('只有经过六点的日程切分成两张卡片',()=>{
+  const list=[item(1410,1500),item(1790,1820),item(1800,1860)];
+  const a=P.layout(list,day),b=P.layout(list,P.shift(day,1));
+  assert.deepEqual(a.map(t=>[t.start,t.end]),[[1050,1140],[1430,1440]]);
+  assert.deepEqual(b.map(t=>[t.start,t.end]),[[0,60],[0,20]]);
+  assert.deepEqual(P.conflicts(b),[{start:0,end:20}]);
+});
+test('旧备份保留时间并采用大标题，紧挨的短事项不误报冲突',()=>{
+  const data=weekPlan();delete data.titleSize;
+  assert.equal(P.validate(data).titleSize,18);
+  const pairs=P.layout([item(510,515),item(515,525)],day,32);
+  assert.deepEqual(pairs.map(o=>o.lane),[0,1]);
+  assert.deepEqual(P.conflicts(pairs),[]);
+});

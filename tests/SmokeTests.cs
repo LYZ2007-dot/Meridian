@@ -1,0 +1,109 @@
+using System;
+using System.IO;
+using System.Threading.Tasks;
+using System.Drawing;
+using System.Windows.Forms;
+using System.Runtime.InteropServices;
+using Microsoft.Web.WebView2.WinForms;
+using Microsoft.Web.WebView2.Core;
+namespace Shiyu{
+  static class SmokeTests {
+    [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr window,int message,IntPtr w,IntPtr l);
+    static async Task CheckWindow(WebView2 web) {
+      var form=web.FindForm();
+      form.WindowState=FormWindowState.Normal;
+      await Task.Delay(120);
+      var top=form.PointToScreen(Point.Empty);
+      var frame=top.X-form.Left;
+      if(top.Y-form.Top>frame+2 || !web.CoreWebView2.Settings.IsNonClientRegionSupportEnabled)
+        throw new Exception("Unexpected caption "+top+" "+form.Bounds);
+      var lParam=new IntPtr(((form.Top+form.Height/2)<<16)|((form.Left+1)&65535));
+      if(SendMessage(form.Handle,0x84,IntPtr.Zero,lParam).ToInt32()!=10)
+        throw new Exception("Left frame is not resizable, frame width "+frame);
+      string controls=await web.ExecuteScriptAsync(@"getComputedStyle(document.querySelector('.bar')).webkitAppRegion==='drag' &&
+        getComputedStyle(document.getElementById('newTask')).webkitAppRegion==='no-drag' &&
+        document.querySelectorAll('[data-window]').length===3");
+      if(controls!="true")throw new Exception("Window toolbar unavailable");
+      foreach(var state in new[]{FormWindowState.Maximized, FormWindowState.Normal, FormWindowState.Minimized}){
+        var command=state==FormWindowState.Minimized?"minimize":"maximize";
+        await web.ExecuteScriptAsync("document.querySelector('[data-window="+command+"]').click()");
+        for(int n=0;n<30 && form.WindowState!=state;n++)await Task.Delay(40);
+        if(form.WindowState!=state)throw new Exception("Window command failed: "+state);
+        if(state!=FormWindowState.Minimized){
+          await Task.Delay(130);
+          string icon=await web.ExecuteScriptAsync("document.getElementById('windowControls').classList.contains('maximized')");
+          if((icon=="true")!=(state==FormWindowState.Maximized))throw new Exception("Window icon is out of sync");
+        }
+      }
+      form.WindowState=FormWindowState.Normal;
+    }
+    internal static async Task Run(WebView2 web,PlanStore storage) {
+      if(Environment.GetCommandLineArgs()[2]=="sync"){
+        await SyncTests.Run(web);
+        return;
+      }
+      var appearance=await web.ExecuteScriptAsync("document.documentElement.dataset.theme==='paper' && data.theme==='paper'");
+      if(appearance!="true")throw new Exception("Paper appearance was not selected");
+      if(Environment.GetCommandLineArgs()[2]=="restart"){
+        var hasData=await web.ExecuteScriptAsync(@"data.tasks[0].title==='重启测试' && data.tasks[0].location==='图书馆' &&
+          document.getElementById('inbox').innerText.includes('重启测试') &&
+          document.querySelector('.group.c3').innerText.includes('旧日程') &&
+          !document.getElementById('inbox').innerText.includes('羽毛球') &&
+          document.querySelectorAll('.event .highlight-frame').length===1 &&
+          data.tasks[0].deadline===columnPoint(weekDay,630) &&
+          data.sessions.length===2 && data.sessions[0].items[0].progress==='进度验证' &&
+          document.querySelectorAll('.session-card').length===2 &&
+          data.sessions.every(s=>s.items[0].taskId===data.tasks[0].id) &&
+          document.querySelectorAll('.deadline-line').length===1 &&
+          data.tasks.find(t=>t.title==='高等数学').starred===true &&
+          !JSON.parse(nativeStore.Read()).tasks.some(t=>'sample' in t) &&
+          data.tasks.length===5 &&
+          document.querySelectorAll('.incomplete-stamp').length===1 &&
+          document.querySelectorAll('.done-stamp').length===2 &&
+          getComputedStyle(document.querySelector('.done-stamp')).backgroundImage.includes('45deg') &&
+          data.tasks.find(t=>t.title==='羽毛球').incomplete===true");
+        if(hasData!="true")throw new Exception("Saved state failed to load after restart");
+        File.WriteAllText(Program.Result,"PASS: native restart preserved location, deadline, highlights, outcomes and linked sessions");
+        return;
+      }
+      string result=await web.ExecuteScriptAsync(@"(()=>{try {
+        if(!nativeStore||saveFailure)return 'storage: '+saveFailure;
+        if(data.tasks.length||document.querySelector('#clearSamples'))return 'expected empty planner';
+        updateTask({...blank(),title:'本机验证'});
+        if(saveFailure)return saveFailure;
+        toggleDone(data.tasks[0].id);
+        return data.tasks[0].done?'success':'check failed';
+      }catch(e){return String(e)}})()");
+      if(result!="\"success\"")throw new Exception(result);
+      var fresh=new PlanStore();
+      if(!fresh.Read().Contains("本机验证")||!File.Exists(Path.Combine(Program.Folder,"plan.previous.json"))) throw new Exception("No backup");
+      var roundTrip=await web.ExecuteScriptAsync("validate(JSON.parse(nativeStore.Read())).tasks[0].done");
+      if(roundTrip!="true")throw new Exception("Read failed");
+      await web.ExecuteScriptAsync("download();");
+      string export=Path.Combine(Program.Folder,"export.json");
+      for(int n=0;n<40&&!File.Exists(export);n++)await Task.Delay(100);
+      if(!File.Exists(export)|| !File.ReadAllText(export).Contains("本机验证"))throw new Exception("Export failed");
+      await web.ExecuteScriptAsync(@"undo();undo();
+        ['高等数学','整理实验数据','羽毛球'].forEach((title,i)=>{
+          const start=180+120*i;
+          const t=scheduled({...blank(),title,color:i},columnPoint(weekDay,start),columnPoint(weekDay,start+90));
+          updateTask(withOutcome(t,i===2?'incomplete':'done'));
+        });
+        updateTask({...data.tasks.find(t=>t.title==='高等数学'),starred:true});
+        updateTask(scheduled({...blank(),title:'旧日程'},'2001-01-01T09:00','2001-01-01T10:00'));
+        document.getElementById('toast').hidden=true;");
+      await Task.Delay(400);
+      using(var fs=File.Create(Path.Combine(Path.GetDirectoryName(Program.Result),"desktop.png"))){
+        await web.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png,fs);
+      }
+      await web.ExecuteScriptAsync(@"updateTask({...blank(),title:'重启测试',location:'图书馆',deadline:columnPoint(weekDay,630)});
+        change({...data,sessions:[
+          {id:'timed-slot',title:'复习',start:columnPoint(weekDay,710),end:columnPoint(weekDay,815),items:[{taskId:data.tasks[0].id,progress:'进度验证'}]},
+          {id:'day-slot',title:'',day:weekDay,items:[{taskId:data.tasks[0].id}]}
+        ]});
+        nativeStore.Write(JSON.stringify({...data,tasks:data.tasks.map((t,i)=>({...t,sample:i>0}))}));");
+      await CheckWindow(web);
+      File.WriteAllText(Program.Result,"PASS: native save, backup and export, integrated caption, sizing frame, maximize, restore and minimize");
+    }
+  }
+}

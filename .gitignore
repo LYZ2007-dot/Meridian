@@ -1,0 +1,111 @@
+# ==============================================================================
+# 朝暮 (Zhaomu) - .gitignore
+# Tech stack: Vanilla Web (src/, mobile/), C# .NET WebView2 (Windows),
+#             SwiftUI/WKWebView Xcode (ios/), Node.js MCP Server (mcp/)
+# ==============================================================================
+
+# --- Dependencies ---
+node_modules/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# --- Project Generated Build Artifacts & Distribution Packages ---
+/朝暮.exe
+/朝暮.html
+/朝暮-iOS工程.zip
+mcp/PlanWriter.exe
+
+# --- Separate Nested Publish Repository & Deployment Artifacts ---
+# zhaomu-iphone/ is an independent git repository with hosting metadata (.openai/hosting.json)
+zhaomu-iphone/
+/朝暮安装二维码.png
+
+# --- Generic Build Outputs (Web / .NET / Xcode) ---
+dist/
+build/
+out/
+bin/
+obj/
+*.exe
+*.dll
+*.pdb
+*.nupkg
+*.zip
+*.ipa
+*.dSYM.zip
+*.dSYM
+ios/**/DerivedData/
+ios/**/xcuserdata/
+*.xcworkspace/xcuserdata/
+*.xccheckout
+*.moved-aside
+*.hmap
+
+# --- Local Runtime Data, User Plans & Databases ---
+# Protect user schedules, backups, locks, and local DBs if placed in workspace
+plan.json
+plan.previous.json
+plan.lock
+*.writing
+*.bak
+mcp-history.log
+ShiyuPlanner/
+*.db
+*.sqlite
+*.sqlite3
+*.sqlite-shm
+*.sqlite-wal
+
+# --- Sensitive Info, Secrets & Credentials ---
+.env
+.env.*
+!.env.example
+.openai/
+.secrets
+secrets/
+credentials.json
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.mobileprovision
+
+# --- Logs, Caches & Temporary Test Directories ---
+*.log
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+.cache/
+.tmp/
+tmp/
+temp/
+coverage/
+.nyc_output/
+test-results/
+playwright-report/
+blob-report/
+ShiyuPlanner-build-*/
+verify-*/
+zhaomu-muse-*/
+verify.txt
+
+# --- OS & Editor Junk ---
+.DS_Store
+._*
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+*.suo
+*.user
+*.sln.docstates

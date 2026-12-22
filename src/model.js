@@ -1,0 +1,262 @@
+'use strict';
+// Local calendar dates are represented as ISO dates. Minutes are wall-clock minutes, not elapsed UTC.
+const Planner = (() => {
+  const DEFAULT_THEME='paper';
+  // "color" on existing tasks is the stable group ID. Styling is independent of order.
+  const groupTones={0:'松绿',1:'暖金',2:'陶红',4:'天蓝',5:'丁香',6:'青碧',7:'蔷薇',8:'岩灰'};
+  const groupSymbols={BookOpen:'书本',Coffee:'咖啡',NotebookPen:'笔记',House:'居家',Files:'文件',Sun:'太阳',CalendarDays:'日历',Tag:'标签',ListTodo:'清单',Bell:'铃铛'};
+  const defaultGroups=()=>[
+    {id:0,name:'学习疑点',tone:0,icon:'BookOpen'},
+    {id:1,name:'日常事务',tone:1,icon:'Coffee'},
+    {id:2,name:'课业任务',tone:2,icon:'NotebookPen'}
+  ];
+  const pad = n => String(n).padStart(2, '0');
+  const dateKey = (d = new Date()) => [d.getFullYear(), pad(d.getMonth()+1), pad(d.getDate())].join('-');
+  const dateObj = s => new Date(s + 'T12:00:00');
+  function shift(s, n) {
+    const d = dateObj(s);
+    d.setDate(d.getDate()+n);
+    return dateKey(d);
+  }
+  const daysBetween = (a,b) => Math.round((dateObj(b)-dateObj(a))/86400000);
+  const monday = s => shift(s, -((dateObj(s).getDay()+6)%7));
+  const validDate = d => typeof d === 'string' && /^(19|20|21)\d\d-\d\d-\d\d$/.test(d) && dateKey(dateObj(d))===d;
+  const time = m => pad(Math.floor(m/60)) + ':' + pad(m%60);
+  const minute = s => Number(s.slice(0,2))*60 + Number(s.slice(3,5));
+  const stamp = (day,m) => day + 'T' + time(m);
+  const nowKey = (d = new Date()) => stamp(dateKey(d), d.getHours()*60 + d.getMinutes());
+  const id = () => (globalThis.crypto?.randomUUID?.() || Date.now().toString(36) + Math.random().toString(36).slice(2));
+  const blank = () => ({id:id(), title:'', location:'', notes:'', start:null, end:null, duration:60, color:0, done:false});
+  const toPoint = (day,m) => stamp(shift(day, Math.floor(m/1440)), ((m%1440)+1440)%1440);
+  const offset = (s, day) => daysBetween(day,s.slice(0,10))*1440+minute(s.slice(11));
+  const duration = (a,b) => offset(b, a.slice(0,10))-minute(a.slice(11));
+  // The date on the column is the date of its 06:00 boundary. Persist actual local timestamps.
+  const START_MINUTE=360;
+  const columnDate=(s=nowKey())=>shift(s.slice(0,10),minute(s.slice(11))<START_MINUTE?-1:0);
+  const columnPoint=(day,y)=>toPoint(day,START_MINUTE+y);
+  const columnOffset=(s,day=columnDate(s))=>offset(s,day)-START_MINUTE;
+  const columnLabel=y=>y+START_MINUTE===1440?'24:00':time((y+START_MINUTE)%1440);
+  const scrollMinute=hour=>(hour*60-START_MINUTE+1440)%1440;
+  const scheduled = (task,a,b) => ({...task, start:a, end:b, duration:duration(a,b)});
+  const unscheduled = task => ({...task, start:null, end:null});
+  // Earlier files store only "done". A negative result must always be explicit.
+  const outcome = t => t.done?'done':t.incomplete?'incomplete':'unmarked';
+  function withOutcome(task,mark) {
+    const next={...task,done:mark==='done'};
+    if(mark==='incomplete')next.incomplete=true;
+    else delete next.incomplete;
+    return next;
+  }
+  // A date without a time includes the entire local day, even when the planner rolls over at 06:00.
+  const deadlineAt = value => value?.length===10 ? toPoint(value,1440) : value;
+  // All appearances of one assignment share its identity, outcome and deadline.
+  // Only the work recorded during a particular time slot belongs to the slot.
+  function nextSlot(t,slots=[],now=nowKey()){
+    let active=null,last=null;
+    for(const entry of t.start?[t,...slots]:slots){
+      // Undated hours follow the same 06:00 boundary as their column, without blocking the grid.
+      const s=entry.day?{...entry,start:columnPoint(entry.day,0),end:columnPoint(entry.day,1440)}:entry;
+      if(s.end>now){
+        if(!active||s.start<active.start)active=s;
+      }else if(!last||s.end>last.end)last=s;
+    }
+    return active||last;
+  }
+  function missedAt(t,now,slot=t){
+    if(outcome(t)!=='unmarked')return null;
+    const end=slot?.end&&slot.end<=now?slot.end:null, due=deadlineAt(t.deadline);
+    return due&&due<=now&&(!end||due>end)?due:end;
+  }
+  const missed = (t,now) => !!missedAt(t,now);
+  function deadlineState(t,now=nowKey()){
+    if(!t.deadline)return '';
+    if(outcome(t)!=='unmarked')return 'closed';
+    if(deadlineAt(t.deadline)<=now)return 'late';
+    const today=now.slice(0,10),day=t.deadline.slice(0,10);
+    return day===today?'today':day===shift(today,1)?'tomorrow':'later';
+  }
+  const validStamp = s => typeof s==='string' && /^\d{4}-\d\d-\d\dT([01]\d|2[0-3]):[0-5]\d$/.test(s) && validDate(s.slice(0,10));
+  function validate(data) {
+    if (!data || data.version!==1 || !Array.isArray(data.tasks)) throw Error('无法识别这份备份。');
+    const list=data.groups===undefined?defaultGroups():data.groups;
+    if(!Array.isArray(list)||!list.length)throw Error('清单需要至少一个分组。');
+    const groupIds=new Set(), names=new Set();
+    const groups=list.map(g=>{
+      if(!g||!Number.isSafeInteger(g.id)||g.id<0||groupIds.has(g.id)||
+        typeof g.name!=='string'||!g.name.trim()||g.name.length>30||names.has(g.name.trim())||
+        !Number.isInteger(g.tone)||!Object.hasOwn(groupTones,g.tone)||
+        typeof g.icon!=='string'||!Object.hasOwn(groupSymbols,g.icon))throw Error('分组名称、编号或外观有误。');
+      groupIds.add(g.id);names.add(g.name.trim());
+      return {id:g.id,name:g.name.trim(),tone:g.tone,icon:g.icon};
+    });
+    const ids = new Set();
+    const tasks = data.tasks.map(t => {
+      if (!t || typeof t.id!=='string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(t.id) || ids.has(t.id)
+       || typeof t.title!=='string' || !t.title.trim() || t.title.length>300
+       || typeof t.location!=='string' || t.location.length>300 || typeof t.notes!=='string' || t.notes.length>50000
+       || !groupIds.has(t.color) || typeof t.done!=='boolean'
+       || (t.starred!==undefined && typeof t.starred!=='boolean')
+       || (t.extendable!==undefined && typeof t.extendable!=='boolean')
+       || (t.progress!==undefined && (typeof t.progress!=='string'||t.progress.length>2000))
+       || (t.deadline!=null && !validDate(t.deadline) && !validStamp(t.deadline))
+       || (t.incomplete!==undefined && typeof t.incomplete!=='boolean') || (t.done && t.incomplete)
+       || !Number.isInteger(t.duration) || t.duration<1 || t.duration>1440*365
+       || (!(t.start===null && t.end===null) && (!validStamp(t.start) || !validStamp(t.end) || duration(t.start,t.end)!==t.duration))) {
+        throw Error('事项格式或时间有误，已保留原来的数据。');
+      }
+      ids.add(t.id);
+      return {id:t.id, title:t.title, location:t.location, notes:t.notes, start:t.start, end:t.end, duration:t.duration,
+              color:t.color, done:t.done, ...(t.incomplete?{incomplete:true}:{}), ...(t.starred?{starred:true}:{}),
+              ...(t.deadline?{deadline:t.deadline}:{}),...(t.progress?{progress:t.progress}:{}),
+              ...(t.start&&t.extendable===false||!t.start&&t.extendable===true?{extendable:t.extendable}:{})};
+    });
+    if(data.sessions!==undefined&&!Array.isArray(data.sessions))throw Error('弹性时段格式有误。');
+    const sessionIds=new Set();
+    const sessions=(data.sessions||[]).map(s=>{
+      const dateOnly=s?.day!==undefined;
+      const validRange=dateOnly?validDate(s.day)&&s.start==null&&s.end==null:
+        validStamp(s?.start)&&validStamp(s.end)&&s.end>s.start&&duration(s.start,s.end)<=365*1440;
+      if(!s||typeof s.id!=='string'||!/^[a-zA-Z0-9_-]{1,80}$/.test(s.id)||ids.has(s.id)||sessionIds.has(s.id)||
+         typeof s.title!=='string'||s.title.length>300||!validRange||!Array.isArray(s.items))throw Error('弹性安排的名称或时间有误。');
+      sessionIds.add(s.id);
+      const linked=new Set();
+      const items=s.items.map(item=>{
+        if(!item||!ids.has(item.taskId)||linked.has(item.taskId)||
+          (item.progress!==undefined&&(typeof item.progress!=='string'||item.progress.length>2000)))
+          throw Error('弹性安排里的事项或进度有误。');
+        linked.add(item.taskId);
+        return {taskId:item.taskId,...(item.progress?{progress:item.progress}:{})};
+      });
+      const range=dateOnly?{day:s.day}:{start:s.start,end:s.end};
+      return {id:s.id,title:s.title.trim(),...range,items};
+    });
+    return {version:1,tasks,...(sessions.length?{sessions}:{}),groups,showOverdue:data.showOverdue!==false,zoom:[44,60,84].includes(data.zoom)?data.zoom:60,
+      theme:['clear','paper','focus','blue'].includes(data.theme)?data.theme:DEFAULT_THEME,
+      titleSize:[16,18,20,22].includes(data.titleSize)?data.titleSize:18,
+      step:[5,15,30].includes(data.step)?data.step:15, startHour:Number.isInteger(data.startHour)&&data.startHour>=0&&data.startHour<=23?data.startHour:8};
+  }
+  // Build only the visible slice of each multi-day event. Overlapping events share a day column.
+  function layout(tasks,day,minSpan=0) {
+    const start=columnPoint(day,0), end=columnPoint(day,1440);
+    const blocks = tasks.filter(t=>t.start && t.start<end && t.end>start).map(t=>({
+      t, start:Math.max(0,columnOffset(t.start,day)), end:Math.min(1440,columnOffset(t.end,day))
+    })).sort((a,b)=>a.start-b.start || b.end-a.end || a.t.id.localeCompare(b.t.id));
+    let group=[], lanes=[], last=0;
+    function closeGroup() {
+      for (const b of group) b.count=lanes.length;
+      lanes=[]; group=[];
+    }
+    for (const b of blocks) {
+      if (b.start>=last) closeGroup();
+      let lane=lanes.findIndex(e=>e<=b.start);
+      if (lane===-1) lane=lanes.length;
+      // Reserve a readable line for short items without changing real conflict times.
+      const visualEnd=Math.max(b.end,b.start+minSpan);
+      lanes[lane]=visualEnd;
+      b.lane=lane;
+      group.push(b);
+      last=Math.max(last,visualEnd);
+    }
+    closeGroup();
+    return blocks;
+  }
+  function conflicts(blocks) {
+    const changes = new Map();
+    for (const {start,end} of blocks) {
+      changes.set(start,(changes.get(start)||0)+1);
+      changes.set(end,(changes.get(end)||0)-1);
+    }
+    const ranges=[];
+    let level=0, from;
+    for(const [at,delta] of [...changes].sort((a,b)=>a[0]-b[0])) {
+      if (level<2 && level+delta>=2) from=at;
+      if (level>=2 && level+delta<2) ranges.push({start:from,end:at});
+      level+=delta;
+    }
+    return ranges;
+  }
+  function removeGroup(plan,source,destination){
+    const groups=plan.groups.filter(g=>g.id!==source);
+    if(!groups.length)throw Error('请至少保留一个分组。');
+    const tasks=plan.tasks.map(t=>{
+      if(t.color!==source)return t;
+      if(!groups.some(g=>g.id===destination))throw Error('请选择接收事项的分组。');
+      return {...t,color:destination};
+    });
+    return {...plan,groups,tasks};
+  }
+  function removeTask(plan,id){
+    const sessions=plan.sessions?.flatMap(s=>{
+      const items=s.items.filter(i=>i.taskId!==id);
+      return items.length===s.items.length?[s]:items.length?[{...s,items}]:[];
+    });
+    return {...plan,tasks:plan.tasks.filter(t=>t.id!==id),sessions};
+  }
+  function putSession(plan,session){
+    const sessions=plan.sessions||[];
+    return {...plan,sessions:sessions.some(s=>s.id===session.id)
+      ?sessions.map(s=>s.id===session.id?session:s):[...sessions,session]};
+  }
+  // Detach just one appearance. The rest of a shared block retains its time and identity.
+  function detach(plan,source,taskId){
+    const items=source.items.filter(i=>i.taskId!==taskId);
+    return items.length?putSession(plan,{...source,items}):
+      {...plan,sessions:plan.sessions.filter(s=>s.id!==source.id)};
+  }
+  function moveMember(plan,source,taskId,target){
+    const item=source.items.find(i=>i.taskId===taskId);
+    if(!item||target.items?.some(i=>i.taskId===taskId))return plan;
+    const next=target.items?{...target,items:[...target.items,item]}:
+      {id:source.items.length===1?source.id:id(),title:source.items.length===1?source.title:'',...target,items:[item]};
+    return putSession(detach(plan,source,taskId),next);
+  }
+  function cancelPlacement(plan,source,taskId){
+    // A legacy task may also have a separate ordinary time on the grid.
+    if(!source)return {...plan,tasks:plan.tasks.map(t=>t.id===taskId?unscheduled(t):t)};
+    const result=taskId?detach(plan,source,taskId):
+      {...plan,sessions:plan.sessions.filter(s=>s.id!==source.id)};
+    const removed=new Set(taskId?[taskId]:source.items.map(i=>i.taskId));
+    for(const s of result.sessions)for(const i of s.items)removed.delete(i.taskId);
+    // When the last time is cancelled, remember the choice for the next sidebar drop.
+    return {...result,tasks:plan.tasks.map(t=>removed.has(t.id)&&!t.start?{...t,extendable:true}:t)};
+  }
+  // Edit just this occurrence, keeping the other dates and the rest of a shared list intact.
+  function arrangeTask(plan,task,source,range,extend,progress=''){
+    const item={taskId:task.id,progress:progress.trim()};
+    const link=!!range&&extend;
+    const keepGroup=source&&link&&(source.items.length===1||
+      (source.day===range.day&&source.start===range.start&&source.end===range.end));
+    let result=plan;
+    if(source&&!keepGroup)result=detach(plan,source,task.id);
+    if(link){
+      const next=keepGroup?{id:source.id,title:source.title,...range,
+        items:source.items.map(i=>i.taskId===task.id?item:i)}:
+        {id:id(),title:'',...range,items:[item]};
+      result=putSession(result,next);
+      if(!source)task=unscheduled({...task,progress:undefined,extendable:undefined});
+      if(!range.day&&!task.start)task={...task,duration:duration(range.start,range.end)};
+    }else if(range){
+      if(source&&task.start&&(task.start!==range.start||task.end!==range.end)){
+        // Imported plans may already have a separate fixed occurrence. Preserve its time.
+        result=putSession(result,{id:id(),title:'',start:task.start,end:task.end,
+          items:[{taskId:task.id,progress:task.progress}]});
+      }
+      task=scheduled({...task,progress:item.progress},range.start,range.end);
+      // Older versions sometimes stored a sidebar drop as a fixed time too.
+      // Only an explicit switch back to ordinary scheduling should disable further drops.
+      if(source&&result.sessions?.some(s=>s.items.some(i=>i.taskId===task.id)))task.extendable=false;
+    }else if(!source||!task.start){
+      task=unscheduled({...task,progress:item.progress});
+      if(source&&!result.sessions.some(s=>s.items.some(i=>i.taskId===task.id)))task.extendable=true;
+    }
+    const tasks=plan.tasks.some(t=>t.id===task.id)?plan.tasks.map(t=>t.id===task.id?task:t):[task,...plan.tasks];
+    return {...result,tasks};
+  }
+  function initial() {
+    return {version:1,tasks:[],groups:defaultGroups(),showOverdue:true,zoom:60,theme:DEFAULT_THEME,titleSize:18,step:15,startHour:8};
+  }
+  return {dateKey,dateObj,shift,daysBetween,monday,validDate,time,minute,stamp,nowKey,id,blank,toPoint,offset,duration,scheduled,unscheduled,missed,validate,layout,conflicts,initial,
+    START_MINUTE,columnDate,columnPoint,columnOffset,columnLabel,scrollMinute,outcome,withOutcome,deadlineAt,deadlineState,missedAt,groupTones,groupSymbols,removeGroup,
+    nextSlot,putSession,removeTask,arrangeTask,moveMember,cancelPlacement};
+})();
+if (typeof module==='object') module.exports=Planner;

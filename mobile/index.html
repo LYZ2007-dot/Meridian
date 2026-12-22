@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; manifest-src 'self'; worker-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="theme-color" content="#faf7ef">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="朝暮">
+<meta name="mobile-web-app-capable" content="yes">
+<title>朝暮 · 随身时间表</title>
+<link rel="apple-touch-icon" href="./icon-180.png">
+<link rel="icon" type="image/png" href="./icon-192.png">
+<style>/*STYLES*/</style>
+</head>
+<body>
+<div id="phone">
+  <div id="app">
+    <header class="mast">
+      <div class="brand">
+        <svg width="33" height="33" viewBox="0 0 40 40" aria-hidden="true">
+          <path d="M3 23C10 22 12 10 16 10C19 10 22 23 36 23M4 31C16 23 24 36 35 29" stroke="currentColor" stroke-width="2.8" fill="none" stroke-linecap="round"/>
+          <circle cx="28" cy="10" r="4.7" fill="currentColor"/>
+        </svg>朝暮
+      </div>
+      <div id="tools"></div>
+      <button class="square" id="settings" aria-label="设置与备份"></button>
+    </header>
+    <button id="readError" hidden>本机数据读取失败，已暂停写入。点此恢复备份</button>
+    <aside id="webHint" hidden>
+      <div id="webMessage" role="status"></div>
+      <button id="dismissHint" class="square" aria-label="收起提示"></button>
+    </aside>
+    <div id="top"></div>
+    <main id="view"></main>
+    <nav id="nav" aria-label="主要功能">
+      <button data-tab="agenda">日程</button>
+      <button data-tab="tasks">待办</button>
+      <button data-tab="all">全部</button>
+      <button id="add" aria-label="新建事项"></button>
+    </nav>
+  </div>
+  <div id="sheet" class="overlay" hidden>
+    <form id="sheetForm" role="dialog" aria-modal="true" aria-labelledby="sheetTitle" autocomplete="off">
+      <header class="sheet-head">
+        <button id="sheetCancel" type="button">取消</button>
+        <strong id="sheetTitle"></strong>
+        <button id="sheetSave" type="submit">保存</button>
+      </header>
+      <div id="sheetBody"></div>
+    </form>
+  </div>
+  <div id="prompt" class="overlay" hidden>
+    <section role="alertdialog" aria-modal="true" aria-labelledby="confirmTitle" aria-describedby="confirmBody">
+      <strong id="confirmTitle"></strong>
+      <p id="confirmBody"></p>
+      <div><button id="confirmCancel">取消</button><button id="confirmOK">确定</button></div>
+    </section>
+  </div>
+  <div id="toast" role="status" hidden></div>
+  <input id="importFile" type="file" hidden accept=".json,application/json">
+</div>
+<script>/*SCRIPTS*/</script>
+</body>
+</html>

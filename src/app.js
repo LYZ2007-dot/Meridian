@@ -1,0 +1,542 @@
+'use strict';
+const $ = (s,root=document) => root.querySelector(s);
+const $$ = (s,root=document) => [...root.querySelectorAll(s)];
+const icon = (name,size=18) => `<svg viewBox="0 0 24 24" width="${size}" height="${size}" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" fill="none" aria-hidden="true">${ICONS[name]}</svg>`;
+for(const el of $$('[data-i]')) el.innerHTML=icon(el.dataset.i);
+const esc = s => String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const {dateKey,dateObj,shift,monday,validDate,time,minute,stamp,nowKey,blank,toPoint,offset,duration,scheduled,unscheduled,missed,validate,layout,conflicts,initial}=Planner;
+const {START_MINUTE,columnDate,columnPoint,columnOffset,columnLabel,scrollMinute}=Planner;
+const {outcome,withOutcome,deadlineAt,deadlineState}=Planner;
+const marks={unmarked:'未标记',done:'已完成',incomplete:'没完成'};
+const markIcons={unmarked:'Circle',done:'Check',incomplete:'X'};
+const dayNames=['日','一','二','三','四','五','六'];
+const OVERDUE=-2;
+const groupAt=id=>data.groups.find(g=>g.id===id);
+const toneOf=t=>t.items?t.items.length?toneOf(byId(t.items[0].taskId)):8:groupAt(t.color).tone;
+const pretty = s => Number(s.slice(5,7))+'月'+Number(s.slice(8,10))+'日';
+const clock = s => s.slice(11);
+const hours = t => clock(t.start)+'–'+(t.end.slice(0,10)===t.start.slice(0,10)?'':pretty(t.end)+' ')+clock(t.end);
+const rangeText = t => t.start ? pretty(t.start)+' '+hours(t):'待安排';
+function deadlineText(t){
+  if(!t.deadline)return '';
+  return '截止 '+t.deadline.slice(0,4)+'年'+pretty(t.deadline)+(clock(t.deadline)?' '+clock(t.deadline):'');
+}
+function deadlineNote(t){
+  if(!t.deadline)return '';
+  const value=t.deadline, state=deadlineState(t);
+  const date=(value.slice(0,4)===dateKey().slice(0,4)?'':value.slice(0,4)+'/')+(+value.slice(5,7))+'/'+(+value.slice(8,10));
+  const day=state==='today'?'今天':state==='tomorrow'?'明天':date;
+  return `<time class="deadline-note ${state}" datetime="${value}" title="${deadlineText(t)}">${day}${clock(value)?' '+clock(value):''} ${state==='late'?'已逾期':'截止'}</time>`;
+}
+const detail = t => [t.title,slotText(slotFor(t)),deadlineText(t),t.location,t.notes].filter(Boolean).join('\n');
+const byId = id => data.tasks.find(t=>t.id===id);
+const mobile = matchMedia('(max-width: 760px)');
+const storeKey='shiyu.planner.v1';
+let nativeStore, readFailed=false, raw=null, data, lastSaved='', saveFailure='';
+let undoLog=[], weekDay=columnDate(), dayCount=mobile.matches?3:7, days=[], calendarMonth, showOlder=false;
+let openGroup=-1, folded=new Set(), toastTimer, drag=null, prevToday=columnDate(), currentMin=nowKey();
+const scrollArea=$('#scroll'), grid=$('#grid'), sidebar=$('#sidebar'), editor=$('#editor'), library=$('#library');
+if(window.__SHIYU_DESKTOP__){
+  const controls=$('#windowControls'), maximize=$('[data-window="maximize"]');
+  document.documentElement.classList.add('desktop');
+  controls.hidden=false;
+  for(const btn of $$('[data-window]'))btn.onclick=()=>window.chrome.webview.postMessage(btn.dataset.window);
+  window.chrome.webview.addEventListener('message',({data:state})=>{
+    if(state?.planChanged){syncDesktop();return;}
+    if(typeof state?.maximized!=='boolean')return;
+    controls.classList.toggle('maximized',state.maximized);
+    maximize.title=state.maximized?'还原':'最大化';
+    maximize.setAttribute('aria-label',maximize.title);
+  });
+}
+try {
+  if(window.__SHIYU_DESKTOP__) nativeStore=window.chrome.webview.hostObjects.sync.planStore;
+  raw=nativeStore?nativeStore.Read():localStorage.getItem(storeKey);
+  if(raw)data=nativeStore?DesktopSync.parse(raw):validate(JSON.parse(raw));
+} catch(e) {
+  readFailed=true;
+  saveFailure=nativeStore&&e instanceof DesktopSync.Incompatible?e.message:'读取失败，已保护原数据。可从备份恢复。';
+}
+if(!data) data=initial();
+function saveState() {
+  const el=$('#saveInfo');
+  el.classList.toggle('danger',!!saveFailure);
+  el.innerHTML=icon(saveFailure?'TriangleAlert':'CircleCheck',15)+(saveFailure?'未保存 · 查看原因':'已保存在本机');
+  el.title=saveFailure||'设置与数据备份';
+}
+function remember(snapshot,external=false){
+  undoLog.push({snapshot,external});
+  if(undoLog.length>40)undoLog.shift();
+}
+let desktopTimer;
+function syncDesktop(){
+  if(!nativeStore)return;
+  clearTimeout(desktopTimer);
+  // Forms and a drag keep references to the plan they opened on. Commit
+  // against that version if saved, or load the latest file after dismissal.
+  const quick=$('#quickForm input');
+  if(drag||editor.open||manager.open||$('#confirmBox').open||(quick?.value&&quick===document.activeElement)){
+    desktopTimer=setTimeout(syncDesktop,250);
+    return;
+  }
+  let text;
+  try {
+    text=nativeStore.Read();
+    if(text===lastSaved)return;
+    const next=DesktopSync.parse(text);
+    if(quick?.value&&!next.groups.some(g=>g.id===openGroup)){
+      desktopTimer=setTimeout(syncDesktop,500);
+      return;
+    }
+    const changed=!DesktopSync.same(data,next);
+    if(readFailed)undoLog=[];
+    else if(changed)remember(data,true);
+    lastSaved=text;readFailed=false;saveFailure='';saveState();
+    if(!changed)return;
+    data=next;
+  }catch(e){
+    if(typeof text==='string'){lastSaved=text;readFailed=true;}
+    saveFailure=e instanceof DesktopSync.Incompatible?e.message:'无法读取更新，已保留窗口中的日程。请检查文件或从备份恢复。';
+    saveState();
+    return;
+  }
+  render();
+  toast('已同步其他应用的更改',!!undoLog.length);
+}
+function save(next=data,replace=false) {
+  try {
+    if(readFailed&&!replace)throw Error();
+    const result=nativeStore?DesktopSync.commit(nativeStore,lastSaved,next,replace):{text:JSON.stringify(next),next};
+    if(!nativeStore)localStorage.setItem(storeKey,result.text);
+    lastSaved=result.text;
+    readFailed=false;saveFailure='';saveState();
+    return result;
+  } catch(e) {
+    const conflict=nativeStore&&e instanceof DesktopSync.Conflict;
+    if(conflict)syncDesktop();
+    else if(e instanceof DesktopSync.Incompatible)saveFailure=e.message;
+    else if(!readFailed)saveFailure='本机保存失败，请检查磁盘空间或存储权限后重试。';
+    saveState();
+    const message=conflict?e.message:saveFailure;
+    if(nativeStore&&(editor.open||manager.open)){
+      const box=confirmAction('本次修改尚未保存',message+' 草稿仍在，可以返回编辑或复制内容。','放弃草稿并刷新',()=>{
+        editor.close();manager.close();syncDesktop();
+      });
+      $('.secondary',box).textContent='返回编辑';
+    }else toast(message,false,7000);
+    return null;
+  }
+}
+function change(newData, message, undoable=true, replace=false) {
+  try { newData=validate(newData); } catch(e){ toast(e.message);return false; }
+  const saved=save(newData,replace);
+  if(nativeStore&&!saved)return false;
+  const disk=saved?.disk;
+  if(undoable) {
+    // Local undo must restore the external edits we merged, never the stale
+    // pre-edit snapshot. An external batch has its own, confirmed undo step.
+    if(disk&&!DesktopSync.same(data,disk))remember(data,true);
+    if(!disk||!DesktopSync.same(disk,saved.next))remember(disk||data);
+  }else{
+    if(disk&&!DesktopSync.same(newData,saved.next))undoLog.at(-1).external=true;
+    else undoLog.pop();
+  }
+  data=saved?.next||newData;
+  render();
+  if(saved&&message) toast(message,undoable);
+  return true;
+}
+function updateTask(t,msg) {
+  const tasks=byId(t.id)?data.tasks.map(item=>item.id===t.id?t:item):[t,...data.tasks];
+  return change({...data,tasks},msg);
+}
+function updateFromButton(id,mark,next,message){
+  const oldControl=document.activeElement;
+  const keyboard=oldControl?.matches(':focus-visible') && oldControl.dataset[mark]===id;
+  const oldDay=oldControl?.closest('[data-day]')?.dataset.day;
+  const oldGroup=oldControl?.closest('.group')?.querySelector('[data-fold]')?.dataset.fold;
+  updateTask(next,message);
+  if(keyboard){
+    const root=library.open?library:oldDay?$('.column[data-day="'+oldDay+'"]'):$('[data-group="'+oldGroup+'"]');
+    $('[data-'+mark+'="'+id+'"]',root||document)?.focus({preventScroll:true});
+  }
+}
+function toggleDone(id,mark='done') {
+  const t=byId(id);
+  if(!t)return;
+  const next=outcome(t)===mark?'unmarked':mark;
+  updateFromButton(id,mark,withOutcome(t,next),next==='unmarked'?'已清除完成标记':'已标记为「'+marks[next]+'」');
+  if(next!=='unmarked')$$('.event[data-id="'+id+'"]').forEach(el=>el.classList.add('just-marked'));
+}
+function undo(){
+  const entry=undoLog.at(-1);
+  if(!entry)return;
+  const apply=()=>change(entry.snapshot,'已撤销',false);
+  if(entry.external)confirmAction('撤销外部更新？','这将撤回上次同步收到的全部更改。','撤销这次同步',apply);
+  else apply();
+}
+function toast(msg,allowUndo=false,timeout=3200){
+  clearTimeout(toastTimer);
+  const box=$('#toast');box.hidden=false;
+  box.innerHTML=esc(msg)+(allowUndo?'<button>撤销</button>':'');
+  if(allowUndo) $('button',box).onclick=undo;
+  toastTimer=setTimeout(()=>box.hidden=true,timeout);
+}
+function check(t){
+  const label=t.done?'清除完成标记':'标为已完成';
+  return `<button class="task-check" data-done="${t.id}" title="${label}" aria-pressed="${t.done}" aria-label="${esc(label+' '+t.title)}">${icon('Check',15)}</button>`;
+}
+function highlightFrame(t,inList=false){
+  if(!t.starred)return '';
+  const frame='<svg class="highlight-frame" aria-hidden="true"><rect/></svg>';
+  return inList?'<span class="frame-area">'+frame+'</span>':frame;
+}
+function markControls(t){
+  const label=t.incomplete?'清除没完成标记':'标为没完成';
+  return `<div class="mark-controls" role="group" aria-label="完成情况">
+    ${check(t)}
+    <button class="task-cross" data-incomplete="${t.id}" title="${label}" aria-pressed="${!!t.incomplete}" aria-label="${esc(label+' '+t.title)}">${icon('X',15)}</button>
+  </div>`;
+}
+function stampHtml(t){
+  if(t.done)return '<span class="outcome-stamp done-stamp" aria-hidden="true"></span>';
+  if(t.incomplete)return '<svg class="outcome-stamp incomplete-stamp" viewBox="0 0 80 64" aria-hidden="true"><path d="M14 7L66 57M66 7L14 57" fill="none" stroke="currentColor" stroke-linecap="round"/></svg>';
+  return '';
+}
+function taskRow(t,isOld){
+  const now=nowKey(),slot=slotFor(t,now),continuing=canContinue(t);
+  const waiting=continuing&&slot.end<=now;
+  const desc=waiting&&!isOld?'待续 · '+(previousProgress(t,now)||slotText(slot)):slot?slotText(slot):t.location;
+  const glyph=!slot?'MapPin':isOld?'History':slot.items?'ListChecks':'Clock3';
+  const unplanned=slot?'':'<span class="unplanned-label">未安排</span>';
+  const hint=continuing?'\n拖到时间表续排，保留原安排':'';
+  return `<div class="task-row c${toneOf(t)} ${slot?'planned':'unplanned'} ${outcome(t)}" role="button" tabindex="0" data-id="${t.id}" title="${esc((t.starred?'重点 · ':'')+detail(t)+hint)}">
+    ${highlightFrame(t,true)}
+    ${check(t)}
+    <span class="task-text"><b>${esc(t.title)}</b>${desc?`<small>${icon(glyph,12)}<span>${esc(desc)}</span></small>`:''}
+      ${t.deadline?`<span class="task-deadline">${unplanned}${deadlineNote(t)}</span>`:''}</span>
+    ${t.deadline?'':unplanned}
+    <span class="grip">${icon('GripVertical',17)}</span>
+    <button class="small-edit" title="编辑事项" data-edit="${t.id}">${icon('Pencil',14)}</button>
+  </div>`;
+}
+function groupHtml(k,tasks){
+  const old=k===OVERDUE, foldedUp=folded.has(k);
+  const group=old?{name:'已过时间，待处理',tone:3,icon:'History'}:groupAt(k);
+  const name=esc(group.name);
+  return `<section class="group c${group.tone}" data-group="${k}">
+    <div class="group-top">
+      <button data-fold="${k}" aria-expanded="${!foldedUp}">
+        <span class="group-icon">${icon(group.icon,17)}</span><b title="${name}">${name}</b><span class="n">${tasks.length}</span>
+        ${icon(foldedUp?'ChevronRight':'ChevronDown',14)}
+      </button>
+      ${old?'':`<button class="icon-btn" data-quick="${k}" title="添加到${name}">${icon('Plus',17)}</button>`}
+    </div>
+    ${foldedUp?'':`<div class="stack">
+    ${openGroup===k?`<form id="quickForm" class="quick"><input aria-label="添加${name}" maxlength="300" autocomplete="off" placeholder="写下事项，回车保存"><button type="submit" title="保存">${icon('CornerDownLeft',16)}</button></form>`:''}
+    ${(old&&!showOlder?tasks.slice(0,2):tasks).map(t=>taskRow(t,old)).join('')}
+    ${old&&tasks.length>2?`<button id="moreOld">${showOlder?'收起较早的事项':'还有 '+(tasks.length-2)+' 条待处理，点击展开'}</button>`:''}
+    ${!tasks.length&&openGroup!==k?`<button class="empty-add" data-quick="${k}">${icon('Plus',15)}添加待办</button>`:''}
+    </div>`}
+  </section>`;
+}
+function groupTasks(color,now,slots){
+  const rank=t=>!slots.get(t)?0:slots.get(t).end<=now?2:1;
+  return data.tasks.filter(t=>t.color===color&&outcome(t)==='unmarked').sort((a,b)=>{
+    const category=rank(a)-rank(b);
+    if(category)return category;
+    const left=slots.get(a),right=slots.get(b);
+    if(!left)return 0;
+    return rank(a)===1?left.start.localeCompare(right.start):right.end.localeCompare(left.end);
+  });
+}
+function renderSide(){
+  const now=nowKey();
+  const slots=new Map(data.tasks.map(t=>[t,slotFor(t,now)]));
+  const past=t=>Planner.missedAt(t,now,slots.get(t));
+  const old=data.showOverdue?data.tasks.filter(past).sort((a,b)=>past(b).localeCompare(past(a))):[];
+  if(openGroup!==-1&&!groupAt(openGroup))openGroup=-1;
+  $('#allNum').textContent=data.tasks.length;
+  const oldInput=$('#quickForm input');
+  const draft=oldInput?.value, typing=document.activeElement===oldInput;
+  $('#inbox').innerHTML=(old.length?groupHtml(OVERDUE,old):'')+data.groups.map(g=>groupHtml(g.id,groupTasks(g.id,now,slots))).join('');
+  if($('#moreOld'))$('#moreOld').onclick=()=>{showOlder=!showOlder;renderSide();};
+  if(openGroup!==-1 && $('#quickForm')){
+    const form=$('#quickForm'), field=$('input',form);
+    if(draft) field.value=draft;
+    form.onsubmit=e=>{
+      e.preventDefault();
+      const title=field.value.trim();
+      if(!title){ field.focus();return; }
+      if(updateTask({...blank(),title,color:openGroup},'已记入「'+groupAt(openGroup).name+'」')){
+        const input=$('#quickForm input');
+        if(input){input.value='';input.focus();}
+      }
+    };
+    field.onkeydown=e=>{ if(e.key==='Escape'&&!e.isComposing) {openGroup=-1;renderSide();} };
+    if(typing) field.focus({preventScroll:true});
+  }
+  $('#undo').disabled=!undoLog.length;
+}
+function finishQuick(){
+  const input=$('#quickForm input');
+  if(input?.value.trim())input.form.requestSubmit();
+  return !$('#quickForm input')?.value.trim();
+}
+function toggleQuick(k){
+  if(!finishQuick())return;
+  openGroup=openGroup===k?-1:k;
+  folded.delete(k);
+  renderSide(); $('#quickForm input')?.focus();
+}
+const titleLine=()=>Math.ceil(data.titleSize*1.25);
+// Only move the secondary text. The card edges and the deadline must stay on their real times.
+function fitAroundDeadlines(card,note){
+  const labels=$$('.deadline-caption',card.parentElement);
+  if(!labels.length)return;
+  const bottom=note?.style.visibility==='visible'?note.offsetTop+3:card.clientHeight-2;
+  let shift=0;
+  for(const row of $$('.event-time,.event-progress,.event-where',card)){
+    if(!row.offsetHeight)continue;
+    const top=card.offsetTop+row.offsetTop;
+    for(const label of labels){
+      if(label.offsetLeft>=card.offsetLeft+card.offsetWidth||label.offsetLeft+label.offsetWidth<=card.offsetLeft)continue;
+      const y=label.offsetTop;
+      if(top+shift<y+label.offsetHeight&&top+shift+row.offsetHeight>y){
+        shift=y+label.offsetHeight+1-top;
+      }
+    }
+    row.style.transform=shift?'translateY('+shift+'px)':'';
+    row.style.visibility=shift&&row.offsetTop+shift+row.offsetHeight>bottom?'hidden':'';
+  }
+}
+// The heading takes priority. Only show secondary lines that fit beneath it.
+const titleObserver=new ResizeObserver(entries=>{
+  for(const entry of entries){
+    const card=entry.target.parentElement;
+    if(!card?.isConnected||!entry.contentRect.height)continue;
+    const room=parseFloat(card.style.height)-parseFloat(card.style.paddingTop)-entry.contentRect.height-3;
+    const note=$('.deadline-note',card);
+    const inset=note?18+parseFloat(getComputedStyle(note).bottom)-3:0;
+    const rowHeight=card.classList.contains('brief-progress')?15:20;
+    const priority=card.classList.contains('single-session')?rowHeight*($('.event-progress',card)?2:1):0;
+    const reserve=note&&room>=inset+priority&&note.scrollWidth<=note.clientWidth;
+    if(note)note.style.visibility=reserve?'visible':'hidden';
+    const lines=Math.max(0,Math.floor((room-(reserve?inset:0))/rowHeight));
+    card.dataset.lines=lines;
+    fitAroundDeadlines(card,note);
+  }
+});
+function timeGrid(){
+  hidePeek();
+  titleObserver.disconnect();
+  document.documentElement.dataset.theme=data.theme;
+  const h=data.zoom;
+  grid.style.setProperty('--hour',h+'px');
+  document.documentElement.style.setProperty('--title-size',data.titleSize+'px');
+  grid.style.setProperty('--title-line',titleLine()+'px');
+  const start=dayCount===7?monday(weekDay):weekDay;
+  days=Array.from({length:dayCount},(_,i)=>shift(start,i));
+  const first=days[0], last=days.at(-1);
+  let text=first.slice(0,4)+'年'+Number(first.slice(5,7))+'月';
+  if(first.slice(0,7)!==last.slice(0,7)) text+=' – '+(first.slice(0,4)!==last.slice(0,4)?last.slice(0,4)+'年':'')+Number(last.slice(5,7))+'月';
+  const label=$('#dateLabel');
+  label.innerHTML=`<span class="year">${text.slice(0,5)}</span><span class="month">${text.slice(5)}</span>`;
+  label.classList.toggle('span-month',text.includes('–'));
+  const thursday=shift(monday(first),3);
+  const weekNum=1+Math.floor(Planner.daysBetween(monday(thursday.slice(0,4)+'-01-04'),thursday)/7);
+  $('#weekIndex').textContent=dayCount===7?'W'+String(weekNum).padStart(2,'0'):'';
+  $('#calendar').style.setProperty('--days',dayCount);
+  for(const b of $$('#views button')) {
+    b.classList.toggle('active',+b.dataset.count===dayCount);
+    b.setAttribute('aria-pressed',+b.dataset.count===dayCount);
+  }
+  const today=columnDate();
+  $('#weekhead').innerHTML=`<div class="time-title" title="按当地时间显示">${icon('Clock3',16)}</div>`+days.map(day=>
+    `<button class="date-head ${day===today?'is-today':''}" data-jump="${day}" title="查看${pretty(day)}"><span>周${dayNames[dateObj(day).getDay()]}</span><b>${Number(day.slice(8))}</b></button>`
+  ).join('');
+  const side=`<div class="times">${Array.from({length:25},(_,i)=>{
+    const y=i*60, night=y+START_MINUTE>=1440;
+    return `<span style="top:${i*h}px" class="${night?'night':''}">${columnLabel(y)}${y+START_MINUTE===1440?'<small>次日</small>':''}</span>`;
+  }).join('')}</div>`;
+  renderDayLists();
+  const calendarItems=data.tasks.concat(sessions().filter(s=>!s.day));
+  grid.innerHTML=side+days.map(day=>{
+    const blocks=layout(calendarItems,day,(titleLine()+10)*60/h);
+    return `<div class="column ${day===today?'is-today':''}" data-day="${day}">${blocks.map(b=>eventHtml(b,day)).join('')}${conflicts(blocks).map(r=>
+      `<div class="overlap" style="top:${r.start*h/60}px;height:${(r.end-r.start)*h/60}px" title="时间重叠 ${columnLabel(r.start)}–${columnLabel(r.end)}"></div>`).join('')}${deadlineLines(day,blocks)}</div>`;
+  }).join('');
+  for(const name of $$('.event-name',grid))titleObserver.observe(name);
+  alignDayColumns();
+  showNow();
+}
+// Deadline ink never reserves a time slot or changes the layout of meetings.
+function deadlineLines(day,blocks){
+  const start=columnPoint(day,0),end=columnPoint(day,1440);
+  const scale=data.zoom/60;
+  const groups=new Map();
+  for(const task of data.tasks){
+    const at=deadlineAt(task.deadline);
+    if(!at||at<start||at>=end||outcome(task)!=='unmarked')continue;
+    if(!groups.has(at))groups.set(at,[]);
+    groups.get(at).push(task);
+  }
+  const captions=[],rules=[];
+  for(const at of [...groups.keys()].sort()){
+    const minute=columnOffset(at,day), y=minute*scale;
+    rules.push(`<div class="deadline-line" data-at="${at}" style="top:${y}px" aria-hidden="true"></div>`);
+    // Keep the line exact. Put its caption on the less crowded side of the line.
+    const spots=[y-22,y+3].filter(top=>top>=0&&top+19<=1440*scale&&
+      !captions.some(c=>Math.abs(c.top-top)<21));
+    const cost=top=>blocks.reduce((sum,b)=>{
+      if(top+19<=b.start*scale||top>=b.end*scale)return sum;
+      const offset=top-b.start*scale-titleLine()-10;
+      if(offset<0)return sum+8;
+      if(offset<20)return sum+5;
+      if(b.t.location&&offset<36)return sum+3;
+      return sum+(b.t.deadline&&top+19>b.end*scale-24?4:1);
+    },0);
+    if(spots.length){
+      const top=spots.sort((a,b)=>cost(a)-cost(b))[0];
+      captions.push({top,minute,items:groups.get(at)});
+    }else{
+      captions.at(-1).items.push(...groups.get(at));
+    }
+  }
+  return rules.join('')+captions.map(({top,minute,items})=>{
+    const first=items[0], more=items.length-1;
+    const label=items.map(t=>deadlineText(t)+' · '+t.title).join('\n');
+    const action=more?`data-due-day="${day}"`:`data-edit="${first.id}"`;
+    const nearControls=blocks.some(b=>top+19>b.start*scale&&top<Math.min(b.start*scale+56,b.end*scale));
+    return `<button class="deadline-caption${nearControls?' near-controls':''}" style="top:${top}px" ${action} title="${esc(label)}" aria-label="${esc(label)}">
+      <time>${columnLabel(minute)}</time><span>${esc(first.title)}</span>${more?`<b>+${more}</b>`:'<em>截止</em>'}
+    </button>`;
+  }).join('');
+}
+function alignDayColumns(){
+  const width=scrollArea.offsetWidth-scrollArea.clientWidth;
+  $('#weekhead').style.paddingRight=width+'px';
+  const lists=$('#dayLists');
+  lists.style.paddingRight=Math.max(0,width-(lists.offsetWidth-lists.clientWidth))+'px';
+}
+const chineseWords=typeof Intl.Segmenter==='function'?new Intl.Segmenter('zh-Hans',{granularity:'word'}):null;
+function titleHtml(title){
+  if(!chineseWords || title.length<=4)return esc(title);
+  return [...chineseWords.segment(title)].map(({segment})=>
+    /^[\u3400-\u9fff]{2,4}$/.test(segment)?`<span class="word">${segment}</span>`:esc(segment)
+  ).join('');
+}
+function eventHtml({t,start,end,lane,count},day){
+  const allotted=(end-start)*data.zoom/60, row=titleLine();
+  const height=Math.max(row+6,allotted-4);
+  const padding=Math.min(height<70?5:9,Math.floor((height-row)/2));
+  const lines=Math.max(1,Math.min(3,Math.floor((height-padding-3-(height>=row+30?20:0))/row)));
+  const extra=count>1?Math.min(9,16/count):0;
+  const width=100/count+extra;
+  const left=count>1?lane*(100-width)/(count-1):0;
+  const isTop=t.start===columnPoint(day,start), isBottom=t.end===columnPoint(day,end);
+  const timing=(isTop?clock(t.start):'续')+'–'+(isBottom?columnLabel(end):'06:00 续');
+  const style=`top:${start*data.zoom/60+2}px;height:${height}px;padding-top:${padding}px;--lines:${lines};left:calc(${left}% + 3px);width:calc(${width}% - 6px);z-index:${Math.min(lane+2,30)}`;
+  const slot=t.items?t:null;
+  if(slot&&slot.items.length!==1)return sessionEvent(slot,style,height,timing,isTop,isBottom);
+  if(slot)t=byId(slot.items[0].taskId);
+  const progress=slot?sessionProgress(slot,slot.items[0]):'';
+  const brief=progress&&height<70&&height>=data.titleSize+38;
+  const cls=[outcome(t),height<70?'short':'',height<row+30?'compact':'',count>1?'layer':'',
+    slot?'session-card session-item single-session':'',brief?'brief-progress':''].join(' ');
+  const attrs=slot?`data-session="${slot.id}" data-member="${t.id}"`:'';
+  const desc=slot?[t.title,rangeText(slot),progress,deadlineText(t),t.location].filter(Boolean).join(' · '):detail(t);
+  return `<div class="event c${toneOf(t)} ${cls}" style="${style}${brief?';padding-top:2px':''}" tabindex="0" role="button" data-id="${slot?.id||t.id}" ${attrs} data-lines="0" aria-label="${esc((t.starred?'重点 · ':'')+marks[outcome(t)]+' · '+desc)}">
+    ${highlightFrame(t)}
+    ${stampHtml(t)}
+    ${isTop?'<span class="handle top" data-edge="start"></span>':''}
+    <div class="event-name"><b${slot?' class="session-name"':''}>${titleHtml(t.title)}</b></div>
+    <div class="event-time">${timing}</div>
+    ${progress?`<div class="event-progress">${esc(progress)}</div>`:''}
+    ${t.location?`<div class="event-where">${icon('MapPin',13)}<span>${esc(t.location)}</span></div>`:''}
+    ${deadlineNote(t)}
+    ${slot||t.extendable!==false?continuationMark(t,slot||t):''}
+    ${isBottom?'<span class="handle bottom" data-edge="end"></span>':''}
+    ${markControls(t)}
+  </div>`;
+}
+const peek=$('#peek');
+let peekTimer;
+function hidePeek(){ clearTimeout(peekTimer);peek.hidden=true; }
+function showPeek(card){
+  hidePeek();
+  peekTimer=setTimeout(()=>{
+    if(!card.isConnected||drag||$('dialog[open]'))return;
+    const t=byId(card.dataset.id)||sessionById(card.dataset.id);
+    if(!t)return;
+    const mark=outcome(t.items?.length===1?byId(t.items[0].taskId):t);
+    const group=t.items?null:groupAt(t.color);
+    peek.className='c'+toneOf(t)+' '+mark;
+    peek.innerHTML=t.items?sessionPeek(t):`<div><span>${icon(group.icon,16)}${esc(group.name)}</span><span>${icon(markIcons[mark],16)}${marks[mark]}</span></div>
+      <b>${t.starred?'重点 · ':''}${esc(t.title)}</b>
+      <p>${icon('Clock3',15)}${rangeText(t)}</p>
+      ${t.deadline?`<p>${icon('CalendarClock',15)}${deadlineText(t)}</p>`:''}
+      ${t.location?`<p>${icon('MapPin',15)}${esc(t.location)}</p>`:''}
+      ${t.notes?`<small>${esc(t.notes)}</small>`:''}`;
+    peek.hidden=false;
+    const r=card.getBoundingClientRect();
+    const left=r.right+peek.offsetWidth+20>innerWidth?r.left-peek.offsetWidth-10:r.right+10;
+    peek.style.left=Math.max(8,left)+'px';
+    peek.style.top=Math.max(8,Math.min(r.top,innerHeight-peek.offsetHeight-10))+'px';
+  },380);
+}
+grid.addEventListener('pointerover',e=>{
+  const card=e.target.closest('.event');
+  if(e.pointerType==='mouse'&&card&&!card.contains(e.relatedTarget))showPeek(card);
+});
+grid.addEventListener('pointerout',e=>{
+  const card=e.target.closest('.event');
+  if(card&&!card.contains(e.relatedTarget))hidePeek();
+});
+grid.addEventListener('focusin',e=>{if(e.target.matches('.event:focus-visible'))showPeek(e.target);});
+grid.addEventListener('focusout',hidePeek);
+scrollArea.addEventListener('scroll',hidePeek);
+window.addEventListener('resize',hidePeek);
+window.addEventListener('blur',hidePeek);
+document.addEventListener('pointerdown',hidePeek);
+document.addEventListener('keydown',hidePeek);
+function showNow(){
+  $('#now')?.remove();
+  const col=$('.column.is-today'); if(!col)return;
+  const now=nowKey(),minutes=columnOffset(now);
+  col.insertAdjacentHTML('beforeend',`<div id="now" style="top:${minutes*data.zoom/60}px" title="现在 ${clock(now)}"></div>`);
+}
+function render(){
+  indexSessions();
+  renderSide();
+  timeGrid();
+  if(library.open) renderLibrary();
+}
+function jump(date,n=dayCount,at){
+  if(!validDate(date)) return;
+  weekDay=date;dayCount=n;
+  $('#picker').hidden=true;
+  timeGrid();
+  if(at!=null) scrollArea.scrollTop=Math.max(0,(at/60-.65)*data.zoom);
+}
+function scrollStart(){
+  scrollArea.scrollTop=Math.max(0,scrollMinute(data.startHour)*data.zoom/60-14);
+}
+function movePage(dir){
+  jump(shift(weekDay,dir*dayCount));
+}
+function toggleSide(on){
+  if(mobile.matches) document.body.classList.toggle('show-side',on);
+  else document.body.classList.toggle('hide-side',!on);
+}
+function drawPicker(){
+  const m=calendarMonth, start=monday(m);
+  const btns=Array.from({length:42},(_,i)=>{
+    const d=shift(start,i);
+    return `<button data-date="${d}" class="${d===columnDate()?'current':''} ${d.slice(0,7)===m.slice(0,7)?'':'other'} ${days.includes(d)?'chosen':''}">${+d.slice(-2)}</button>`;
+  });
+  $('#picker').innerHTML=`<div class="picker-head"><button class="icon-btn" data-dir="-1">${icon('ChevronLeft')}</button><b>${m.slice(0,4)} 年 ${+m.slice(5,7)} 月</b><button class="icon-btn" data-dir="1">${icon('ChevronRight')}</button></div>
+    <div class="picker-days">${[1,2,3,4,5,6,0].map(i=>'<span>'+dayNames[i]+'</span>').join('')}${btns.join('')}</div>`;
+  const pos=$('#dateBtn').getBoundingClientRect();
+  Object.assign($('#picker').style,{left:Math.max(8,Math.min(pos.left,innerWidth-309))+'px',top:pos.bottom+10+'px'});
+}

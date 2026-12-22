@@ -1,0 +1,52 @@
+param([switch]$Verify)
+$ErrorActionPreference = 'Stop'
+$cache=Join-Path ([IO.Path]::GetTempPath()) 'ShiyuPlanner-build-1218'
+$version='1.0.3537.50'
+$zip=Join-Path $cache "webview-$version.zip"
+$sdk=Join-Path $cache 'sdk'
+$null=New-Item -Path $cache -ItemType Directory -Force
+if(!(Test-Path -LiteralPath $zip)){
+  Invoke-WebRequest -UseBasicParsing -Uri "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$version/microsoft.web.webview2.$version.nupkg" -OutFile $zip
+}
+if((Get-FileHash -LiteralPath $zip).Hash -ne '5EA526BBD728ADDA0DA4D31219267E96460494A427E4894C4E09D9F320F4B9AA'){throw 'Unexpected WebView2 SDK package digest'}
+Expand-Archive -LiteralPath $zip -DestinationPath $sdk -Force
+$lib=Join-Path $sdk 'lib\net462'
+$core=Join-Path $lib 'Microsoft.Web.WebView2.Core.dll'
+$forms=Join-Path $lib 'Microsoft.Web.WebView2.WinForms.dll'
+$loader=Join-Path $sdk 'runtimes\win-x64\native\WebView2Loader.dll'
+$compiler=Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+Push-Location -LiteralPath $PSScriptRoot
+try{
+  node build.js
+  if($LASTEXITCODE){throw 'Build failed'}
+  $name=([string][char]0x671D)+[char]0x66AE
+  $exe=Join-Path $PSScriptRoot "$name.exe"
+  $files=@("src\Windows.cs","src\PlanFiles.cs")
+  if($Verify){
+    $exe=Join-Path $cache 'verify.exe'
+    $files=@('/define:VERIFY','src\Windows.cs','src\PlanFiles.cs','tests\SmokeTests.cs','tests\SyncTests.cs')
+  }
+  $options=@('/nologo','/optimize+','/codepage:65001','/target:winexe','/platform:x64',"/out:$exe",'/win32icon:src\Shiyu.ico','/win32manifest:src\Windows.manifest',
+    '/reference:System.dll','/reference:System.Core.dll','/reference:System.Windows.Forms.dll','/reference:System.Drawing.dll',"/reference:$core","/reference:$forms",
+    "/resource:$core,Microsoft.Web.WebView2.Core.dll","/resource:$forms,Microsoft.Web.WebView2.WinForms.dll","/resource:$loader,WebView2Loader.dll",
+    "/resource:$name.html,planner.html",'/resource:src\LICENSE-WebView2.txt,LICENSE-WebView2.txt')
+  & $compiler @options @files
+  if($LASTEXITCODE){throw 'C# compilation failed'}
+  & $compiler /nologo /optimize+ /codepage:65001 /target:exe /platform:x64 /out:mcp\PlanWriter.exe src\PlanFiles.cs mcp\PlanWriter.cs
+  if($LASTEXITCODE){throw 'MCP writer compilation failed'}
+  if($Verify){
+    $report=Join-Path $cache 'verify.txt'
+    $runId=[Guid]::NewGuid().ToString('N')
+    foreach($phase in @('setup','restart')){
+      'Pending' | Set-Content -LiteralPath $report
+      $proc=Start-Process -FilePath $exe -WindowStyle Hidden -ArgumentList @($runId,$phase) -PassThru
+      if(!$proc.WaitForExit(25000)){ $proc.Kill(); throw 'Program test timeout' }
+      $status=Get-Content -Raw -LiteralPath $report
+      if(!$status.StartsWith('PASS')){throw $status}
+      Write-Output $status
+    }
+  }
+  Write-Output $exe
+}finally{
+  Pop-Location
+}

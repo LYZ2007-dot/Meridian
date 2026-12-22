@@ -1,0 +1,15 @@
+{
+  "name": "zhaomu-mcp",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Local Windows stdio MCP for 朝暮",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node server.cjs",
+    "test": "node --test ../tests/mcp*.test.cjs ../tests/desktop-sync.test.cjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "ajv": "^8.17.1"
+  }
+}

@@ -1,0 +1,220 @@
+'use strict';
+((M,P)=>{
+  const {$,state:S,groups,tasks,esc,icon,pretty,short}=M;
+  const days='一二三四五六日';
+  const label=day=>P.daysBetween(P.columnDate(),day);
+  const dayName=day=>({'-1':'昨天',0:'今天',1:'明天'}[label(day)]||pretty(day));
+  const sessionDay=s=>s.day||P.columnDate(s.start);
+  const dates=(first,n)=>Array.from({length:n},(_,i)=>P.shift(first,i));
+  const between=(time,start,end)=>time>=start&&time<end;
+  const dayIcon=(on,name,description,draw)=>`<button data-display="${name}" aria-pressed="${on}" aria-label="${description}">${icon(draw,19)}</button>`;
+  function dotMap(first,n){
+    const from=P.columnPoint(first,0),to=P.columnPoint(P.shift(first,n),0),dots=new Map();
+    function mark(d,tone){
+      if(!dots.has(d))dots.set(d,new Set());
+      dots.get(d).add(tone);
+    }
+    function markSlot(s,tone){
+      if(s.day){mark(s.day,tone);return;}
+      if(!s.start||s.start>=to||s.end<=from)return;
+      for(let d=s.start<from?first:P.columnDate(s.start);d&&P.columnPoint(d,0)<s.end&&P.columnPoint(d,0)<to;d=P.shift(d,1))
+        mark(d,tone);
+    }
+    for(const t of tasks.values()){
+      markSlot(t,groups.get(t.color).tone);
+      if(t.deadline&&P.outcome(t)==='unmarked')mark(P.columnDate(P.deadlineAt(t.deadline)),3);
+    }
+    for(const s of M.data.sessions||[])markSlot(s,s.items.length?groups.get(tasks.get(s.items[0].taskId).color).tone:8);
+    return dots;
+  }
+  function dayButtons(first,n,month){
+    const dots=dotMap(first,n);
+    return dates(first,n).map((d,i)=>`
+      <button type="button" ${month?'data-pick':'data-day'}="${d}" class="weekday${month&&month!==d.slice(0,7)?' outside':''}"
+        aria-label="${pretty(d)} 周${days[i%7]}" aria-pressed="${S.day===d}" ${!label(d)?'aria-current="date"':''}
+        ${P.validDate(d)?'':'disabled'}>
+        ${month?'':'<span>'+days[i%7]+'</span>'}<b>${+d.slice(8)}</b>
+        <small>${[...(dots.get(d)||[])].slice(0,3).map(tone=>`<i style="background:var(--tone-${tone})"></i>`).join('')}</small>
+      </button>`).join('');
+  }
+  function calendar(month=S.day.slice(0,7)){
+    const first=P.monday(month+'-01');
+    const nextMonth=k=>P.dateKey(new Date(+month.slice(0,4),+month.slice(5)-1+k,1)).slice(0,7);
+    M.sheet({title:'选择日期',action:'',html:`
+      <div class="month-nav"><button type="button" class="square" id="monthBack" aria-label="上月">${icon('ChevronLeft')}</button>
+        <strong>${month.slice(0,4)} 年 ${+month.slice(5)} 月</strong>
+        <button type="button" class="square" id="monthNext" aria-label="下月">${icon('ChevronRight')}</button></div>
+      <div class="month-grid">${[...days].map(d=>'<span>'+d+'</span>').join('')}${dayButtons(first,42,month)}</div>
+      <button type="button" class="inline-button" id="returnToday">回到今天</button>`});
+    for(const [btn,n] of [['#monthBack',-1],['#monthNext',1]]){
+      $(btn).disabled=!P.validDate(nextMonth(n)+'-01');
+      $(btn).onclick=()=>calendar(nextMonth(n));
+    }
+    $('.month-grid').onclick=e=>{
+      const d=e.target.closest('[data-pick]')?.dataset.pick;
+      if(d){M.close();M.goDay(d);}
+    };
+    $('#returnToday').onclick=()=>{M.close();M.goDay(P.columnDate());};
+  }
+  function editAttr(t,s){
+    return `data-edit="${t.id}" data-slot="${s?.id||''}"`;
+  }
+  function member(t,s,progress){
+    const g=groups.get(t.color),mark=P.outcome(t);
+    const past=s&&M.history.get(t.id).find(other=>sessionDay(other)<sessionDay(s)||other.start&&other.start<s.start);
+    return `<div class="agenda-item tone${g.tone} ${mark}${t.starred?' starred':''}">
+      <button class="entry" ${editAttr(t,s)}>
+        <span class="entry-group">${icon(g.icon,15)}<span>${esc(g.name)}</span>${past?'<em>续</em>':''}
+          ${mark==='incomplete'?'<em>没完成</em>':''}</span>
+        <b>${esc(t.title)}</b>
+        ${t.location?`<span class="meta">${icon('MapPin',14)}<span>${esc(t.location)}</span></span>`:''}
+        ${progress?`<span class="meta">${icon('ListChecks',14)}<span>${esc(progress)}</span></span>`:''}
+      </button>${M.checkButton(t)}
+    </div>`;
+  }
+  function card(t){
+    if(!t.items)return member(t,null,t.progress);
+    const shared=t.items.length!==1||t.title;
+    return `<div class="joint" data-id="${t.id}">${shared?`<button data-joint="${t.id}">${icon('ListChecks',16)}<span>${esc(t.title||'一起安排')} · ${t.items.length} 项</span>${icon('Pencil',15)}</button>`:''}
+      ${t.items.map(i=>member(tasks.get(i.taskId),t,i.progress)).join('')}</div>`;
+  }
+  function list(blocks,due){
+    const all=blocks.map(({t,start,end})=>({t,start,end}));
+    for(const t of due)all.push({t,start:P.columnOffset(P.deadlineAt(t.deadline),S.day),deadline:true});
+    all.sort((a,b)=>a.start-b.start);
+    const now=P.nowKey(),ranges=P.conflicts(blocks);
+    return '<div class="day-list">'+all.map(({t,start,end,deadline})=>{
+      const live=!deadline&&between(now,t.start,t.end),next=start>1080;
+      const conflict=!deadline&&ranges.filter(r=>r.start<end&&r.end>start);
+      const startLabel=P.columnLabel(start);
+      return `<section class="moment${deadline?' due':''}${live?' live':''}" data-at="${start}" data-id="${t.id}">
+        <div class="time-col">
+          <time>${startLabel}</time>
+          ${deadline?'<small>截止</small>':'<small>'+P.columnLabel(end)+'</small>'}
+          ${next?'<em>次日</em>':end>1080?'<em>跨夜</em>':''}
+          ${live?'<em>进行中</em>':''}
+        </div>
+        <div class="event-wrap">${deadline?
+          `<button data-edit="${t.id}" class="cutoff">${icon('Bell',16)}<span>${esc(t.title)}</span>${P.deadlineAt(t.deadline)<=now?'<em>已逾期</em>':''}</button>`:
+          card(t)}
+          ${conflict&&conflict.length?`<div class="clash">${icon('CalendarClock',14)}<span>${conflict.map(r=>P.columnLabel(Math.max(start,r.start))+'–'+P.columnLabel(Math.min(end,r.end))).join('、')} 时间重叠</span></div>`:''}
+        </div>
+      </section>`;
+    }).join('')+'</div>';
+  }
+  function dueOn(day){
+    const from=P.columnPoint(day,0),to=P.columnPoint(day,1440);
+    return M.data.tasks.filter(t=>t.deadline&&P.outcome(t)==='unmarked'&&between(P.deadlineAt(t.deadline),from,to))
+      .sort((a,b)=>P.deadlineAt(a.deadline).localeCompare(P.deadlineAt(b.deadline)));
+  }
+  function showDeadlines(){
+    const form=M.sheet({title:pretty(S.day)+'截止',action:'',html:
+      '<div class="menu">'+dueOn(S.day).map(t=>{
+        const at=P.columnOffset(P.deadlineAt(t.deadline),S.day);
+        return `<button type="button" data-due-item="${t.id}"><time>${at>1080?'次日 ':''}${P.columnLabel(at)}</time><span>${esc(t.title)}</span>${icon('ChevronRight',16)}</button>`;
+      }).join('')+'</div>'});
+    for(const b of form.querySelectorAll('[data-due-item]'))
+      b.onclick=()=>editTask({id:b.dataset.dueItem,day:S.day});
+  }
+  function deadlineLines(due,scale){
+    // Keep every line at its exact minute. Only the tappable captions are combined.
+    const captions=[],lines=new Set();
+    for(const task of due){
+      const at=P.columnOffset(P.deadlineAt(task.deadline),S.day);
+      const y=at*scale,top=Math.max(0,y-32),previous=captions.at(-1);
+      lines.add(y);
+      if(previous&&top-previous.top<36)previous.extra++;
+      else captions.push({at,top,task,extra:0});
+    }
+    return [...lines].map(y=>`<i class="deadline-line" style="top:${y}px"></i>`).join('')+
+      captions.map(({at,top,task,extra})=>`<button class="due-label" style="top:${top}px" ${extra?'data-dues':'data-edit="'+task.id+'"'}>
+        <time>${P.columnLabel(at)}</time><span>${esc(task.title)}</span><strong>${extra?'+'+extra:'截止'}</strong>
+      </button>`).join('');
+  }
+  function timeline(scheduled,due){
+    const scale=(M.data.zoom+22)/60,height=1440*scale;
+    const blocks=P.layout(scheduled,S.day,42/scale);
+    const lanes=Math.max(1,...blocks.map(b=>b.count));
+    const now=P.columnOffset(P.nowKey(),S.day);
+    const timeRows=Array.from({length:24},(_,i)=>`<button data-hour="${i}" aria-label="${P.columnLabel(i*60)} 新建日程" style="height:${scale*60}px"><span>${P.columnLabel(i*60)}</span></button>`).join('');
+    return `<div id="timeScroll"><div id="timeline" style="height:${height}px;min-width:${56+lanes*104}px">
+      <div class="hours">${timeRows}</div><div class="track">
+      ${blocks.map(({t,start,end,lane,count})=>{
+        const members=t.items?t.items.map(i=>tasks.get(i.taskId)):[t],first=members[0];
+        const tone=first?groups.get(first.color).tone:8;
+        const title=members.map(m=>m.title).join('、')||t.title||'一起安排';
+        const time=P.columnLabel(start)+'–'+P.columnLabel(end);
+        const attrs=members.length===1?editAttr(first,t.items?t:null):'data-joint="'+t.id+'"';
+        const box=`top:${start*scale+1}px;height:${Math.max(40,(end-start)*scale-2)}px;left:${100*lane/count}%;width:calc(${100/count}% - 3px)`;
+        return `<button class="block tone${tone} ${members.some(m=>m.starred)?'starred':''}" ${attrs} data-id="${t.id}" style="${box}">
+          <b>${members.map(m=>`<span class="${P.outcome(m)}">${esc(m.title)}</span>`).join('、')||esc(title)}</b>
+          <small>${time}</small>${first?.location?'<small>'+esc(first.location)+'</small>':''}
+        </button>`;
+      }).join('')}
+      ${P.conflicts(blocks).map(r=>`<i class="conflict-range" style="top:${r.start*scale}px;height:${(r.end-r.start)*scale}px"></i>`).join('')}
+      ${deadlineLines(due,scale)}
+      ${now>=0&&now<1440?`<div id="now" style="top:${now*scale}px"><span>${short(P.nowKey())}</span></div>`:''}
+      </div><small class="next-day">次日 06:00</small></div></div>`;
+  }
+  function empty(){
+    const pending=M.data.tasks.filter(t=>P.outcome(t)==='unmarked'&&!t.start&&!M.history.get(t.id).length).length;
+    return `<div class="day-empty">
+      <svg viewBox="0 0 240 114" width="215" height="103" fill="none" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">
+        <circle cx="151" cy="37" r="19" fill="#dfa36d" stroke="none"/>
+        <path d="M19 83q21-2 39-18t27-12c28 8 27 14 67-12q10-7 25 5t46 32" fill="#e7dcc3" stroke="none"/>
+        <path d="M9 82c39-6 54-49 79-49 23 1 43 55 103 45l31 4" fill="#e0e7d8" stroke="#79907c" stroke-width="2"/>
+        <path d="M51 81q24-4 56-23t51 3q21 17 69 21" fill="#f6edd9" stroke="#ac8563" stroke-width="1.5"/>
+        <path d="M31 90q23-5 69 0t91-1M80 99q15-2 38 0m10 1h27" stroke="#c0a083" stroke-width="1.5"/>
+        <path d="M67 18q5 0 8 4 1-5 8-6m8-6q4 0 6 3 1-3 6-4" stroke="#806959" stroke-width="1.6"/>
+      </svg>
+      <h2>${dayName(S.day)}还没有安排</h2>
+      <p>${pending?'有 '+pending+' 件待办还没定时间':'没定时间的事，可以先记在待办里。'}</p>
+      <div class="actions">${pending?'<button data-pending>安排待办</button>':'<button data-note>记待办</button>'}
+        <button data-new>${icon('Plus',17)}新建日程</button></div>
+    </div>`;
+  }
+  function agenda(){
+    const day=S.day,week=P.monday(day);
+    const slots=M.data.sessions||[];
+    const loose=slots.filter(s=>s.day===day);
+    const scheduled=[...M.data.tasks,...slots.filter(s=>!s.day)];
+    const blocks=P.layout(scheduled,day);
+    const due=dueOn(day);
+    const count=loose.length+blocks.length;
+    $('#tools').innerHTML=`<button id="pickMonth">${day.slice(0,4)} 年 ${+day.slice(5,7)} 月 ${icon('ChevronDown',15)}</button>`;
+    $('#top').innerHTML=`<div class="weekbar">
+      <button aria-label="上一周" id="prevWeek">${icon('ChevronLeft',17)}</button>
+      ${dayButtons(week,7)}
+      <button aria-label="下一周" id="nextWeek">${icon('ChevronRight',17)}</button>
+    </div>
+    <div class="heading">
+      <h1>${dayName(day)}</h1>
+      <button id="today" ${label(day)?'':'class="is-today"'}>${label(day)?'今天':pretty(day)+' 周'+days[P.daysBetween(week,day)]}</button>
+      <div class="right display-mode">${dayIcon(!S.grid,'list','日程列表','ListOrdered')}${dayIcon(S.grid,'grid','时间轴','Clock3')}</div>
+    </div>`;
+    $('#pickMonth').onclick=()=>calendar();
+    $('#prevWeek').onclick=()=>M.goDay(P.shift(S.day,-7));
+    $('#nextWeek').onclick=()=>M.goDay(P.shift(S.day,7));
+    $('#today').onclick=()=>M.goDay(P.columnDate());
+    const dayOnly=loose.length?`<section class="loose"><h3>当天清单</h3>${loose.map(s=>card(s)).join('')}</section>`:'';
+    $('#view').innerHTML=dayOnly+(S.grid?timeline(scheduled,due):count||due.length?list(blocks,due):empty())+
+      (!S.grid&&(count||due.length)?`<button class="inline-button add-line" data-new>${icon('Plus',17)}添加日程</button>`:'');
+  }
+  function scrollAgenda(range){
+    const view=$('#view');
+    if(S.grid&&!range?.day){
+      const grid=$('#timeScroll');
+      const y=range?.start?Math.max(0,P.columnOffset(range.start,S.day)-35):P.scrollMinute(M.data.startHour);
+      view.scrollTop=!range&&$('.loose')?0:grid.offsetTop+y*(M.data.zoom+22)/60;
+      const block=range?.id&&grid.querySelector('[data-id="'+range.id+'"]');
+      if(block)grid.scrollLeft=Math.max(0,block.offsetLeft-12);
+    }else{
+      const at=range?.start?Math.max(0,P.columnOffset(range.start,S.day)):null;
+      const selector=range?.day?'.loose .joint':'.moment[data-at="'+at+'"]';
+      const row=(range?.id&&$(selector+'[data-id="'+range.id+'"]'))||
+        (range?.taskId&&$(selector+' [data-edit="'+range.taskId+'"]'))||$(selector);
+      view.scrollTop=row?Math.max(0,view.scrollTop+row.getBoundingClientRect().top-view.getBoundingClientRect().top-22):0;
+    }
+  }
+  Object.assign(M,{agenda,scrollAgenda,showDeadlines});
+})(Mobile,Planner);

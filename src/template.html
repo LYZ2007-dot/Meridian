@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<title>朝暮 · 我的时间表</title>
+<link rel="icon" href="data:image/svg+xml;base64,LOGO64">
+<style>/*APP_STYLE*/</style>
+</head>
+<body>
+<div id="app">
+  <header class="bar">
+    <div class="brand"><img src="data:image/svg+xml;base64,LOGO64" alt="" width="36" height="36">
+      <svg class="wordmark" width="34" height="34" viewBox="0 0 40 40" aria-hidden="true">
+        <path d="M4 23C10 22 12 10 16 10C19 10 22 23 36 23" stroke="currentColor" stroke-width="3" fill="none" stroke-linecap="round"/>
+        <path d="M5 30C16 23 24 36 35 29" stroke="currentColor" stroke-width="3" fill="none" stroke-linecap="round"/>
+        <circle cx="28" cy="10" r="4.7" fill="var(--accent)"/>
+      </svg>
+      <strong>朝暮</strong>
+      <button class="icon-btn" id="collapse" title="收起待办区" data-i="PanelLeftClose"></button>
+    </div>
+    <div class="tools">
+      <button id="expand" class="icon-btn" title="显示待办区" data-i="PanelLeftOpen"></button>
+      <button id="dateBtn" aria-label="选择日期"><span id="dateLabel"></span><span data-i="ChevronDown"></span></button>
+      <span id="weekIndex"></span>
+      <div class="nav">
+        <button class="icon-btn" id="prev" title="上一页" data-i="ChevronLeft"></button>
+        <button id="today">今天</button>
+        <button class="icon-btn" id="next" title="下一页" data-i="ChevronRight"></button>
+      </div>
+      <div class="grow"></div>
+      <button class="icon-btn" id="undo" title="撤销上一步 (Ctrl+Z)" data-i="Undo2"></button>
+      <div class="switch" id="views">
+        <button data-count="1">日</button><button data-count="3">三日</button><button data-count="7">周</button>
+      </div>
+      <button class="primary" id="newTask" title="新建事项 (N)"><span data-i="Plus"></span><span>新建事项</span></button>
+    </div>
+    <div id="windowControls" hidden>
+      <button data-window="minimize" title="最小化" aria-label="最小化"><svg viewBox="0 0 16 16"><path d="M2 8.5h12"/></svg></button>
+      <button data-window="maximize" title="最大化" aria-label="最大化"><svg viewBox="0 0 16 16"><rect x="2.5" y="2.5" width="11" height="11" rx="1"/><path d="M5 5.5v-3h8.5V11h-3 M2.5 5.5h8v8h-8z"/></svg></button>
+      <button data-window="close" title="关闭" aria-label="关闭"><svg viewBox="0 0 16 16"><path d="m2.5 2.5 11 11m-11 0 11-11"/></svg></button>
+    </div>
+  </header>
+  <div id="mobileCover"></div>
+  <aside id="sidebar">
+    <div class="side-title"><h1>待办清单</h1>
+      <button class="icon-btn" id="manageGroups" title="编辑分组" aria-label="编辑分组" data-i="Pencil"></button>
+      <div class="grow"></div>
+      <button class="icon-btn" id="searchBtn" data-i="Search" title="搜索全部事项 (Ctrl+K)"></button>
+      <button class="icon-btn" id="closeSide" data-i="X" title="关闭待办区"></button>
+    </div>
+    <div id="inbox"></div>
+    <div id="foot">
+      <button id="allBtn"><span data-i="ListChecks"></span>全部事项<span class="grow"></span><span id="allNum"></span><span data-i="ChevronRight"></span></button>
+      <div class="savebar"><button id="saveInfo" title="数据与备份"></button><div class="grow"></div><button class="icon-btn" id="helpBtn" title="操作说明" data-i="CircleHelp"></button><button class="icon-btn" id="settingsBtn" title="设置与备份" data-i="Settings"></button></div>
+    </div>
+    <div id="returnZone"><span data-i="Inbox"></span><b>放回待办</b><span>保留分组、时长和备注</span></div>
+  </aside>
+  <main id="calendar">
+    <div class="weekhead" id="weekhead"></div>
+    <div id="dayLists" hidden></div>
+    <div id="scroll"><div id="grid"></div></div>
+  </main>
+</div>
+<div id="picker" hidden></div>
+<dialog id="editor"></dialog>
+<dialog id="library"></dialog>
+<dialog id="settings"></dialog>
+<dialog id="groupManager" aria-label="管理分组"></dialog>
+<dialog id="help"></dialog>
+<dialog id="confirmBox"></dialog>
+<input type="file" id="importFile" accept=".json,application/json" hidden>
+<div id="toast" role="status" hidden></div>
+<div id="draglabel" hidden></div>
+<div id="peek" hidden role="tooltip"></div>
+<script>/*APP_SCRIPT*/</script>
+</body>
+</html>

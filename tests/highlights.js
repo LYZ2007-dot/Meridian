@@ -1,0 +1,115 @@
+'use strict';
+const assert=require('node:assert/strict');
+const {chromium}=require('playwright');
+const path=require('node:path');
+const P=require('../src/model');
+const {weekPlan,setPlan}=require('./week-plan');
+const url=require('node:url').pathToFileURL(path.resolve(__dirname,'../朝暮.html')).href;
+const dir=process.env.SHIYU_TEST||require('node:os').tmpdir();
+(async()=>{
+  const browser=await chromium.launch({channel:'msedge',headless:true});
+  const page=await browser.newPage({viewport:{width:1440,height:935},locale:'zh-CN'});
+  const errors=[];
+  page.setDefaultTimeout(3200);
+  page.on('pageerror',e=>errors.push(e.message));
+  const $=s=>page.locator(s);
+  const event=name=>$('.event').filter({hasText:name}).first();
+  const read=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('shiyu.planner.v1')));
+  const shot=name=>page.screenshot({path:path.join(dir,'highlight-'+name+'.png')});
+  const toggle=async (item,enabled)=>{
+    await item.dblclick();
+    const input=$('.editor-highlight input');
+    assert.equal(await input.isChecked(),!enabled);
+    await input.setChecked(enabled);
+    await $('#editor .primary').click();
+  };
+  try{
+    await page.clock.setFixedTime(new Date(2026,11,18,11,35));
+    await page.goto(url);
+    const plan=weekPlan();
+    plan.tasks.push(P.scheduled({...P.blank(),title:'预约'},'2026-12-18T12:00','2026-12-18T12:30'));
+    await setPlan(page,plan);
+    const title='项目例会',meeting=event(title);
+    assert.equal(await $('.highlight-frame').count(),0);
+    await toggle(meeting,true);
+    assert.equal(await $('.task-row .highlight-frame').count(),2);
+    const before=await read();
+    assert.deepEqual(before.tasks,plan.tasks.map(t=>t.title===title?{...t,starred:true}:t));
+    await toggle($('.group.c3 .task-row').filter({hasText:title}),false);
+    assert.deepEqual(await read(),plan);
+    await page.keyboard.press('Control+z');
+    assert.deepEqual(await read(),before);
+    await meeting.hover();
+    assert.equal(await meeting.locator('.mark-controls button').count(),2);
+    assert.equal(await meeting.locator('.mark-controls :is([data-done],[data-incomplete])').count(),2);
+    await meeting.locator('.task-cross').click();
+    assert.equal(await $('.task-row').filter({hasText:title}).count(),0);
+    await page.waitForTimeout(240);
+    const [frame,cross]=await meeting.locator('.highlight-frame,.incomplete-stamp').evaluateAll(elements=>
+      elements.map(el=>[getComputedStyle(el).opacity,getComputedStyle(el).strokeWidth]));
+    assert.ok(frame && cross);
+    assert.deepEqual(frame,cross);
+    await page.keyboard.press('Control+z');
+    for(const name of ['预约','组会','课程实验','高等数学'])await toggle(event(name),true);
+    await page.mouse.move(2,2);
+    await page.reload();
+    assert.equal(await $('.event .highlight-frame').count(),5);
+    assert.equal(await $('.event:has(.done-stamp) .highlight-frame').count(),1);
+    for(const card of await $('.event:has(.highlight-frame)').all()){
+      const ok=await card.evaluate(el=>{
+        const frame=el.querySelector('.highlight-frame'),panel=el.querySelector('.mark-controls');
+        const r=frame.querySelector('rect').getBoundingClientRect(),box=el.getBoundingClientRect();
+        const inset=parseFloat(getComputedStyle(frame).strokeWidth)/2;
+        return getComputedStyle(panel).opacity==='0' && getComputedStyle(frame).pointerEvents==='none'
+          && [r.left-box.left,box.right-r.right,r.top-box.top,box.bottom-r.bottom].every(v=>Math.abs(v-inset)<1);
+      });
+      assert.ok(ok);
+    }
+    await shot('cards');
+    await $('#newTask').click();
+    await $('#titleField').fill('重点题目');
+    await $('.editor-highlight input').check();
+    await shot('new');
+    await $('#editor .primary').click();
+    await page.keyboard.press('Control+k');
+    await $('[data-filter="5"]').click();
+    assert.equal(await $('.result').count(),6);
+    assert.equal(await $('.result .highlight-frame').count(),6);
+    await shot('list');
+    await $('#query').fill('重点题目');
+    assert.equal(await $('.result').count(),1);
+    await $('.result [data-edit]').click();
+    assert.ok(await $('.editor-highlight input').isChecked());
+    await $('.editor-highlight input').uncheck();
+    await $('#editor .secondary[data-close]').click();
+    assert.equal(await $('.result').count(),1);
+    await $('.result [data-edit]').click();
+    await $('.editor-highlight input').uncheck();
+    await $('#editor .primary').click();
+    assert.equal(await $('.result').count(),0);
+    await $('#library [data-close]').click();
+    await page.reload();
+    assert.ok(!(await read()).tasks.find(t=>t.title==='重点题目').starred);
+    const row=$('.task-row').filter({hasText:'弄懂条件概率'});
+    await toggle(row,true);
+    const from=await row.boundingBox(),to=await meeting.boundingBox();
+    await page.mouse.move(from.x+from.width/2,from.y+from.height/2);
+    await page.mouse.down();
+    await page.mouse.move(to.x+30,to.y+160,{steps:8});
+    assert.equal(await $('.drag-card .highlight-frame').count(),1);
+    await page.mouse.up();
+    const moved=event('弄懂条件概率');
+    assert.equal(await moved.locator('.highlight-frame').count(),1);
+    const edge=await moved.locator('.handle.bottom').boundingBox();
+    await page.mouse.move(edge.x+20,edge.y+edge.height/2);
+    await page.mouse.down();
+    await page.mouse.move(edge.x+20,edge.y+edge.height/2+30,{steps:6});
+    await page.mouse.up();
+    const task=(await read()).tasks.find(t=>t.title==='弄懂条件概率');
+    assert.equal(task.duration,90);
+    assert.ok(task.starred);
+    assert.deepEqual(errors,[]);
+    console.log('PASS 仅从详情设置重点，蓝框与红叉笔宽和透明度相同，短时、重叠、完成、筛选、撤销和重启正常');
+  }catch(e){await shot('failure');throw e;}
+  finally{await browser.close();}
+})().catch(e=>{console.error(e);process.exit(1)});

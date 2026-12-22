@@ -1,0 +1,90 @@
+'use strict';
+// A desktop edit is based on the exact file the editor saw. Never write a
+// merged plan unless that version of the external changes is still current.
+const DesktopSync = (model=>{
+  const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+  class Conflict extends Error {}
+  class Incompatible extends Error {
+    constructor(){super('日程含有当前版本不支持的数据，已保护原文件。请更新朝暮。');}
+  }
+  function parse(text){
+    const input=JSON.parse(text);
+    if(input?.version>model.initial().version)throw new Incompatible();
+    const plan=model.validate(input);
+    // Keep the existing v1 migrations (including removal of old "sample"
+    // flags), but don't normalize away fields added by a newer application.
+    function check(row,normalized,optional=[]){
+      if(Object.keys(row).some(key=>!Object.hasOwn(normalized,key)&&!optional.includes(key)))
+        throw new Incompatible();
+    }
+    check(input,plan,['sessions']);
+    input.groups?.forEach((g,i)=>check(g,plan.groups[i]));
+    input.tasks.forEach((t,i)=>check(t,plan.tasks[i],['sample','incomplete','starred','extendable','progress','deadline']));
+    input.sessions?.forEach((s,i)=>{
+      check(s,plan.sessions[i],['start','end']);
+      s.items.forEach((item,j)=>check(item,plan.sessions[i].items[j],['progress']));
+    });
+    return plan;
+  }
+  function choose(base,local,disk){
+    if(same(local,base))return disk;
+    if(same(disk,base)||same(local,disk))return local;
+    throw new Conflict('同一处内容已在其他应用中修改。');
+  }
+  function fields(base,local,disk,bundles=[]){
+    const keys=new Set([...Object.keys(base),...Object.keys(local),...Object.keys(disk)]);
+    const result={};
+    for(const group of bundles){
+      const pick=row=>group.map(key=>row[key]);
+      const values=choose(pick(base),pick(local),pick(disk));
+      group.forEach((key,i)=>{keys.delete(key);result[key]=values[i];});
+    }
+    for(const key of keys)result[key]=choose(base[key],local[key],disk[key]);
+    return result;
+  }
+  function rows(base=[],local=[],disk=[],tasks=false){
+    const index=list=>new Map(list.map(row=>[row.id,row]));
+    const a=index(base), b=index(local), c=index(disk);
+    // Desktop creates tasks at the top and appends new sessions at the end.
+    const first=tasks?[...b.keys()].filter(id=>!a.has(id)):[];
+    const ids=new Set([...first,...c.keys(),...b.keys()]);
+    const result=[];
+    for(const id of ids){
+      const before=a.get(id), mine=b.get(id), theirs=c.get(id);
+      // An edit vs. a deletion must never resurrect a deleted task, nor delete
+      // someone else's edits. A range and an outcome each change as one unit.
+      const row=before&&mine&&theirs
+        ?fields(before,mine,theirs,tasks
+          ?[['done','incomplete'],['start','end','duration','extendable','progress']]
+          :[['day','start','end']])
+        :choose(before,mine,theirs);
+      if(row)result.push(row);
+    }
+    return result;
+  }
+  function merge(base,local,disk){
+    const settings=({tasks,sessions,...rest})=>rest;
+    const next=fields(settings(base),settings(local),settings(disk));
+    next.tasks=rows(base.tasks,local.tasks,disk.tasks,true);
+    next.sessions=rows(base.sessions,local.sessions,disk.sessions);
+    // A concurrent group removal or session edit can break a reference even
+    // when no single field conflicted.
+    try{return model.validate(next);}
+    catch{throw new Conflict('分组、事项或共用时段有冲突，无法自动合并。');}
+  }
+  function commit(store,raw,local,replace=false){
+    let expected=raw, next=local, disk;
+    for(let attempt=0;attempt<3;attempt++){
+      const text=JSON.stringify(next);
+      if(store.CompareWrite(expected,text))return {text,next,disk};
+      if(replace)throw new Conflict('确认恢复期间日程有更新，请检查最新内容后再导入。');
+      expected=store.Read();
+      disk=parse(expected);
+      // Rebase the original edit, never the output of a previous attempt.
+      next=merge(raw?parse(raw):model.initial(),local,disk);
+    }
+    throw new Conflict('其他应用正在连续更新，请稍后重试。');
+  }
+  return {commit,parse,Conflict,Incompatible,same};
+})(typeof module==='object'?require('./model'):Planner);
+if(typeof module==='object')module.exports=DesktopSync;

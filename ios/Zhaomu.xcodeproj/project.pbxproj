@@ -1,0 +1,372 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		EDC3381A4A4ED2620000001A /* ZhaomuApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = EDC3381A4A4ED26200000001 /* ZhaomuApp.swift */; };
+		EDC3381A4A4ED2620000001B /* PlannerBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = EDC3381A4A4ED26200000002 /* PlannerBridge.swift */; };
+		EDC3381A4A4ED2620000001C /* PlanStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = EDC3381A4A4ED26200000003 /* PlanStore.swift */; };
+		EDC3381A4A4ED2620000001F /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = EDC3381A4A4ED26200000005 /* Assets.xcassets */; };
+		EDC3381A4A4ED26200000020 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = EDC3381A4A4ED26200000006 /* PrivacyInfo.xcprivacy */; };
+		EDC3381A4A4ED26200000021 /* Web in Resources */ = {isa = PBXBuildFile; fileRef = EDC3381A4A4ED26200000007 /* Web */; };
+		EDC3381A4A4ED26200000023 /* PlannerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EDC3381A4A4ED26200000004 /* PlannerTests.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		EDC3381A4A4ED26200000018 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = EDC3381A4A4ED262FF000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = EDC3381A4A4ED262FF000007;
+			remoteInfo = Zhaomu;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		EDC3381A4A4ED26200000001 /* ZhaomuApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ZhaomuApp.swift; sourceTree = "<group>"; };
+		EDC3381A4A4ED26200000002 /* PlannerBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlannerBridge.swift; sourceTree = "<group>"; };
+		EDC3381A4A4ED26200000003 /* PlanStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlanStore.swift; sourceTree = "<group>"; };
+		EDC3381A4A4ED26200000004 /* PlannerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlannerTests.swift; sourceTree = "<group>"; };
+		EDC3381A4A4ED26200000005 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		EDC3381A4A4ED26200000006 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		EDC3381A4A4ED26200000007 /* Web */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Web; sourceTree = "<group>"; };
+		EDC3381A4A4ED26200000008 /* Zhaomu.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Zhaomu.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		EDC3381A4A4ED26200000009 /* ZhaomuTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = ZhaomuTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		EDC3381A4A4ED2620000000B /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		EDC3381A4A4ED2620000001E /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		EDC3381A4A4ED26200000025 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		EDC3381A4A4ED2620000000A /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				EDC3381A4A4ED26200000008 /* Zhaomu.app */,
+				EDC3381A4A4ED26200000009 /* ZhaomuTests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		EDC3381A4A4ED2620000000C /* Zhaomu */ = {
+			isa = PBXGroup;
+			children = (
+				EDC3381A4A4ED26200000001 /* ZhaomuApp.swift */,
+				EDC3381A4A4ED26200000002 /* PlannerBridge.swift */,
+				EDC3381A4A4ED26200000003 /* PlanStore.swift */,
+				EDC3381A4A4ED2620000000B /* Info.plist */,
+				EDC3381A4A4ED26200000005 /* Assets.xcassets */,
+				EDC3381A4A4ED26200000006 /* PrivacyInfo.xcprivacy */,
+				EDC3381A4A4ED26200000007 /* Web */,
+			);
+			path = Zhaomu;
+			sourceTree = "<group>";
+		};
+		EDC3381A4A4ED2620000000D /* ZhaomuTests */ = {
+			isa = PBXGroup;
+			children = (
+				EDC3381A4A4ED26200000004 /* PlannerTests.swift */,
+			);
+			path = ZhaomuTests;
+			sourceTree = "<group>";
+		};
+		EDC3381A4A4ED2620000000E = {
+			isa = PBXGroup;
+			children = (
+				EDC3381A4A4ED2620000000C /* Zhaomu */,
+				EDC3381A4A4ED2620000000D /* ZhaomuTests */,
+				EDC3381A4A4ED2620000000A /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		EDC3381A4A4ED262FF000007 /* Zhaomu */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = EDC3381A4A4ED26200000014 /* Build configuration list for PBXNativeTarget "Zhaomu" */;
+			buildPhases = (
+				EDC3381A4A4ED2620000001D /* Sources */,
+				EDC3381A4A4ED2620000001E /* Frameworks */,
+				EDC3381A4A4ED26200000022 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = Zhaomu;
+			productName = Zhaomu;
+			productReference = EDC3381A4A4ED26200000008 /* Zhaomu.app */;
+			productType = "com.apple.product-type.application";
+		};
+		EDC3381A4A4ED262FF000008 /* ZhaomuTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = EDC3381A4A4ED26200000017 /* Build configuration list for PBXNativeTarget "ZhaomuTests" */;
+			buildPhases = (
+				EDC3381A4A4ED26200000024 /* Sources */,
+				EDC3381A4A4ED26200000025 /* Frameworks */,
+				EDC3381A4A4ED26200000026 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				EDC3381A4A4ED26200000019 /* PBXTargetDependency */,
+			);
+			name = ZhaomuTests;
+			productName = ZhaomuTests;
+			productReference = EDC3381A4A4ED26200000009 /* ZhaomuTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		EDC3381A4A4ED262FF000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					EDC3381A4A4ED262FF000007 = {
+						CreatedOnToolsVersion = 16.0;
+					};
+					EDC3381A4A4ED262FF000008 = {
+						CreatedOnToolsVersion = 16.0;
+						TestTargetID = EDC3381A4A4ED262FF000007;
+					};
+				};
+			};
+			buildConfigurationList = EDC3381A4A4ED26200000011 /* Build configuration list for PBXProject "Zhaomu" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = "zh-Hans";
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				"zh-Hans",
+				en,
+				Base,
+			);
+			mainGroup = EDC3381A4A4ED2620000000E;
+			productRefGroup = EDC3381A4A4ED2620000000A /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				EDC3381A4A4ED262FF000007 /* Zhaomu */,
+				EDC3381A4A4ED262FF000008 /* ZhaomuTests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		EDC3381A4A4ED26200000022 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				EDC3381A4A4ED2620000001F /* Assets.xcassets in Resources */,
+				EDC3381A4A4ED26200000020 /* PrivacyInfo.xcprivacy in Resources */,
+				EDC3381A4A4ED26200000021 /* Web in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		EDC3381A4A4ED26200000026 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		EDC3381A4A4ED2620000001D /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				EDC3381A4A4ED2620000001A /* ZhaomuApp.swift in Sources */,
+				EDC3381A4A4ED2620000001B /* PlannerBridge.swift in Sources */,
+				EDC3381A4A4ED2620000001C /* PlanStore.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		EDC3381A4A4ED26200000024 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				EDC3381A4A4ED26200000023 /* PlannerTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		EDC3381A4A4ED26200000019 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = EDC3381A4A4ED262FF000007 /* Zhaomu */;
+			targetProxy = EDC3381A4A4ED26200000018 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		EDC3381A4A4ED2620000000F /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				MARKETING_VERSION = 1.0;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		EDC3381A4A4ED26200000010 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		EDC3381A4A4ED26200000012 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Zhaomu/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = app.zhaomu.planner;
+			};
+			name = Debug;
+		};
+		EDC3381A4A4ED26200000013 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Zhaomu/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = app.zhaomu.planner;
+			};
+			name = Release;
+		};
+		EDC3381A4A4ED26200000015 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = app.zhaomu.planner.tests;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Zhaomu.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Zhaomu";
+			};
+			name = Debug;
+		};
+		EDC3381A4A4ED26200000016 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = app.zhaomu.planner.tests;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Zhaomu.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Zhaomu";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		EDC3381A4A4ED26200000011 /* Build configuration list for PBXProject "Zhaomu" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				EDC3381A4A4ED2620000000F /* Debug */,
+				EDC3381A4A4ED26200000010 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		EDC3381A4A4ED26200000014 /* Build configuration list for PBXNativeTarget "Zhaomu" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				EDC3381A4A4ED26200000012 /* Debug */,
+				EDC3381A4A4ED26200000013 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		EDC3381A4A4ED26200000017 /* Build configuration list for PBXNativeTarget "ZhaomuTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				EDC3381A4A4ED26200000015 /* Debug */,
+				EDC3381A4A4ED26200000016 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = EDC3381A4A4ED262FF000001 /* Project object */;
+}

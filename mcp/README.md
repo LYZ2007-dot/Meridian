@@ -1,0 +1,73 @@
+# 朝暮 Windows 版与 Muse
+
+本机服务名为 `zhaomu`。在受信任的工作目录中新开 Muse 会话即可使用。Muse 按需启动服务，朝暮窗口可以关闭，无需启动后台服务或开放网络端口。当前接入仅面向同一 Windows 用户。
+
+## 日常使用
+
+可以直接对 Muse 说
+
+- 「用朝暮查明天下午 2 点到 6 点的空档，先别修改。」
+- 「在第一个能放下一小时的空档安排复习模电，地点是图书馆。」
+- 「上次复习的进度记为做到第 5 题，后天再安排半小时，保留之前的记录。」
+- 「只取消后天这一次，保留待办和其他安排。」
+
+**先区分取消一次和删除整项。** 整项删除会一并移除所有日期的进度。服务先返回标题和受影响的安排数，要求 Muse 向你确认，再用同一个会话、同一版本和完整标题提交。预览在 10 分钟后失效。此复核由客户端与工具参数配合完成，Windows 不会另弹授权框。保留 Muse 的工具审批设置，只在可信工作区启用。
+
+本地连接使用标准输入输出。Muse 调用工具后，返回的日程内容可能进入所选模型的上下文。操作日志本身只保存时间、操作名和版本摘要，不存标题和备注。
+
+## 数据保护
+
+- Windows 数据位于 `%LOCALAPPDATA%\ShiyuPlanner`。`plan.json` 是当前计划，`plan.previous.json` 是上一次保存的内容。手动导出的备份仍然是 v1 JSON。
+- 窗口关闭时 MCP 直接通过同一个 Windows 写入模块提交。窗口打开时自动刷新。正在编辑或拖动时先保留草稿。两边修改独立字段时自动合并，同一字段发生冲突时会提示，放弃草稿前请复制需要的内容。
+- Ctrl + Z 可以撤销窗口中的修改。撤销外部更新会先提示，一次可能包含连续同步的多笔变化。关闭窗口后，Muse 仍可依据 `mcp-history.log` 撤销最近一笔 MCP 写入，前提是当前版本和备份均吻合。无法连续撤销，也不会用旧备份覆盖后续手动修改。
+- `plan.lock` 是锁文件，正常关闭后仍会存在。无需删除。旧版朝暮运行时 MCP 会拒绝写入。
+- 备用 HTML、iPhone 网页和原生 iOS 仍独立保存。通过原有导入导出交换数据。导入前先备份目标端，导入会替换原内容。
+
+## 工具与时间
+
+| 工具 | 用途 |
+| --- | --- |
+| `list_groups`、`list_tasks` | 查分组、待办、进度、逾期和重点。指定 `taskId` 可取完整备注 |
+| `get_schedule`、`find_free_time`、`check_conflicts` | 查日期范围、最短空档和重叠区间。共用时段只占用一次，只定日期的事项不占时间 |
+| `create_task`、`update_task` | 新建待办或安排，按字段修改。多次安排用 `placementId` 区分 |
+| `set_outcome`、`continue_task` | 标记整项完成情况或增加一次安排 |
+| `cancel_placement`、`delete_task` | 取消一次或确认删除整项。移除已有进度前需要确认 |
+| `undo_last_change` | 安全条件满足时撤销最后一次 MCP 修改 |
+
+查询范围含起点、不含终点。时刻使用本机当地时间 `YYYY-MM-DDTHH:mm`，日期用 `YYYY-MM-DD`。按日期查一天时终点传次日，默认零点换日，`plannerDay: true` 则以朝暮的早上 6 点换日。返回中有本机时间 `localNow` 和时区 `timeZone`。
+
+修改已有事项时传入最新查询结果中的 `revision`。创建也可以指定版本，例如先查空档再安排时，以免查询后空档已变。版本变化后需重新查询并核对，避免盲目重试。时间重叠与桌面版一样允许保存。
+
+## 更新与重新接入
+
+本机已按用户范围注册。Muse 配置使用 `node.exe` 与项目内 `mcp\server.cjs` 的绝对路径。不要单独移走 `mcp` 或 `src` 目录。同路径更新不用重复注册。更新前关闭朝暮，更新后新开 Muse 会话以加载新代码。
+
+在项目根目录运行以下 PowerShell 命令。全新安装或依赖变更时才需要第一条。建议使用 Node.js 22 或更新版本。
+
+```powershell
+npm.cmd ci --prefix mcp --ignore-scripts
+.\build.ps1
+muse mcp get zhaomu --json
+```
+
+仅在尚未注册时添加。若移动了项目，先核对旧路径确实属于此项目，再执行 `muse mcp remove zhaomu --user` 并重新注册。移除配置不会删除日程。
+
+```powershell
+muse mcp add zhaomu --user -- (Get-Command node.exe).Source (Resolve-Path .\mcp\server.cjs).Path
+```
+
+## 后续开发与回归
+
+`src/model.js` 是 Windows、MCP 和手机端共同的日程规则。`tools.cjs` 实现业务操作，`server.cjs` 负责 MCP 参数和确认流程。`src/PlanFiles.cs` 同时编译进朝暮与 `PlanWriter.exe`，以文件锁、版本比较和原子替换保护并发写入。`src/desktop-sync.js` 仅供桌面数据同步。锁、历史和摘要均在日程格式之外。
+
+添加持久字段时同步更新模型、校验和备份往返测试。不兼容的结构需升级版本并提供迁移。桌面和 MCP 会保护未知字段，避免自动覆盖。iOS 构建使用自己的 `build-ios.js`，无需引入 Node 服务或 Windows 程序。
+
+以下测试使用隔离计划，不改真实日程。`muse-probe.cjs` 运行已安装的 Muse CLI，模型回应由本机临时回环服务提供，使用单独配置和固定测试指令。
+
+```powershell
+.\build.ps1 -Verify
+node tests/mcp-desktop.cjs
+node --test tests/model.test.js tests/desktop-sync.test.cjs tests/mcp-tools.test.cjs tests/mcp-server.test.cjs tests/muse-probe.cjs
+```
+
+已有的 `node tests/mobile-roundtrip.js` 可配合 Playwright、Edge 和 WebKit 复测电脑、手机的 JSON 兼容性。
