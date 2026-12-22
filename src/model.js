@@ -43,6 +43,8 @@ const Planner = (() => {
   const unscheduled = task => ({...task, start:null, end:null});
   // Earlier files store only "done". A negative result must always be explicit.
   const outcome = t => t.done?'done':t.incomplete?'incomplete':'unmarked';
+  const itemOutcome = (t,item) => t.done?'done':(item?.incomplete||t.incomplete)?'incomplete':'unmarked';
+  const itemIncomplete = (t,slot) => !!(slot?.items?slot.items.find(i=>i.taskId===t.id)?.incomplete:slot?.incomplete);
   function withOutcome(task,mark) {
     const next={...task,done:mark==='done'};
     if(mark==='incomplete')next.incomplete=true;
@@ -54,19 +56,21 @@ const Planner = (() => {
   // All appearances of one assignment share its identity, outcome and deadline.
   // Only the work recorded during a particular time slot belongs to the slot.
   function nextSlot(t,slots=[],now=nowKey()){
-    let active=null,last=null;
+    let active=null,activeIncomplete=null,last=null;
     for(const entry of t.start?[t,...slots]:slots){
       // Undated hours follow the same 06:00 boundary as their column, without blocking the grid.
       const s=entry.day?{...entry,start:columnPoint(entry.day,0),end:columnPoint(entry.day,1440)}:entry;
       if(s.end>now){
-        if(!active||s.start<active.start)active=s;
+        if(itemIncomplete(t,entry)){
+          if(!activeIncomplete||s.start<activeIncomplete.start)activeIncomplete=s;
+        }else if(!active||s.start<active.start)active=s;
       }else if(!last||s.end>last.end)last=s;
     }
-    return active||last;
+    return active||activeIncomplete||last;
   }
   function missedAt(t,now,slot=t){
     if(outcome(t)!=='unmarked')return null;
-    const end=slot?.end&&slot.end<=now?slot.end:null, due=deadlineAt(t.deadline);
+    const end=slot?.end&&slot.end<=now&&!itemIncomplete(t,slot)?slot.end:null, due=deadlineAt(t.deadline);
     return due&&due<=now&&(!end||due>end)?due:end;
   }
   const missed = (t,now) => !!missedAt(t,now);
@@ -124,10 +128,11 @@ const Planner = (() => {
       const linked=new Set();
       const items=s.items.map(item=>{
         if(!item||!ids.has(item.taskId)||linked.has(item.taskId)||
-          (item.progress!==undefined&&(typeof item.progress!=='string'||item.progress.length>2000)))
+          (item.progress!==undefined&&(typeof item.progress!=='string'||item.progress.length>2000))||
+          (item.incomplete!==undefined&&typeof item.incomplete!=='boolean'))
           throw Error('弹性安排里的事项或进度有误。');
         linked.add(item.taskId);
-        return {taskId:item.taskId,...(item.progress?{progress:item.progress}:{})};
+        return {taskId:item.taskId,...(item.progress?{progress:item.progress}:{}),...(item.incomplete?{incomplete:true}:{})};
       });
       const range=dateOnly?{day:s.day}:{start:s.start,end:s.end};
       return {id:s.id,title:s.title.trim(),...range,items};
@@ -267,10 +272,35 @@ const Planner = (() => {
     // When the last time is cancelled, remember the choice for the next sidebar drop.
     return {...result,tasks:plan.tasks.map(t=>removed.has(t.id)&&!t.start?{...t,extendable:true}:t)};
   }
+  function setOccurrenceOutcome(plan,source,taskId,mark){
+    const task=plan.tasks.find(t=>t.id===taskId);
+    if(!task)return plan;
+    if(!source){
+      return {...plan,tasks:plan.tasks.map(t=>t.id===taskId?withOutcome(t,mark):t)};
+    }
+    if(!source.items.some(i=>i.taskId===taskId))return plan;
+    if(mark==='done'){
+      const updated=putSession(plan,{...source,items:source.items.map(i=>{
+        if(i.taskId!==taskId)return i;
+        const {incomplete,...rest}=i;
+        return rest;
+      })});
+      return {...updated,tasks:updated.tasks.map(t=>t.id===taskId?withOutcome(t,'done'):t)};
+    }
+    const inc=mark==='incomplete';
+    const updated=putSession(plan,{...source,items:source.items.map(i=>{
+      if(i.taskId!==taskId)return i;
+      const {incomplete,...rest}=i;
+      return inc?{...rest,incomplete:true}:rest;
+    })});
+    return {...updated,tasks:updated.tasks.map(t=>t.id===taskId?withOutcome(t,'unmarked'):t)};
+  }
   // Edit just this occurrence, keeping the other dates and the rest of a shared list intact.
-  function arrangeTask(plan,task,source,range,extend,progress=''){
-    const item={taskId:task.id,progress:progress.trim()};
+  function arrangeTask(plan,task,source,range,extend,progress='',occurrenceIncomplete){
     const link=!!range&&extend;
+    const prevItem=source?.items.find(i=>i.taskId===task.id);
+    const occIncomplete=link&&!task.done&&(occurrenceIncomplete!==undefined?Boolean(occurrenceIncomplete):Boolean(prevItem?.incomplete||task.incomplete));
+    const item={taskId:task.id,progress:progress.trim(),...(occIncomplete?{incomplete:true}:{})};
     const keepGroup=source&&link&&(source.items.length===1||
       (source.day===range.day&&source.start===range.start&&source.end===range.end));
     let result=plan;
@@ -280,6 +310,7 @@ const Planner = (() => {
         items:source.items.map(i=>i.taskId===task.id?item:i)}:
         {id:id(),title:'',...range,items:[item]};
       result=putSession(result,next);
+      if(task.incomplete)task=withOutcome(task,'unmarked');
       if(!source)task=unscheduled({...task,progress:undefined,extendable:undefined});
       if(!range.day&&!task.start)task={...task,duration:duration(range.start,range.end)};
     }else if(range){
@@ -293,6 +324,7 @@ const Planner = (() => {
       // Only an explicit switch back to ordinary scheduling should disable further drops.
       if(source&&result.sessions?.some(s=>s.items.some(i=>i.taskId===task.id)))task.extendable=false;
     }else if(!source||!task.start){
+      if(source&&task.incomplete)task=withOutcome(task,'unmarked');
       task=unscheduled({...task,progress:item.progress});
       if(source&&!result.sessions.some(s=>s.items.some(i=>i.taskId===task.id)))task.extendable=true;
     }
@@ -303,7 +335,7 @@ const Planner = (() => {
     return {version:1,tasks:[],groups:defaultGroups(),showOverdue:true,zoom:60,theme:DEFAULT_THEME,titleSize:18,step:15,startHour:8};
   }
   return {dateKey,dateObj,shift,daysBetween,monday,validDate,time,minute,stamp,nowKey,id,blank,toPoint,offset,duration,scheduled,unscheduled,missed,validate,layout,placeBlocks,conflicts,initial,
-    START_MINUTE,columnDate,columnPoint,columnOffset,columnLabel,scrollMinute,outcome,withOutcome,deadlineAt,deadlineState,missedAt,doneStyle,groupTones,groupSymbols,removeGroup,
+    START_MINUTE,columnDate,columnPoint,columnOffset,columnLabel,scrollMinute,outcome,itemOutcome,itemIncomplete,withOutcome,setOccurrenceOutcome,deadlineAt,deadlineState,missedAt,doneStyle,groupTones,groupSymbols,removeGroup,
     nextSlot,putSession,removeTask,arrangeTask,moveMember,cancelPlacement};
 })();
 if (typeof module==='object') module.exports=Planner;

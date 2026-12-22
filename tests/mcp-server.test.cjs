@@ -95,3 +95,24 @@ test('MCP preserves doneStyle setting across writes and accepts legacy plans wit
   await call('undo_last_change',{revision:marked.revision});
   assert.equal(JSON.parse(fs.readFileSync(file,'utf8')).doneStyle,'slash');
 });
+test('MCP preserves per-occurrence incomplete across writes and undo', async t=>{
+  const {call,dir,file} = await fixture(t);
+  fs.mkdirSync(dir,{recursive:true});
+  const baseTask = {...P.blank(),title:'单次红叉'};
+  const plan = P.validate({...P.initial(),tasks:[baseTask],sessions:[
+    {id:'s1',title:'',start:'2026-12-20T14:00',end:'2026-12-20T15:00',items:[{taskId:baseTask.id,incomplete:true}]}
+  ]});
+  fs.writeFileSync(file,JSON.stringify(plan));
+  const listed = await call('list_tasks');
+  assert.equal(listed.tasks[0].outcome,'unmarked');
+  assert.equal(listed.tasks[0].placements[0].incomplete,true);
+  const continued = await call('continue_task',{taskId:baseTask.id,start:'2026-12-21T14:00',end:'2026-12-21T15:00',revision:listed.revision});
+  const saved = JSON.parse(fs.readFileSync(file,'utf8'));
+  assert.equal(saved.sessions[0].items[0].incomplete,true);
+  assert.equal(Object.hasOwn(saved.sessions[1].items[0],'incomplete'),false);
+  const cancelled = await call('cancel_placement',{taskId:baseTask.id,placementId:continued.task.placements[1].placementId,revision:continued.revision});
+  assert.equal(cancelled.task.outcome,'unmarked');
+  assert.equal(JSON.parse(fs.readFileSync(file,'utf8')).sessions[0].items[0].incomplete,true);
+  await call('undo_last_change',{revision:cancelled.revision});
+  assert.equal(JSON.parse(fs.readFileSync(file,'utf8')).sessions.length,2);
+});

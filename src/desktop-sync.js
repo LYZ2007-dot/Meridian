@@ -23,7 +23,7 @@ const DesktopSync = (model=>{
     input.tasks.forEach((t,i)=>check(t,plan.tasks[i],['sample','incomplete','starred','extendable','progress','deadline']));
     input.sessions?.forEach((s,i)=>{
       check(s,plan.sessions[i],['start','end']);
-      s.items.forEach((item,j)=>check(item,plan.sessions[i].items[j],['progress']));
+      s.items.forEach((item,j)=>check(item,plan.sessions[i].items[j],['progress','incomplete']));
     });
     return plan;
   }

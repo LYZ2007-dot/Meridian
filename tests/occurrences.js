@@ -148,6 +148,102 @@ const dir=process.env.SHIYU_TEST||require('node:os').tmpdir();
     await drag(member('shelf',extra),back);
     assert.ok(await row(extra).evaluate(e=>e.classList.contains('unplanned')));
     console.log('PASS 整组拖回需要确认，短时段展开可拖最后一行，只定日期也能拖到时间表或取消');
+
+    // End-to-end: incomplete (red X) + extendable -> returns to todo -> continuation has no red X
+    // -> cancel continuation via editor / drag-back / parallel removal -> stays in todo & keeps original red X.
+    const missExt=P.scheduled({...task('重做模电习题',2)},'2026-12-19T10:00','2026-12-19T11:30');
+    const missPlain=P.scheduled({...task('普通缺席会议',1)},'2026-12-19T14:00','2026-12-19T15:00');
+    const peerTask=task('并列同伴',0);
+    const peerSlot=session('peerSlot',20,14,16,[{taskId:peerTask.id}]);
+    await setPlan(page,{...P.initial(),tasks:[missExt,missPlain,peerTask],sessions:[peerSlot]});
+    // Regression: ordinary non-extendable task marked red X still hides from todo sidebar.
+    const plainCard=$('.event[data-id="'+missPlain.id+'"]');
+    await plainCard.hover();
+    await plainCard.locator('.task-cross').click();
+    assert.equal(await plainCard.locator('.incomplete-stamp').count(),1);
+    assert.equal(await row(missPlain).count(),0);
+    // Step 1: mark missExt as red X -> hides from todo sidebar.
+    const extCard=$('.event[data-id="'+missExt.id+'"]');
+    await extCard.hover();
+    await extCard.locator('.task-cross').click();
+    assert.equal(await extCard.locator('.incomplete-stamp').count(),1);
+    assert.equal(await row(missExt).count(),0);
+    // Step 2: open editor, check extendable, save -> returns to todo sidebar, original keeps red X.
+    await extCard.dblclick();
+    await $('#extendable').check();
+    await click('#editForm .primary');
+    plan=await read();
+    const histSession=plan.sessions.find(s=>s.items.some(i=>i.taskId===missExt.id));
+    assert.ok(histSession);
+    assert.equal(histSession.items[0].incomplete,true);
+    assert.equal(plan.tasks.find(t=>t.id===missExt.id).incomplete,undefined);
+    assert.equal(await row(missExt).count(),1);
+    assert.equal(await slot(histSession.id).locator('.incomplete-stamp').count(),1);
+    // Step 3: drag from sidebar to continue -> new occurrence has no red X, shows 续, original keeps red X.
+    plan=await drag(row(missExt),await to(20,10));
+    let contSession=plan.sessions.find(s=>s.id!==histSession.id&&s.items.some(i=>i.taskId===missExt.id));
+    assert.ok(contSession);
+    assert.equal(contSession.items[0].incomplete,undefined);
+    assert.equal(await slot(contSession.id).locator('.incomplete-stamp').count(),0);
+    assert.equal(await slot(contSession.id).locator('.continue-mark').innerText(),'续');
+    assert.equal(await slot(histSession.id).locator('.incomplete-stamp').count(),1);
+    // Step 4a: cancel continuation via editor delete -> 只取消这次 -> stays in todo, original keeps red X & extendable.
+    await slot(contSession.id).dblclick();
+    await click('#delete');
+    await click('#confirmBox .primary');
+    assert.equal(await slot(contSession.id).count(),0);
+    assert.equal(await row(missExt).count(),1);
+    assert.equal(await slot(histSession.id).locator('.incomplete-stamp').count(),1);
+    await slot(histSession.id).dblclick();
+    assert.ok(await $('#extendable').isChecked());
+    assert.equal(await $('input[name="outcome"]:checked').inputValue(),'incomplete');
+    await click('#editor .secondary');
+    // Step 4b: re-drag continuation (still no red X), then cancel by dragging back to todo sidebar.
+    plan=await drag(row(missExt),await to(20,10));
+    contSession=plan.sessions.find(s=>s.id!==histSession.id&&s.items.some(i=>i.taskId===missExt.id));
+    assert.equal(await slot(contSession.id).locator('.incomplete-stamp').count(),0);
+    await drag(slot(contSession.id),back);
+    assert.equal(await slot(contSession.id).count(),0);
+    assert.equal(await row(missExt).count(),1);
+    assert.equal(await slot(histSession.id).locator('.incomplete-stamp').count(),1);
+    // Step 4c: drag into parallel session (no red X on row), then remove via drag-back AND via #sessionForm detach.
+    await drag(row(missExt),await to(20,15));
+    assert.equal(await member('peerSlot',missExt).count(),1);
+    assert.equal(await member('peerSlot',missExt).locator('.incomplete-stamp').count(),0);
+    await drag(member('peerSlot',missExt),back);
+    assert.equal(await member('peerSlot',missExt).count(),0);
+    assert.equal(await $('[data-session="peerSlot"][data-member="'+peerTask.id+'"]').count(),1);
+    assert.equal(await row(missExt).count(),1);
+    await drag(row(missExt),await to(20,15));
+    await slot('peerSlot').locator('.session-edit').click();
+    await $('[data-detach]').nth(1).click();
+    await click('#sessionForm .primary');
+    assert.equal(await member('peerSlot',missExt).count(),0);
+    assert.equal(await $('[data-session="peerSlot"][data-member="'+peerTask.id+'"]').count(),1);
+    assert.equal(await row(missExt).count(),1);
+    assert.equal(await slot(histSession.id).locator('.incomplete-stamp').count(),1);
+    // Already-extendable occurrence: direct red X marks only that occurrence and keeps task in todo.
+    await drag(row(missExt),await to(20,10));
+    plan=await read();
+    contSession=plan.sessions.find(s=>s.id!==histSession.id&&s.items.some(i=>i.taskId===missExt.id));
+    await slot(contSession.id).hover();
+    await slot(contSession.id).locator('[data-incomplete]').click();
+    assert.equal(await slot(contSession.id).locator('.incomplete-stamp').count(),1);
+    assert.equal(await row(missExt).count(),1);
+    await slot(contSession.id).locator('[data-incomplete]').click();
+    assert.equal(await slot(contSession.id).locator('.incomplete-stamp').count(),0);
+    assert.equal(await slot(histSession.id).locator('.incomplete-stamp').count(),1);
+    await page.reload();
+    assert.equal(await row(missExt).count(),1);
+    assert.equal(await row(missPlain).count(),0);
+    assert.equal(await slot(histSession.id).locator('.incomplete-stamp').count(),1);
+    assert.equal(await slot(contSession.id).locator('.incomplete-stamp').count(),0);
+    // Marking done on one occurrence completes the whole task and exits todo.
+    await slot(contSession.id).hover();
+    await slot(contSession.id).locator('[data-done]').click();
+    assert.equal(await row(missExt).count(),0);
+    assert.equal(await $('.session-card .done-stamp').count(),2);
+    console.log('PASS 红叉事项开可延长回待办、续排不带红叉、三种方式取消续排均留在待办、单次红叉独立与整项完成');
     assert.deepEqual(errors,[]);
   }catch(e){await shot('failure');throw e;}
   finally{await browser.close();}

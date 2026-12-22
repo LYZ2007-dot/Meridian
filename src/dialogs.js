@@ -88,7 +88,9 @@ function openEditor(task=null,startTime=null,endTime=null,occurrence) {
   // A list opens the time it displays. A grid card always edits that specific occurrence.
   const source=occurrence===undefined?sessionById(slotFor(t)?.id):occurrence;
   const linked=!!source||!!sessionsFor(t).length;
-  const progress=source?source.items.find(i=>i.taskId===t.id)?.progress:t.progress;
+  const sourceItem=source?source.items.find(i=>i.taskId===t.id):null;
+  const progress=sourceItem?sourceItem.progress:t.progress;
+  const initialOutcome=itemOutcome(t,sourceItem);
   const a=source?(source.start||source.day+'T09:00'):t.start||startTime||stamp(days.includes(columnDate())?columnDate():weekDay,Math.max(9,data.startHour)*60);
   const b=(source?source.end:t.end||endTime)||toPoint(a.slice(0,10),minute(clock(a))+t.duration);
   const isTimed=!!(source||t.start||startTime);
@@ -131,7 +133,7 @@ function openEditor(task=null,startTime=null,endTime=null,occurrence) {
     <label class="field">${icon('MapPin',17)}<input id="location" aria-label="地点" placeholder="添加地点" autocomplete="off" maxlength="300" value="${esc(t.location)}"></label>
     <label class="field notes">${icon('AlignLeft',17)}<textarea id="notes" aria-label="备注" placeholder="添加备注" rows="2" maxlength="50000">${esc(t.notes)}</textarea></label>
     <div class="outcome-picker" role="radiogroup" aria-label="完成情况">
-      ${Object.entries(marks).map(([key,label])=>`<label><input type="radio" name="outcome" value="${key}" ${outcome(t)===key?'checked':''}><span>${icon(markIcons[key],15)}${label}</span></label>`).join('')}
+      ${Object.entries(marks).map(([key,label])=>`<label><input type="radio" name="outcome" value="${key}" ${initialOutcome===key?'checked':''}><span>${icon(markIcons[key],15)}${label}</span></label>`).join('')}
     </div>
     <div class="actions">
       ${task?`<button type="button" class="icon-btn danger" title="${linked?'取消本次安排或删除整个事项':'删除事项'}" id="delete">${icon('Trash2')}</button>`:''}
@@ -182,7 +184,7 @@ function openEditor(task=null,startTime=null,endTime=null,occurrence) {
     $('#extensionOptions').hidden=!timed;
     $('#extensionHint').hidden=extending();
     $('#dayOption').hidden=$('#extensionDetails').hidden=!extending();
-    $('#saveAndContinue').hidden=!extending()||form.elements.outcome.value!=='unmarked';
+    $('#saveAndContinue').hidden=!extending()||form.elements.outcome.value==='done';
     enable(timed&&!undatedHours());
     $('#timing').hidden=!timed;
     $('#timing').classList.toggle('date-only',undatedHours());
@@ -207,8 +209,10 @@ function openEditor(task=null,startTime=null,endTime=null,occurrence) {
     title.required=true;
     if(!valid)return;
     const result=readTask();
-    const draft=source?result:unscheduled({...result,progress:undefined});
-    const current={taskId:t.id,draft,progress:note.value};
+    const occIncomplete=!result.done&&!!result.incomplete;
+    const clean=occIncomplete?withOutcome(result,'unmarked'):result;
+    const draft=source?clean:unscheduled({...clean,progress:undefined,extendable:undefined});
+    const current={taskId:t.id,draft,progress:note.value,...(occIncomplete?{incomplete:true}:{})};
     const items=source?source.items.map(i=>i.taskId===t.id?current:i):result.title?[current]:[];
     openSession({id:source?.id,title:source?.title,...readRange(),items},form);
   };
@@ -220,7 +224,7 @@ function openEditor(task=null,startTime=null,endTime=null,occurrence) {
     const title=$('#titleField').value.trim();
     if(!title){$('#titleField').setCustomValidity('请填写事项名称');$('#titleField').reportValidity();return;}
     const result=readTask(),range=readRange();
-    const next=Planner.arrangeTask(data,result,source,range,extending(),note.value);
+    const next=Planner.arrangeTask(data,result,source,range,extending(),note.value,extending()?form.elements.outcome.value==='incomplete':undefined);
     if(!change(next,timed?'已保存时间安排':'已保存到「'+groupAt(result.color).name+'」'))return;
     const saved=byId(t.id);
     if(continueLater&&saved&&outcome(saved)==='unmarked'){openFollowing(range,[{taskId:t.id}]);return;}

@@ -30,7 +30,7 @@ function sessionHistory(t){
   if(!slots.length)return '';
   return `<details class="session-history"><summary>历次安排 · ${slots.length} 次</summary>${slots.map(s=>{
     const entry=s.items.find(i=>i.taskId===t.id);
-    return `<p>${esc(slotText(s))}${s.title?' · '+esc(s.title):''}${entry.progress?'<br>'+esc(entry.progress):''}</p>`;
+    return `<p>${esc(slotText(s))}${s.title?' · '+esc(s.title):''}${entry.incomplete&&!t.done?' · 没完成':''}${entry.progress?'<br>'+esc(entry.progress):''}</p>`;
   }).join('')}</details>`;
 }
 function previousProgress(t,before,excludeId){
@@ -78,19 +78,19 @@ function sessionContents(s,showProgress=true){
   const slash=isSlashDone();
   const complete=slash&&tasks.length>0&&tasks.every(t=>t.done);
   const rows=s.items.map((item,i)=>{
-    const t=tasks[i],progress=sessionProgress(s,item);
+    const t=tasks[i],progress=sessionProgress(s,item),mark=itemOutcome(t,item);
     const previous=i?toneOf(tasks[i-1]):null;
-    const label=[t.title,marks[outcome(t)],progress,t.location,deadlineText(t)].filter(Boolean).join(' · ');
-    const rowStamp=t.incomplete||(!slash&&t.done);
-    return `<div class="session-item session-strip c${toneOf(t)} ${outcome(t)}" data-member="${t.id}" aria-label="${esc(label)}" title="${esc(label)}">
+    const label=[t.title,marks[mark],progress,t.location,deadlineText(t)].filter(Boolean).join(' · ');
+    const rowStamp=mark==='incomplete'||(!slash&&mark==='done');
+    return `<div class="session-item session-strip c${toneOf(t)} ${mark}" data-member="${t.id}" aria-label="${esc(label)}" title="${esc(label)}">
       ${i?`<span class="session-blend c${previous}${previous===toneOf(t)?' same-tone':''}" aria-hidden="true"></span>`:''}
       ${highlightFrame(t,true)}
-      ${rowStamp?`<span class="strip-ink">${stampHtml(t)}</span>`:''}
+      ${rowStamp?`<span class="strip-ink">${stampHtml(t,item)}</span>`:''}
       <span class="session-copy"><span class="session-name">${esc(t.title)}</span>
       ${showProgress&&progress?`<small>${esc(progress)}</small>`:''}</span>
       ${deadlineNote(t)}
       ${continuationMark(t,s)}
-      ${markControls(t)}
+      ${markControls(t,s)}
     </div>`;
   }).join('')||'<span class="session-empty">从待办拖入事项</span>';
   const inside=rows+(!slash||complete?'':completedInk(tasks));
@@ -134,8 +134,8 @@ function sessionEvent(s,style,height,timing,isTop,isBottom,tight=false){
 }
 function sessionPeek(s){
   return s.items.map(item=>{
-      const t=byId(item.taskId),progress=sessionProgress(s,item);
-      return `<p>${icon(markIcons[outcome(t)],14)}${esc(t.title)}${progress?' · '+esc(progress):''}${t.location?' · '+esc(t.location):''}${t.deadline?'<br>'+deadlineText(t):''}</p>`;
+      const t=byId(item.taskId),progress=sessionProgress(s,item),mark=itemOutcome(t,item);
+      return `<p>${icon(markIcons[mark],14)}${esc(t.title)}${progress?' · '+esc(progress):''}${t.location?' · '+esc(t.location):''}${t.deadline?'<br>'+deadlineText(t):''}</p>`;
     }).join('')+`<p>${icon('Clock3',15)}${esc(rangeText(s))}</p>`;
 }
 function continueByDrop(t,{start,end}){
@@ -164,7 +164,7 @@ function openFollowing(s,items){
 function openSession(seed,backForm=null){
   const day=seed.day||columnDate(seed.start);
   const start=seed.start||day+'T14:00',end=seed.end||day+'T17:00';
-  const rows=seed.items.map(i=>({task:i.draft||byId(i.taskId),progress:i.progress||''}));
+  const rows=seed.items.map(i=>({task:i.draft||byId(i.taskId),progress:i.progress||'',incomplete:!!i.incomplete}));
   const group=backForm?+backForm.elements.color.value:data.groups[0].id;
   editor.innerHTML=`<form id="sessionForm">
     ${titleBar(seed.id?'编辑这次安排':seed.continuation?'继续安排':'一起安排多件事')}
@@ -221,9 +221,9 @@ function openSession(seed,backForm=null){
     if(seed.id)$('#continueSession').hidden=!rows.some(r=>outcome(r.task)==='unmarked');
   }
   function drawRows(){
-    $('#sessionRows').innerHTML=rows.map(({task:t,progress},i)=>`<div class="session-row c${toneOf(t)}">
+    $('#sessionRows').innerHTML=rows.map(({task:t,progress,incomplete},i)=>`<div class="session-row c${toneOf(t)}">
       <label><input type="checkbox" data-row="${i}" aria-label="完成整项 ${esc(t.title)}" ${t.done?'checked':''} ${t.incomplete?'disabled':''}>
-        <b>${esc(t.title)}${t.incomplete?'（没完成）':''}</b>${deadlineNote(t)}</label>
+        <b>${esc(t.title)}${!t.done&&(incomplete||t.incomplete)?'（没完成）':''}</b>${deadlineNote(t)}</label>
       <button type="button" data-detach="${i}" title="仅从这次安排中移除">${icon('Minus',16)}</button>
       <small class="last-progress" data-row="${i}"></small>
       <input class="progress-input" data-row="${i}" aria-label="${esc(t.title)}本次进度" value="${esc(progress)}" maxlength="2000" placeholder="记下本次进度（可选）" autocomplete="off">
@@ -234,7 +234,8 @@ function openSession(seed,backForm=null){
     for(const input of $$('.progress-input',form))input.oninput=()=>{rows[+input.dataset.row].progress=input.value;};
     for(const box of $$('#sessionRows input[type=checkbox]'))box.onchange=()=>{
       const row=rows[+box.dataset.row];
-      row.task=withOutcome(row.task,box.checked?'done':'unmarked');showContinue();
+      if(box.checked)row.incomplete=false;
+      row.task=withOutcome(row.task,box.checked?'done':'unmarked');drawRows();
     };
     showContinue();drawHistory();
   }
@@ -287,10 +288,18 @@ function openSession(seed,backForm=null){
     }
     const {start,end}=values();
     const s={id:seed.id||Planner.id(),title:seed.title||'',...(timed?{start,end}:{day:date.value}),
-      items:rows.map(r=>({taskId:r.task.id,progress:r.progress.trim()}))};
+      items:rows.map(r=>({taskId:r.task.id,progress:r.progress.trim(),...(!r.task.done&&r.incomplete?{incomplete:true}:{})}))};
     const selected=new Map(rows.map(r=>[r.task.id,r.task]));
     const tasks=[...rows.filter(r=>!byId(r.task.id)).map(r=>r.task),...data.tasks.map(t=>selected.get(t.id)||t)];
-    if(!change(Planner.putSession({...data,tasks},s),'已保存弹性安排'))return;
+    const nextPlan=Planner.putSession({...data,tasks},s);
+    if(seed.id){
+      const prev=sessionById(seed.id);
+      const detached=new Set((prev?.items||[]).map(i=>i.taskId));
+      for(const item of s.items)detached.delete(item.taskId);
+      for(const other of nextPlan.sessions||[])for(const i of other.items)detached.delete(i.taskId);
+      if(detached.size)nextPlan.tasks=nextPlan.tasks.map(t=>detached.has(t.id)&&!t.start?{...t,extendable:true}:t);
+    }
+    if(!change(nextPlan,'已保存弹性安排'))return;
     const saved=sessionById(s.id);
     if(!saved){editor.close();return;}
     const carry=saved.items.filter(i=>outcome(byId(i.taskId))==='unmarked').map(({taskId})=>({taskId}));

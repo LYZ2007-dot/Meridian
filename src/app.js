@@ -6,7 +6,7 @@ for(const el of $$('[data-i]')) el.innerHTML=icon(el.dataset.i);
 const esc = s => String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const {dateKey,dateObj,shift,monday,validDate,time,minute,stamp,nowKey,blank,toPoint,offset,duration,scheduled,unscheduled,missed,validate,layout,placeBlocks,conflicts,initial}=Planner;
 const {START_MINUTE,columnDate,columnPoint,columnOffset,columnLabel,scrollMinute}=Planner;
-const {outcome,withOutcome,deadlineAt,deadlineState,doneStyle}=Planner;
+const {outcome,itemOutcome,itemIncomplete,withOutcome,setOccurrenceOutcome,deadlineAt,deadlineState,doneStyle}=Planner;
 const isSlashDone=()=>doneStyle(data)==='slash';
 const marks={unmarked:'未标记',done:'已完成',incomplete:'没完成'};
 const markIcons={unmarked:'Circle',done:'Check',incomplete:'X'};
@@ -151,23 +151,33 @@ function updateTask(t,msg) {
   const tasks=byId(t.id)?data.tasks.map(item=>item.id===t.id?t:item):[t,...data.tasks];
   return change({...data,tasks},msg);
 }
-function updateFromButton(id,mark,next,message){
+function updateFromButton(id,mark,next,message,slotId=null){
   const oldControl=document.activeElement;
-  const keyboard=oldControl?.matches(':focus-visible') && oldControl.dataset[mark]===id;
+  const keyboard=oldControl?.matches(':focus-visible') && oldControl.dataset[mark]===id && (oldControl.dataset.slot||null)===slotId;
   const oldDay=oldControl?.closest('[data-day]')?.dataset.day;
   const oldGroup=oldControl?.closest('.group')?.querySelector('[data-fold]')?.dataset.fold;
-  updateTask(next,message);
+  if(next.tasks)change(next,message);
+  else updateTask(next,message);
   if(keyboard){
     const root=library.open?library:oldDay?$('.column[data-day="'+oldDay+'"]'):$('[data-group="'+oldGroup+'"]');
-    $('[data-'+mark+'="'+id+'"]',root||document)?.focus({preventScroll:true});
+    const sel='[data-'+mark+'="'+id+'"]'+(slotId?'[data-slot="'+slotId+'"]':'');
+    $(sel,root||document)?.focus({preventScroll:true});
   }
 }
-function toggleDone(id,mark='done') {
+function toggleDone(id,mark='done',slotId=null) {
   const t=byId(id);
   if(!t)return;
-  const next=outcome(t)===mark?'unmarked':mark;
-  updateFromButton(id,mark,withOutcome(t,next),next==='unmarked'?'已清除完成标记':'已标记为「'+marks[next]+'」');
-  if(next!=='unmarked')$$('.event[data-id="'+id+'"],[data-member="'+id+'"]').forEach(el=>el.classList.add('just-marked'));
+  const s=slotId?sessionById(slotId):null;
+  const item=s?.items.find(i=>i.taskId===id);
+  const current=s?itemOutcome(t,item):outcome(t);
+  const next=current===mark?'unmarked':mark;
+  const nextPlan=setOccurrenceOutcome(data,s,id,next);
+  const msg=next==='unmarked'?'已清除完成标记':s&&next==='incomplete'?'已标记本次安排为「没完成」':'已标记为「'+marks[next]+'」';
+  updateFromButton(id,mark,nextPlan,msg,s?.id||null);
+  if(next!=='unmarked'){
+    const sel=s&&next==='incomplete'?'[data-session="'+s.id+'"][data-member="'+id+'"],[data-session="'+s.id+'"] [data-member="'+id+'"]':'.event[data-id="'+id+'"],[data-member="'+id+'"]';
+    $$(sel).forEach(el=>el.classList.add('just-marked'));
+  }
 }
 function undo(){
   const entry=undoLog.at(-1);
@@ -183,33 +193,36 @@ function toast(msg,allowUndo=false,timeout=3200){
   if(allowUndo) $('button',box).onclick=undo;
   toastTimer=setTimeout(()=>box.hidden=true,timeout);
 }
-function check(t){
+function check(t,s=null){
   const label=t.done?'清除完成标记':'标为已完成';
-  return `<button class="task-check" data-done="${t.id}" title="${label}" aria-pressed="${t.done}" aria-label="${esc(label+' '+t.title)}">${icon('Check',15)}</button>`;
+  return `<button class="task-check" data-done="${t.id}"${s?` data-slot="${s.id}"`:''} title="${label}" aria-pressed="${t.done}" aria-label="${esc(label+' '+t.title)}">${icon('Check',15)}</button>`;
 }
 function highlightFrame(t,inList=false){
   if(!t.starred)return '';
   const frame='<svg class="highlight-frame" aria-hidden="true"><rect/></svg>';
   return inList?'<span class="frame-area">'+frame+'</span>':frame;
 }
-function markControls(t){
-  const label=t.incomplete?'清除没完成标记':'标为没完成';
+function markControls(t,s=null){
+  const item=s?.items.find(i=>i.taskId===t.id);
+  const incomplete=itemOutcome(t,item)==='incomplete';
+  const label=incomplete?'清除没完成标记':'标为没完成';
   return `<div class="mark-controls" role="group" aria-label="完成情况">
-    ${check(t)}
-    <button class="task-cross" data-incomplete="${t.id}" title="${label}" aria-pressed="${!!t.incomplete}" aria-label="${esc(label+' '+t.title)}">${icon('X',15)}</button>
+    ${check(t,s)}
+    <button class="task-cross" data-incomplete="${t.id}"${s?` data-slot="${s.id}"`:''} title="${label}" aria-pressed="${incomplete}" aria-label="${esc(label+' '+t.title)}">${icon('X',15)}</button>
   </div>`;
 }
-function stampHtml(t){
-  if(t.done){
+function stampHtml(t,item=null){
+  const mark=itemOutcome(t,item);
+  if(mark==='done'){
     if(isSlashDone())return '<span class="outcome-stamp done-stamp" aria-hidden="true"></span>';
     return '<svg class="outcome-stamp done-stamp" viewBox="0 0 80 64" aria-hidden="true"><path d="M10 34L31 54L70 10" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/></svg>';
   }
-  if(t.incomplete)return '<svg class="outcome-stamp incomplete-stamp" viewBox="0 0 80 64" aria-hidden="true"><path d="M14 7L66 57M66 7L14 57" fill="none" stroke="currentColor" stroke-linecap="round"/></svg>';
+  if(mark==='incomplete')return '<svg class="outcome-stamp incomplete-stamp" viewBox="0 0 80 64" aria-hidden="true"><path d="M14 7L66 57M66 7L14 57" fill="none" stroke="currentColor" stroke-linecap="round"/></svg>';
   return '';
 }
 function taskRow(t,isOld){
   const now=nowKey(),slot=slotFor(t,now),continuing=canContinue(t);
-  const waiting=continuing&&slot.end<=now;
+  const waiting=continuing&&(slot.end<=now||itemIncomplete(t,slot));
   const desc=waiting&&!isOld?'待续 · '+(previousProgress(t,now)||slotText(slot)):slot?slotText(slot):t.location;
   const glyph=!slot?'MapPin':isOld?'History':slot.items?'ListChecks':'Clock3';
   const unplanned=slot?'':'<span class="unplanned-label">未安排</span>';
@@ -245,7 +258,7 @@ function groupHtml(k,tasks){
   </section>`;
 }
 function groupTasks(color,now,slots){
-  const rank=t=>!slots.get(t)?0:slots.get(t).end<=now?2:1;
+  const rank=t=>!slots.get(t)?0:(slots.get(t).end<=now||itemIncomplete(t,slots.get(t)))?2:1;
   return data.tasks.filter(t=>t.color===color&&outcome(t)==='unmarked').sort((a,b)=>{
     const category=rank(a)-rank(b);
     if(category)return category;
@@ -445,16 +458,18 @@ function eventHtml({t,start,end,lane,count,top,height,tight},day){
   const style=`top:${top}px;height:${height}px;padding-top:${padding}px;--lines:${lines};${tight?`--tight-size:${tightSize}px;`:''}left:calc(${left}% + 3px);width:calc(${width}% - 6px);z-index:${Math.min(lane+2,30)}`;
   const slot=t.items?t:null;
   if(slot&&slot.items.length!==1)return sessionEvent(slot,style,height,timing,isTop,isBottom,tight);
-  if(slot)t=byId(slot.items[0].taskId);
-  const progress=slot?sessionProgress(slot,slot.items[0]):'';
+  const item=slot?slot.items[0]:null;
+  if(slot)t=byId(item.taskId);
+  const mark=itemOutcome(t,item);
+  const progress=slot?sessionProgress(slot,item):'';
   const brief=!tight&&progress&&height<70&&height>=data.titleSize+38;
-  const cls=[outcome(t),height<70?'short':'',height<row+30?'compact':'',tight?'tight':'',count>1?'layer':'',
+  const cls=[mark,height<70?'short':'',height<row+30?'compact':'',tight?'tight':'',count>1?'layer':'',
     slot?'session-card session-item single-session':'',brief?'brief-progress':''].join(' ');
   const attrs=slot?`data-session="${slot.id}" data-member="${t.id}"`:'';
   const desc=slot?[t.title,rangeText(slot),progress,deadlineText(t),t.location].filter(Boolean).join(' · '):detail(t);
-  return `<div class="event c${toneOf(t)} ${cls}" style="${style}${brief?';padding-top:2px':''}" tabindex="0" role="button" data-id="${slot?.id||t.id}" ${attrs} data-lines="0" aria-label="${esc((t.starred?'重点 · ':'')+marks[outcome(t)]+' · '+desc)}">
+  return `<div class="event c${toneOf(t)} ${cls}" style="${style}${brief?';padding-top:2px':''}" tabindex="0" role="button" data-id="${slot?.id||t.id}" ${attrs} data-lines="0" aria-label="${esc((t.starred?'重点 · ':'')+marks[mark]+' · '+desc)}">
     ${highlightFrame(t)}
-    ${stampHtml(t)}
+    ${stampHtml(t,item)}
     ${isTop?'<span class="handle top" data-edge="start"></span>':''}
     <div class="event-name"><b${slot?' class="session-name"':''}>${titleHtml(t.title)}</b></div>
     <div class="event-time">${timing}</div>
@@ -463,7 +478,7 @@ function eventHtml({t,start,end,lane,count,top,height,tight},day){
     ${deadlineNote(t)}
     ${slot||t.extendable!==false?continuationMark(t,slot||t):''}
     ${isBottom?'<span class="handle bottom" data-edge="end"></span>':''}
-    ${markControls(t)}
+    ${markControls(t,slot)}
   </div>`;
 }
 const peek=$('#peek');
@@ -475,7 +490,7 @@ function showPeek(card){
     if(!card.isConnected||drag||$('dialog[open]'))return;
     const t=byId(card.dataset.id)||sessionById(card.dataset.id);
     if(!t)return;
-    const mark=outcome(t.items?.length===1?byId(t.items[0].taskId):t);
+    const mark=t.items?.length===1?itemOutcome(byId(t.items[0].taskId),t.items[0]):outcome(t);
     const group=t.items?null:groupAt(t.color);
     peek.className='c'+toneOf(t)+' '+mark;
     peek.innerHTML=t.items?sessionPeek(t):`<div><span>${icon(group.icon,16)}${esc(group.name)}</span><span>${icon(markIcons[mark],16)}${marks[mark]}</span></div>

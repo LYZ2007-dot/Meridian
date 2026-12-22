@@ -105,3 +105,17 @@ test('完成标记样式支持兼容解析、并发合并与未知值保护',()=
   assert.equal(Object.hasOwn(mergedCheck.next,'doneStyle'),false);
   assert.equal(mergedCheck.next.tasks.find(t=>t.id==='a').done,true);
 });
+test('单次安排级红叉字段支持兼容解析、空值归一、未知字段拦截与并发合并',()=>{
+  const base=P.putSession(plan(task('a'),task('b')),{id:'s',title:'',day:'2026-12-20',items:[{taskId:'a'},{taskId:'b'}]});
+  const withFalse={...base,sessions:[{...base.sessions[0],items:[{taskId:'a',incomplete:false},{taskId:'b'}]}]};
+  assert.deepEqual(parse(file(withFalse)),base);
+  const mine=P.putSession(base,{...base.sessions[0],day:'2026-12-21'});
+  const disk=P.setOccurrenceOutcome(base,base.sessions[0],'a','incomplete');
+  assert.equal(parse(file(disk)).sessions[0].items[0].incomplete,true);
+  const {next}=commit(memory(disk),file(base),mine);
+  assert.equal(next.sessions[0].day,'2026-12-21');
+  assert.equal(next.sessions[0].items[0].incomplete,true);
+  assert.equal(P.outcome(next.tasks.find(t=>t.id==='a')),'unmarked');
+  const bad={...disk,sessions:[{...disk.sessions[0],items:[{taskId:'a',incomplete:true,futureKey:1},{taskId:'b'}]}]};
+  assert.throws(()=>parse(file(bad)),Incompatible);
+});

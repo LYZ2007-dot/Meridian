@@ -57,7 +57,7 @@ const tools = [
   tool('update_task','只更新传入的字段。标题等属于整项，改期或改进度只影响一次安排。改动共用时间时本事项会移出原时段。',{
     taskId, placementId,...fields,...timing
   },['taskId'],'edit'),
-  tool('set_outcome','设置整项在所有安排中的完成情况。传 unmarked 可恢复。',{taskId,outcome},['taskId','outcome'],'edit'),
+  tool('set_outcome','设置整项或单次可延长安排的完成情况。传 placementId 且设为 incomplete/unmarked 时仅标记该次安排，事项仍留在待办。',{taskId,placementId,outcome},['taskId','outcome'],'edit'),
   tool('continue_task','为未标记事项增加一次安排，保留所有历史和进度。请传 start 和 end 或 day。progress 仅用于新安排。',{
     taskId,...timing
   },['taskId'],'add'),
@@ -101,7 +101,8 @@ function indexSessions(plan) {
   for (const s of plan.sessions || []) for (const item of s.items) {
     if (!index.has(item.taskId)) index.set(item.taskId,[]);
     index.get(item.taskId).push({
-      placementId:s.id,...timingOf(s),shared:s.items.length>1,progress:item.progress || ''
+      placementId:s.id,...timingOf(s),shared:s.items.length>1,progress:item.progress || '',
+      ...(item.incomplete?{incomplete:true}:{})
     });
   }
   return index;
@@ -151,9 +152,10 @@ function schedule(plan, name, a) {
   ).sort((a,b)=>(a.start || point(a.day)).localeCompare(b.start || point(b.day)));
   const event = s => ({
     placementId:s.id,title:s.title,...timingOf(s),
-    items:(s.items || [{taskId:s.id,progress:s.progress}]).map(({taskId,progress})=>{
+    items:(s.items || [{taskId:s.id,progress:s.progress}]).map(entry=>{
+      const {taskId,progress} = entry;
       const t = tasks.get(taskId);
-      return {taskId,title:t.title,location:t.location,outcome:P.outcome(t),groupId:t.color,
+      return {taskId,title:t.title,location:t.location,outcome:P.itemOutcome(t,s.items?entry:null),groupId:t.color,
         starred:!!t.starred,deadline:t.deadline || null,progress:progress || ''};
     })
   });
@@ -249,10 +251,16 @@ function write(plan, name, a) {
     switch (name) {
       case 'delete_task':
         return {plan:P.validate(P.removeTask(plan,t.id)),result:{deletedTaskId:t.id}};
-      case 'set_outcome':
+      case 'set_outcome': {
         if (!outcome.enum.includes(a.outcome)) throw Error('无效的完成状态。');
-        next = replaceTask(plan,P.withOutcome(t,a.outcome));
+        let source = null;
+        if (a.placementId) {
+          source = (plan.sessions || []).find(s=>s.id === a.placementId && s.items.some(i=>i.taskId === t.id)) || null;
+          if (!source && !(t.start && a.placementId === t.id)) throw Error('这次安排不存在或不属于该事项，请刷新后重试。');
+        }
+        next = P.setOccurrenceOutcome(plan,source,t.id,a.outcome);
         break;
+      }
       case 'update_task':
       case 'continue_task':
       case 'cancel_placement':
