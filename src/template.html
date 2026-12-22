@@ -22,8 +22,11 @@
     </div>
     <div class="tools">
       <button id="expand" class="icon-btn" title="显示待办区" data-i="PanelLeftOpen"></button>
-      <button id="dateBtn" aria-label="选择日期"><span id="dateLabel"></span><span data-i="ChevronDown"></span></button>
-      <span id="weekIndex"></span>
+      <div class="date-cluster">
+        <button id="dateBtn" aria-label="选择日期"><span id="dateLabel"></span><span data-i="ChevronDown"></span></button>
+        <button type="button" id="academicWeek" class="academic-week" hidden></button>
+        <span id="weekIndex"></span>
+      </div>
       <div class="nav">
         <button class="icon-btn" id="prev" title="上一页" data-i="ChevronLeft"></button>
         <button id="today">今天</button>

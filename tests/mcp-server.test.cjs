@@ -95,3 +95,36 @@ test('MCP preserves doneStyle setting across writes and accepts legacy plans wit
   await call('undo_last_change',{revision:marked.revision});
   assert.equal(JSON.parse(fs.readFileSync(file,'utf8')).doneStyle,'slash');
 });
+test('MCP preserves academicCalendar across writes/undo and rejects unknown nested fields', async t=>{
+  const {call,raw,dir,file} = await fixture(t);
+  fs.mkdirSync(dir,{recursive:true});
+  // Legacy plan without academicCalendar stays writable and canonical.
+  fs.writeFileSync(file,JSON.stringify(P.initial()));
+  const first = await call('create_task',{title:'校历兼容任务'});
+  assert.equal(Object.hasOwn(JSON.parse(fs.readFileSync(file,'utf8')),'academicCalendar'),false);
+
+  // Plan with custom academicCalendar is writable and preserved across writes & undo.
+  const customCal = {
+    enabled: false,
+    terms: [{name:'自定义学期',startDate:'2026-09-07',weeks:16,type:'term'}]
+  };
+  const withCal = P.validate({...JSON.parse(fs.readFileSync(file,'utf8')),academicCalendar:customCal});
+  fs.writeFileSync(file,JSON.stringify(withCal));
+  const listed = await call('list_tasks');
+  const marked = await call('set_outcome',{taskId:first.task.id,outcome:'done',revision:listed.revision});
+  assert.deepEqual(JSON.parse(fs.readFileSync(file,'utf8')).academicCalendar,customCal);
+  await call('undo_last_change',{revision:marked.revision});
+  assert.deepEqual(JSON.parse(fs.readFileSync(file,'utf8')).academicCalendar,customCal);
+
+  // Unknown fields inside academicCalendar or terms are protected against overwrite.
+  for (const future of [
+    {...withCal,academicCalendar:{...customCal,futureField:1}},
+    {...withCal,academicCalendar:{enabled:true,terms:[{...customCal.terms[0],futureTermField:1}]}},
+    {...withCal,academicCalendar:{enabled:true,terms:[{...customCal.terms[0],type:'future'}]}}
+  ]) {
+    const body = JSON.stringify(future);
+    fs.writeFileSync(file,body);
+    assert.ok((await raw('create_task',{title:'禁止覆写'})).isError);
+    assert.equal(fs.readFileSync(file,'utf8'),body);
+  }
+});

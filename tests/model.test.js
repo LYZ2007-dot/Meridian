@@ -252,3 +252,22 @@ test('完成标记样式默认绿色对勾并兼容旧数据，切换为斜线�
   assert.equal(P.doneStyle(fallback),'check');
   assert.equal(Object.hasOwn(fallback,'doneStyle'),false);
 });
+test('校历周数默认启用上科大校历且旧数据规范等价，自定义与关闭开关均持久化',()=>{
+  const AW=require('../src/academic-weeks');
+  const base=P.initial();
+  assert.equal(Object.hasOwn(base,'academicCalendar'),false);
+  assert.equal(P.academicCalendar(base).enabled,true);
+  assert.equal(P.academicCalendar(base).terms.length,10);
+  const legacy=weekPlan();
+  assert.equal(Object.hasOwn(P.validate(legacy),'academicCalendar'),false);
+  const explicitDefault=P.validate({...legacy,academicCalendar:AW.defaultCalendar()});
+  assert.equal(Object.hasOwn(explicitDefault,'academicCalendar'),false);
+  const disabled=P.validate({...legacy,academicCalendar:{enabled:false,terms:AW.presetShanghaitech()}});
+  assert.equal(disabled.academicCalendar.enabled,false);
+  assert.deepEqual(P.validate(JSON.parse(JSON.stringify(disabled))),disabled);
+  const custom=P.validate({...legacy,academicCalendar:{enabled:true,terms:[{name:'自定义学期',startDate:'2026-09-16',weeks:16,type:'term'}]}});
+  assert.deepEqual(custom.academicCalendar,{enabled:true,terms:[{name:'自定义学期',startDate:'2026-09-14',weeks:16,type:'term'}]});
+  const empty=P.validate({...legacy,academicCalendar:{enabled:true,terms:[]}});
+  assert.deepEqual(empty.academicCalendar,{enabled:true,terms:[]});
+  assert.throws(()=>P.validate({...legacy,academicCalendar:{enabled:true,terms:[{name:'',startDate:'2026-09-14',weeks:16,type:'term'}]}}));
+});

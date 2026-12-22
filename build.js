@@ -4,7 +4,7 @@ const path=require('node:path');
 const read=name=>fs.readFileSync(path.join(__dirname,'src',name),'utf8');
 const css=['layout.css','dialogs.css','themes.css','sessions.css'].map(read).join('\n')
   .replace('PAPER_RULE64',Buffer.from(read('paper-rule.svg')).toString('base64'));
-const js=['icons.js','model.js','desktop-sync.js','app.js','dialogs.js','sessions.js','groups.js','interactions.js'].map(read).join('\n');
+const js=['icons.js','academic-weeks.js','model.js','desktop-sync.js','app.js','dialogs.js','sessions.js','groups.js','interactions.js'].map(read).join('\n');
 const html=read('template.html').replace('/*APP_STYLE*/',()=>css)
   .replace('/*APP_SCRIPT*/',()=>js)
   .replaceAll('LOGO64',Buffer.from(read('logo.svg')).toString('base64'))

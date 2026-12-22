@@ -219,3 +219,22 @@ test('无效输入和重复续排不改动原计划',()=>{
   for (const [name,args] of bad) assert.throws(()=>f.run(name,args),name);
   assert.deepEqual(f.plan,original);
 });
+
+test('MCP 写入工具完整保留自定义校历配置',()=>{
+  const academicCalendar = {
+    enabled: true,
+    terms: [
+      {name:'自定义秋学期',startDate:'2026-09-07',weeks:16,type:'term'},
+      {name:'自定义寒假',startDate:'2027-01-11',weeks:5,type:'break'}
+    ]
+  };
+  const f = fixture({...P.initial(),academicCalendar});
+  const {task} = f.run('create_task',{title:'选课准备',day});
+  assert.deepEqual(f.plan.academicCalendar,academicCalendar);
+  f.run('update_task',{taskId:task.id,location:'教务处'});
+  assert.deepEqual(f.plan.academicCalendar,academicCalendar);
+  f.run('set_outcome',{taskId:task.id,outcome:'done'});
+  assert.deepEqual(f.plan.academicCalendar,academicCalendar);
+  f.run('delete_task',{taskId:task.id});
+  assert.deepEqual(f.plan.academicCalendar,academicCalendar);
+});
