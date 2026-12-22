@@ -133,20 +133,21 @@
   }
   function timeline(scheduled,due){
     const scale=(M.data.zoom+22)/60,height=1440*scale;
-    const blocks=P.layout(scheduled,S.day,42/scale);
+    const blocks=P.layout(scheduled,S.day);
+    const placed=P.placeBlocks(blocks,{scale,minHeight:40,compactHeight:20,inset:1,gap:1});
     const lanes=Math.max(1,...blocks.map(b=>b.count));
     const now=P.columnOffset(P.nowKey(),S.day);
     const timeRows=Array.from({length:24},(_,i)=>`<button data-hour="${i}" aria-label="${P.columnLabel(i*60)} 新建日程" style="height:${scale*60}px"><span>${P.columnLabel(i*60)}</span></button>`).join('');
     return `<div id="timeScroll"><div id="timeline" style="height:${height}px;min-width:${56+lanes*104}px">
       <div class="hours">${timeRows}</div><div class="track">
-      ${blocks.map(({t,start,end,lane,count})=>{
+      ${placed.map(({t,start,end,lane,count,top,height:boxHeight,tight})=>{
         const members=t.items?t.items.map(i=>tasks.get(i.taskId)):[t],first=members[0];
         const tone=first?groups.get(first.color).tone:8;
         const title=members.map(m=>m.title).join('、')||t.title||'一起安排';
         const time=P.columnLabel(start)+'–'+P.columnLabel(end);
         const attrs=members.length===1?editAttr(first,t.items?t:null):'data-joint="'+t.id+'"';
-        const box=`top:${start*scale+1}px;height:${Math.max(40,(end-start)*scale-2)}px;left:${100*lane/count}%;width:calc(${100/count}% - 3px)`;
-        return `<button class="block tone${tone} ${members.some(m=>m.starred)?'starred':''}" ${attrs} data-id="${t.id}" style="${box}">
+        const box=`top:${top}px;height:${boxHeight}px;left:${100*lane/count}%;width:calc(${100/count}% - 3px)`;
+        return `<button class="block tone${tone} ${members.some(m=>m.starred)?'starred':''}${tight?' tight':''}${count>1?' layer':''}" ${attrs} data-id="${t.id}" style="${box}">
           <b>${members.map(m=>`<span class="${P.outcome(m)}">${esc(m.title)}</span>`).join('、')||esc(title)}</b>
           <small>${time}</small>${first?.location?'<small>'+esc(first.location)+'</small>':''}
         </button>`;

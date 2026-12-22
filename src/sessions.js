@@ -108,7 +108,7 @@ function renderDayLists(){
       `<div class="day-list session-card ${sessionClasses(s)}" data-session="${s.id}">${sessionContents(s)}${sessionEditButton(s)}</div>`
     ).join('')}</div>`).join(''):'';
 }
-function sessionEvent(s,style,height,timing,isTop,isBottom){
+function sessionEvent(s,style,height,timing,isTop,isBottom,tight=false){
   const rows=Math.max(1,s.items.length);
   const line=titleLine()+3,perRow=(height-28)/rows;
   const showProgress=perRow>=line+17;
@@ -119,7 +119,7 @@ function sessionEvent(s,style,height,timing,isTop,isBottom){
   const footerTone=s.items.length?'c'+toneOf(byId(s.items.at(-1).taskId)):'';
   const wrap=perRow>=2*titleLine()+4?' wrap-titles':'';
   const wrapWithNote=perRow>=2*titleLine()+21?' wrap-progress':'';
-  return `<div class="event session-card bundle ${sessionClasses(s)}${crowded?' crowded':''}${wrap}${wrapWithNote}" data-id="${s.id}" data-session="${s.id}" style="${style};--strip-height:${line}px;--expanded:${expanded}px;--visible-rows:${visibleRows}" role="button" tabindex="0" aria-label="${esc(sessionName(s)+' · '+rangeText(s))}">
+  return `<div class="event session-card bundle ${sessionClasses(s)}${crowded?' crowded':''}${tight?' tight':''}${wrap}${wrapWithNote}" data-id="${s.id}" data-session="${s.id}" style="${style};--strip-height:${line}px;--expanded:${expanded}px;--visible-rows:${visibleRows}" role="button" tabindex="0" aria-label="${esc(sessionName(s)+' · '+rangeText(s))}">
     ${isTop?'<span class="handle top" data-edge="start"></span>':''}
     ${sessionContents(s,showProgress)}
     ${rows>1?'<span class="session-edge-grip" title="拖动竖线移动整组" aria-hidden="true"></span>':''}

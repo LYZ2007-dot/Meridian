@@ -189,10 +189,47 @@ test('只有经过六点的日程切分成两张卡片',()=>{
   assert.deepEqual(b.map(t=>[t.start,t.end]),[[0,60],[0,20]]);
   assert.deepEqual(P.conflicts(b),[{start:0,end:20}]);
 });
-test('旧备份保留时间并采用大标题，紧挨的短事项不误报冲突',()=>{
+test('旧备份保留时间并采用大标题，紧挨或接近的短事项不误拆成冲突并列',()=>{
   const data=weekPlan();delete data.titleSize;
   assert.equal(P.validate(data).titleSize,18);
-  const pairs=P.layout([item(510,515),item(515,525)],day,32);
-  assert.deepEqual(pairs.map(o=>o.lane),[0,1]);
+  const pairs=P.layout([item(510,515),item(515,525)],day);
+  assert.deepEqual(pairs.map(o=>[o.count,o.lane]),[[1,0],[1,0]]);
   assert.deepEqual(P.conflicts(pairs),[]);
+  // 紧邻 15 分钟、间隔 5/15 分钟、相邻 30 分钟均保持整列单栏
+  const close=P.layout([
+    item(540,555),item(555,600),
+    item(660,675),item(680,720),
+    item(780,795),item(810,840),
+    item(900,930),item(930,990)
+  ],day);
+  assert.deepEqual(close.map(o=>[o.count,o.lane]),close.map(()=>[1,0]));
+  assert.deepEqual(P.conflicts(close),[]);
+  // 冲突组之后紧接的不重叠日程不卷入冲突列
+  const afterConflict=P.layout([item(540,570),item(555,570),item(570,630)],day);
+  assert.deepEqual(afterConflict.map(o=>[o.count,o.lane]),[[2,0],[2,1],[1,0]]);
+  assert.deepEqual(P.conflicts(afterConflict),[{start:195,end:210}]);
+});
+test('紧凑竖向排布避免短事项互相遮挡，同时保持真正重叠的并列列宽',()=>{
+  // 桌面默认行高下，连续 15 分钟与 5+10 分钟均无竖向重叠
+  const chain=P.layout([item(540,545),item(545,555),item(555,600)],day);
+  for(const [scale,minHeight,compactHeight,inset] of [[1,29,14,2],[44/60,29,14,2],[82/60,40,20,1]]){
+    const placed=P.placeBlocks(chain,{scale,minHeight,compactHeight,inset,gap:1});
+    assert.deepEqual(placed.map(p=>p.count),[1,1,1]);
+    for(let i=0;i<placed.length;i++){
+      assert.ok(placed[i].height>=compactHeight);
+      if(i>0)assert.ok(placed[i-1].top+placed[i-1].height+1<=placed[i].top+1e-6);
+    }
+  }
+  // 桌面默认 60px/h 下，09:00-09:15 紧邻 09:15-10:00 不偏移后者起点
+  const quarter=P.placeBlocks(P.layout([item(540,555),item(555,600)],day),{scale:1,minHeight:29,compactHeight:14,inset:2,gap:1});
+  assert.equal(quarter[0].tight,true);
+  assert.ok(quarter[0].top+quarter[0].height+1<=quarter[1].top);
+  assert.equal(quarter[1].top,197);
+  assert.equal(quarter[1].tight,false);
+  // 同冲突组中，第 0 列长事项不受第 1 列紧邻短事项挤压
+  const mixed=P.placeBlocks(P.layout([item(540,600),item(540,555),item(555,585)],day),{scale:1,minHeight:29,compactHeight:14,inset:2,gap:1});
+  assert.deepEqual(mixed.map(p=>[p.count,p.lane]),[[2,0],[2,1],[2,1]]);
+  assert.equal(mixed[0].top,182);
+  assert.equal(mixed[0].height,56);
+  assert.ok(mixed[1].top+mixed[1].height+1<=mixed[2].top);
 });

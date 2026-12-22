@@ -111,6 +111,7 @@
 [data-theme=clear] .event{border-radius:7px;background:var(--tint);box-shadow:none;padding-left:10px}
 [data-theme=blue] .event{--edge-inset:8px;--edge-width:4px;--edge-radius:0 5px 5px 0}
 [data-theme=blue] .event.compact{--edge-inset:5px;--edge-width:3px}
+[data-theme=blue] .event.tight{--edge-inset:2px;--edge-width:3px}
 [data-theme=clear] .event.layer{box-shadow:0 0 0 1.5px white}
 [data-theme=clear] .event-time{letter-spacing:.25px}
 

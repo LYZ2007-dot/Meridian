@@ -13,6 +13,7 @@
 .single-session.short:has(.continue-mark) :is(.event-progress,.event-time,.event-name){padding-right:19px}
 .single-session.short .continue-mark{right:5px;bottom:5px}
 .single-session.compact .continue-mark{bottom:calc(50% - 9px)}
+.single-session.tight .continue-mark{width:13px;height:13px;font-size:10px;line-height:11px;bottom:calc(50% - 6.5px);right:4px}
 .single-session:has(.highlight-frame) .event-progress{margin-inline:5px}
 @container (width < 104px){
   .continue-mark{width:15px;height:15px;font-size:11px;line-height:13px}
@@ -73,6 +74,8 @@
 .bundle.crowded:is(:hover,:focus-within) .more-count{display:none}
 .bundle.crowded:not(:hover,:focus-within) .session-footer{display:none}
 .bundle.crowded:not(:hover,:focus-within) .session-stack{grid-auto-rows:calc(100% / var(--visible-rows))}
+.bundle.tight:not(:hover,:focus-within) .session-copy .session-name{font-size:var(--tight-size,12px);line-height:1.15}
+.bundle.tight:not(:hover,:focus-within) .more-count{top:50%;transform:translateY(-50%);font-size:10px;line-height:12px}
 .session-card.joining{outline:2px dashed var(--accent);outline-offset:-3px}
 #peek:has(>p:nth-child(6)){max-height:min(68vh,430px);overflow:hidden}
 @container (width<245px){.session-strip .deadline-note{display:none}}

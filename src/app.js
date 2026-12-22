@@ -4,7 +4,7 @@ const $$ = (s,root=document) => [...root.querySelectorAll(s)];
 const icon = (name,size=18) => `<svg viewBox="0 0 24 24" width="${size}" height="${size}" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" fill="none" aria-hidden="true">${ICONS[name]}</svg>`;
 for(const el of $$('[data-i]')) el.innerHTML=icon(el.dataset.i);
 const esc = s => String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const {dateKey,dateObj,shift,monday,validDate,time,minute,stamp,nowKey,blank,toPoint,offset,duration,scheduled,unscheduled,missed,validate,layout,conflicts,initial}=Planner;
+const {dateKey,dateObj,shift,monday,validDate,time,minute,stamp,nowKey,blank,toPoint,offset,duration,scheduled,unscheduled,missed,validate,layout,placeBlocks,conflicts,initial}=Planner;
 const {START_MINUTE,columnDate,columnPoint,columnOffset,columnLabel,scrollMinute}=Planner;
 const {outcome,withOutcome,deadlineAt,deadlineState}=Planner;
 const marks={unmarked:'未标记',done:'已完成',incomplete:'没完成'};
@@ -362,8 +362,9 @@ function timeGrid(){
   renderDayLists();
   const calendarItems=data.tasks.concat(sessions().filter(s=>!s.day));
   grid.innerHTML=side+days.map(day=>{
-    const blocks=layout(calendarItems,day,(titleLine()+10)*60/h);
-    return `<div class="column ${day===today?'is-today':''}" data-day="${day}">${blocks.map(b=>eventHtml(b,day)).join('')}${conflicts(blocks).map(r=>
+    const blocks=layout(calendarItems,day);
+    const placed=placeBlocks(blocks,{scale:h/60,minHeight:titleLine()+6,compactHeight:14,inset:2,gap:1});
+    return `<div class="column ${day===today?'is-today':''}" data-day="${day}">${placed.map(b=>eventHtml(b,day)).join('')}${conflicts(blocks).map(r=>
       `<div class="overlap" style="top:${r.start*h/60}px;height:${(r.end-r.start)*h/60}px" title="时间重叠 ${columnLabel(r.start)}–${columnLabel(r.end)}"></div>`).join('')}${deadlineLines(day,blocks)}</div>`;
   }).join('');
   for(const name of $$('.event-name',grid))titleObserver.observe(name);
@@ -426,23 +427,23 @@ function titleHtml(title){
     /^[\u3400-\u9fff]{2,4}$/.test(segment)?`<span class="word">${segment}</span>`:esc(segment)
   ).join('');
 }
-function eventHtml({t,start,end,lane,count},day){
-  const allotted=(end-start)*data.zoom/60, row=titleLine();
-  const height=Math.max(row+6,allotted-4);
-  const padding=Math.min(height<70?5:9,Math.floor((height-row)/2));
-  const lines=Math.max(1,Math.min(3,Math.floor((height-padding-3-(height>=row+30?20:0))/row)));
+function eventHtml({t,start,end,lane,count,top,height,tight},day){
+  const row=titleLine();
+  const padding=tight?0:Math.min(height<70?5:9,Math.floor((height-row)/2));
+  const lines=tight?1:Math.max(1,Math.min(3,Math.floor((height-padding-3-(height>=row+30?20:0))/row)));
+  const tightSize=tight?Math.max(11,Math.min(data.titleSize,Math.round(height*0.72))):data.titleSize;
   const extra=count>1?Math.min(9,16/count):0;
   const width=100/count+extra;
   const left=count>1?lane*(100-width)/(count-1):0;
   const isTop=t.start===columnPoint(day,start), isBottom=t.end===columnPoint(day,end);
   const timing=(isTop?clock(t.start):'续')+'–'+(isBottom?columnLabel(end):'06:00 续');
-  const style=`top:${start*data.zoom/60+2}px;height:${height}px;padding-top:${padding}px;--lines:${lines};left:calc(${left}% + 3px);width:calc(${width}% - 6px);z-index:${Math.min(lane+2,30)}`;
+  const style=`top:${top}px;height:${height}px;padding-top:${padding}px;--lines:${lines};${tight?`--tight-size:${tightSize}px;`:''}left:calc(${left}% + 3px);width:calc(${width}% - 6px);z-index:${Math.min(lane+2,30)}`;
   const slot=t.items?t:null;
-  if(slot&&slot.items.length!==1)return sessionEvent(slot,style,height,timing,isTop,isBottom);
+  if(slot&&slot.items.length!==1)return sessionEvent(slot,style,height,timing,isTop,isBottom,tight);
   if(slot)t=byId(slot.items[0].taskId);
   const progress=slot?sessionProgress(slot,slot.items[0]):'';
-  const brief=progress&&height<70&&height>=data.titleSize+38;
-  const cls=[outcome(t),height<70?'short':'',height<row+30?'compact':'',count>1?'layer':'',
+  const brief=!tight&&progress&&height<70&&height>=data.titleSize+38;
+  const cls=[outcome(t),height<70?'short':'',height<row+30?'compact':'',tight?'tight':'',count>1?'layer':'',
     slot?'session-card session-item single-session':'',brief?'brief-progress':''].join(' ');
   const attrs=slot?`data-session="${slot.id}" data-member="${t.id}"`:'';
   const desc=slot?[t.title,rangeText(slot),progress,deadlineText(t),t.location].filter(Boolean).join(' · '):detail(t);
