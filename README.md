@@ -1,0 +1,78 @@
+# Meridian
+
+Meridian（原名「朝暮」）是一款手账风的离线时间管理与日程计划软件。先把事情记在左边，有空时再拖进右边的时间表。一件事可以分几天做，几件事也可以共用一个时段。
+
+[下载最新版本](https://github.com/LYZ2007-dot/Meridian/releases/latest) · [使用指南](需求与使用流程.md) · [iPhone 安装](ios/README.md) · [Muse 接入](mcp/README.md)
+
+![Meridian v1.8.0 纸质手帐周视图，使用示例数据展示左侧待办、校历周数、冬至、开票时间点与论文截止线](外观预览/Meridian-v1.8.0.png)
+
+## 下载与快速开始
+
+| 平台 | 如何开始 |
+| --- | --- |
+| Windows x64 | 下载 [Meridian.exe](https://github.com/LYZ2007-dot/Meridian/releases/latest/download/Meridian.exe)，双击运行。桌面端使用原生 Windows 窗口和 Microsoft Edge WebView2，需要安装 WebView2 运行时。 |
+| 桌面浏览器 | 将 [Meridian.html](https://github.com/LYZ2007-dot/Meridian/releases/latest/download/Meridian.html) 保存到固定位置，用浏览器打开即可离线使用。无需同时下载桌面端。 |
+| iPhone | 将 [移动网页](ios/Zhaomu/Web) 部署到 HTTPS 站点，在 Safari 中打开并选择「添加到主屏幕」。PWA 首次缓存后可离线使用。也可在 Mac 上用 Xcode 构建 [iOS 工程](ios/README.md)。 |
+
+**试着安排一次写作。** 在桌面端点左侧分组旁的「＋」，输入「写报告」并按回车。把它拖到周三晚上，双击卡片，将截止时间设为周五 15:30。如果周三临时有事，把卡片移到周四，周五的截止红线会留在原处。
+
+## 安排一周
+
+- **从早晨到次日清晨。** 每列从 06:00 到次日 06:00，周五 23:30 到周六 02:00 的安排会完整显示在周五列。可切换日、三日和周视图。时间相近但不重叠的短日程沿纵向紧凑排列，真正重叠的日程才会错开显示。
+- **自己整理待办。** 点「待办清单」旁的铅笔，调整分组名称、颜色、图标和顺序。已排程的事项也留在清单里，未安排的用浅底区分。重要事项可加蓝框，按 `Ctrl + K` 搜索全部事项。
+- **一次只做一部分。** 勾选「可延长」，每次单独记进度。再从左侧拖入另一时段就能续排，历史安排保留。普通事项再次拖入则会改期。
+- **多件事共用一段时间。** 选择「一起安排其他事项」，每项都享有完整时段，可分别完成或续排。拖名称只移动一项，拖共用时间则移动整组。
+
+## v1.8.0 新功能
+
+### 区分截止时间和独立时间点
+
+| 想记住什么 | 在时间表上怎么标 |
+| --- | --- |
+| 周五 15:30 前交报告 | 在事项里添加截止时间（DDL）。红线跟随截止时间，改期不影响它。 |
+| 周六 14:00 音乐节开票 | 在桌面按 `M`，或在手机新建时选择「时间点」。半透明横线有 6 种预设色，也可自选颜色。它不占时段、不改变排版、不进待办，也没有完成状态。 |
+
+### 记录这次的进度
+
+过了计划时间，Meridian 不会自动打叉。普通事项标为「没完成」后退出待办。**可延长事项的红叉只记在当次安排上**，下次续排从未标记状态开始，取消续排也会保留待办。勾选「已完成」则完成整个事项。在设置中可把默认的绿色对勾换成绿色斜线。
+
+### 在日期旁查看节日与校历
+
+- 离线计算常见公历、农历节日与二十四节气。通过高精度太阳黄经计算确定节气在东八区的日期，日期栏用不同样式区分节日和节气。
+- 顶栏可显示「校历周数」，内置上海科技大学 2025–2027 校历模板。可在设置中一键关闭、恢复预设，或自定义学校的学期与假期。填写第 1 周开始日期和总周数即可确定起止范围，首周自动对齐到当周周一。
+
+## 本地数据与隐私
+
+- **Windows** 自动保存到 `%LOCALAPPDATA%\ShiyuPlanner\plan.json`，同目录的 `plan.previous.json` 保留上一版。「朝暮」用户可沿用原有数据。
+- **浏览器与 iPhone** 各自保存数据，与 Windows 桌面端没有自动同步。清除浏览器数据、移动 HTML 文件或切换设备前，请先导出 JSON 备份。**导入会替换目标端的现有计划**，请先备份目标端。
+- **可选的 Muse MCP 接口** 与 Windows 桌面端共用本地计划。12 个工具可查空档和冲突、编辑事项、续排及撤销最近一次写入。接入需另按 [Muse 配置说明](mcp/README.md) 安装服务。工具返回的日程内容可能进入所选模型的上下文，请只在可信工作区启用并保留写入审批。
+
+## 从源码构建与测试
+
+建议使用 Node.js 22 或更新版本。在仓库根目录执行以下命令。桌面网页和移动网页的构建只依赖 Node.js 内置模块。
+
+```sh
+node build.js       # 生成 Meridian.html
+node build-ios.js   # 更新 ios/Zhaomu/Web，供 PWA 和 Xcode 共用
+```
+
+在 Windows x64 上关闭运行中的 Meridian，使用 PowerShell 和 .NET Framework 的 64 位 C# 编译器构建。首次构建会下载并校验 WebView2 SDK。
+
+```powershell
+.\build.ps1         # 生成 Meridian.exe、Meridian.html 和 mcp\PlanWriter.exe
+```
+
+在 Windows 上完成上述构建后，可用隔离测试数据运行回归测试。先安装 MCP 依赖，再执行测试。`-Verify` 会构建桌面同步测试所需的验证程序。
+
+```powershell
+npm.cmd ci --prefix mcp --ignore-scripts
+node --test tests/model.test.js tests/desktop-sync.test.cjs tests/mcp-tools.test.cjs tests/mcp-server.test.cjs tests/festivals.test.js tests/academic-weeks.test.js
+.\build.ps1 -Verify
+node tests/mcp-desktop.cjs
+```
+
+## 更多文档
+
+- [需求与使用流程](需求与使用流程.md)详解拖动、并列、续排、快捷键与备份。
+- [iPhone 使用与构建](ios/README.md)介绍局域网预览、离线缓存和 Xcode 签名。
+- [Windows 与 Muse MCP](mcp/README.md)列出 12 个工具、注册命令与并发写入保护。
