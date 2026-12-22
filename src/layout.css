@@ -140,6 +140,14 @@ h1{font-size:20px;font-weight:730}
 .date-head:hover b{background:#e9efff;color:var(--accent)}
 .date-head.is-today{font-weight:670;color:var(--accent)}
 .date-head.is-today b{color:white;background:var(--accent);box-shadow:0 3px 7px #335bdb2b}
+.date-head{container-type:inline-size;min-width:0;width:100%;height:100%}
+.date-head-inner{display:flex;align-items:center;justify-content:center;gap:inherit;width:100%;height:100%;min-width:0;padding-inline:3px}
+.date-head-main{display:inline-flex;align-items:center;justify-content:center;gap:inherit;flex:none}
+.cal-marks{display:inline-flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:2px;min-width:0;max-width:100%}
+.cal-mark{display:inline-flex;align-items:center;max-width:100%;font-family:"Noto Sans SC","PingFang SC","Microsoft YaHei UI",sans-serif;font-size:11px;line-height:15px;letter-spacing:.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex-shrink:1}
+.cal-mark.is-festival{padding:0 6px;border-radius:999px;font-weight:580;color:var(--fest-ink,#bd3e35);background:var(--fest-bg,#feece9);border:1px solid var(--fest-line,#f2c5be)}
+.cal-mark.is-term{padding:0 5px;border-radius:4px;font-weight:520;color:var(--term-ink,#246a63);background:var(--term-bg,#eaf6f4);border:1px solid var(--term-line,#96c7c0)}
+.cal-mark.is-term::before{content:"";width:4px;height:4px;border-radius:50%;background:var(--term-dot,#378a81);margin-right:3px;flex:none}
 #scroll{flex:1;min-height:0;overflow-y:scroll;overflow-x:hidden;overscroll-behavior:contain;padding:16px 0 34px}
 #grid{height:calc(24 * var(--hour))}
 .times{position:relative;color:#617291;font:550 13px/1 var(--digits);letter-spacing:.1px}

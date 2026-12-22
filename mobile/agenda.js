@@ -28,14 +28,23 @@
     return dots;
   }
   function dayButtons(first,n,month){
-    const dots=dotMap(first,n);
-    return dates(first,n).map((d,i)=>`
+    const dots=dotMap(first,n), list=dates(first,n), marksList=list.map(d=>Festivals.forDate(d));
+    const hasMarks=marksList.some(m=>m.items.length);
+    return list.map((d,i)=>{
+      const marks=marksList[i], primary=marks.items[0];
+      const tag=!hasMarks?'':primary
+        ?`<em class="cal-tag is-${primary.kind}${marks.items.length>1?' has-more':''}" data-kind="${primary.kind}">${esc(primary.name)}</em>`
+        :'<em class="cal-tag empty" aria-hidden="true"></em>';
+      const aria=pretty(d)+' 周'+days[i%7]+(marks.title?' '+marks.title:'');
+      return `
       <button type="button" ${month?'data-pick':'data-day'}="${d}" class="weekday${month&&month!==d.slice(0,7)?' outside':''}"
-        aria-label="${pretty(d)} 周${days[i%7]}" aria-pressed="${S.day===d}" ${!label(d)?'aria-current="date"':''}
+        aria-label="${esc(aria)}" aria-pressed="${S.day===d}" ${!label(d)?'aria-current="date"':''}
         ${P.validDate(d)?'':'disabled'}>
         ${month?'':'<span>'+days[i%7]+'</span>'}<b>${+d.slice(8)}</b>
+        ${tag}
         <small>${[...(dots.get(d)||[])].slice(0,3).map(tone=>`<i style="background:var(--tone-${tone})"></i>`).join('')}</small>
-      </button>`).join('');
+      </button>`;
+    }).join('');
   }
   function calendar(month=S.day.slice(0,7)){
     const first=P.monday(month+'-01');
@@ -190,6 +199,11 @@
     const blocks=P.layout(scheduled,day);
     const due=dueOn(day);
     const count=loose.length+blocks.length;
+    const dayMarks=Festivals.forDate(day);
+    const marksBar=dayMarks.items.length
+      ?`<div class="day-cal-marks" aria-label="${esc(dayMarks.title)}">${dayMarks.items.map(item=>
+          `<span class="cal-mark is-${item.kind}" data-kind="${item.kind}">${esc(item.name)}</span>`).join('')}</div>`
+      :'';
     $('#tools').innerHTML=`<button id="pickMonth">${day.slice(0,4)} 年 ${+day.slice(5,7)} 月 ${icon('ChevronDown',15)}</button>`;
     $('#top').innerHTML=`<div class="weekbar">
       <button aria-label="上一周" id="prevWeek">${icon('ChevronLeft',17)}</button>
@@ -200,7 +214,7 @@
       <h1>${dayName(day)}</h1>
       <button id="today" ${label(day)?'':'class="is-today"'}>${label(day)?'今天':pretty(day)+' 周'+days[P.daysBetween(week,day)]}</button>
       <div class="right display-mode">${dayIcon(!S.grid,'list','日程列表','ListOrdered')}${dayIcon(S.grid,'grid','时间轴','Clock3')}</div>
-    </div>`;
+    </div>${marksBar}`;
     $('#pickMonth').onclick=()=>calendar();
     $('#prevWeek').onclick=()=>M.goDay(P.shift(S.day,-7));
     $('#nextWeek').onclick=()=>M.goDay(P.shift(S.day,7));

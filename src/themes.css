@@ -388,3 +388,43 @@
   :root:not([data-theme=blue]) #dateBtn{font-size:18px}
   :root:not([data-theme=blue]) .task-text b{font-size:16px}
 }
+
+/* Festivals and 24 solar terms in date headers */
+:root[data-theme=paper]{--fest-ink:#a83c2f;--fest-bg:#fae4dd;--fest-line:#e7beb3;--term-ink:#2c6859;--term-bg:#eef6f2;--term-line:#8fb8aa;--term-dot:#4a8c7b}
+:root[data-theme=clear]{--fest-ink:#c63b33;--fest-bg:#fdeae8;--fest-line:#f3c4be;--term-ink:#256b62;--term-bg:#eef7f5;--term-line:#9ac5be;--term-dot:#3b8c82}
+:root[data-theme=focus]{--fest-ink:#9c3d35;--fest-bg:#f9ecea;--fest-line:#e4c3be;--term-ink:#2e5f58;--term-bg:#eef4f3;--term-line:#a8c2bd;--term-dot:#4b7f77}
+[data-theme=paper] .date-head.is-today .cal-marks{margin-left:3px}
+[data-theme=clear] .date-head-inner,[data-theme=clear] .date-head-main{flex-direction:column;gap:2px}
+[data-theme=clear] .cal-marks{flex-direction:row;align-items:center;justify-content:center;gap:3px}
+[data-theme=clear] .weekhead.has-cal-marks .date-head-inner{justify-content:flex-start;padding-top:6px;gap:2px}
+:root[data-theme=clear] .weekhead.has-cal-marks .date-head b{width:34px;height:34px;font-size:23px}
+[data-theme=focus] .date-head{padding-left:0}
+[data-theme=focus] .date-head-inner{justify-content:flex-start;padding-left:14px}
+[data-theme=focus] .cal-mark{font-size:10.5px;line-height:14px}
+[data-theme=focus] .cal-mark.is-festival{padding:0 5px}
+[data-theme=focus] .cal-mark.is-term{padding:0 4px}
+@container (width < 132px){
+  :root:not([data-theme=clear]) .date-head-inner{flex-direction:column;justify-content:center;gap:2px;padding-inline:2px}
+  :root:not([data-theme=clear]) .weekhead.has-cal-marks .date-head-inner{justify-content:flex-start;padding-top:7px}
+  :root[data-theme=focus] .date-head-inner{justify-content:center;padding-left:2px}
+  :root[data-theme=focus] .weekhead.has-cal-marks .date-head-inner{justify-content:flex-start;padding-top:3px;gap:1px}
+  :root:not([data-theme=clear]) .date-head-main{gap:4px}
+  :root[data-theme=paper] .date-head b,:root[data-theme=blue] .date-head b{width:30px;height:30px;font-size:20px}
+  :root[data-theme=focus] .date-head b{width:23px;height:23px;font-size:15px}
+  :root[data-theme=paper] .date-head.is-today .cal-marks{margin-left:0}
+  .cal-marks{flex-direction:row;align-items:center;justify-content:center;gap:2px}
+  .cal-mark{font-size:10px;line-height:14px}
+  .cal-mark.is-festival,.cal-mark.is-term{padding:0 4px}
+  .cal-mark.is-term::before{width:3.5px;height:3.5px;margin-right:2px}
+}
+@container (width < 90px){
+  .cal-mark:nth-child(n+2){display:none}
+}
+@media(max-height:820px){
+  [data-theme=clear] .weekhead.has-cal-marks .date-head-inner{padding-top:3px;gap:1px}
+  :root[data-theme=clear] .weekhead.has-cal-marks .date-head b{width:28px;height:28px;font-size:19px}
+  @container (width < 132px){
+    :root[data-theme=paper] .weekhead.has-cal-marks .date-head-inner{padding-top:4px}
+    :root[data-theme=paper] .date-head b{width:27px;height:27px;font-size:18px}
+  }
+}
