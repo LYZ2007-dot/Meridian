@@ -10,6 +10,7 @@ const DesktopSync = (model=>{
   function parse(text){
     const input=JSON.parse(text);
     if(input?.version>model.initial().version)throw new Incompatible();
+    if(input?.doneStyle!==undefined&&!['check','slash'].includes(input.doneStyle))throw new Incompatible();
     const plan=model.validate(input);
     // Keep the existing v1 migrations (including removal of old "sample"
     // flags), but don't normalize away fields added by a newer application.
@@ -17,7 +18,7 @@ const DesktopSync = (model=>{
       if(Object.keys(row).some(key=>!Object.hasOwn(normalized,key)&&!optional.includes(key)))
         throw new Incompatible();
     }
-    check(input,plan,['sessions']);
+    check(input,plan,['sessions','doneStyle']);
     input.groups?.forEach((g,i)=>check(g,plan.groups[i]));
     input.tasks.forEach((t,i)=>check(t,plan.tasks[i],['sample','incomplete','starred','extendable','progress','deadline']));
     input.sessions?.forEach((s,i)=>{

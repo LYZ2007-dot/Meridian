@@ -58,8 +58,8 @@ assert.equal(await at('.event.c0.done').first().evaluate(e=>getComputedStyle(e).
 assert.equal(await at('.event.c0.done').first().evaluate(e=>getComputedStyle(e).backgroundImage),'none');
 assert.equal(await at('.event.c0.done .done-stamp').first().evaluate(e=>e.getBoundingClientRect().height>42),true);
 assert.equal(await at('.event.c0.done .event-name b').first().evaluate(e=>getComputedStyle(e).textDecorationLine),'none');
-assert.match(await at('.done-stamp').first().evaluate(e=>getComputedStyle(e).backgroundImage),/repeating-linear-gradient/);
-console.log('PASS 默认大字号、完成后保留分组底色、显示半透明平行斜线');
+assert.equal(await at('.done-stamp').first().evaluate(e=>e.tagName.toLowerCase()==='svg'&&!!e.querySelector('path')),true);
+console.log('PASS 默认大字号、完成后保留分组底色、默认显示半透明绿色对勾');
 await shot('week');
 await setPlan(page,initial());
 await click('[data-quick="0"]');

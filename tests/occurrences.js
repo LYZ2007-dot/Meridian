@@ -72,7 +72,7 @@ const dir=process.env.SHIYU_TEST||require('node:os').tmpdir();
     await member('shared',learn).locator('[data-incomplete]').click();
     assert.equal(await $('.session-card .incomplete-stamp').count(),1);
     await undo();assert.deepEqual(await read(),initial);
-    console.log('PASS 单项、并列事项和普通日程使用原分类色，仅后续安排标「续」，整项完成同步所有斜线，红叉不影响同组事项');
+    console.log('PASS 单项、并列事项和普通日程使用原分类色，仅后续安排标「续」，整项完成同步所有完成标记，红叉不影响同组事项');
 
     let plan=await drag(member('shared',paper),await to(20,13),async()=>{
       assert.equal(await $('.drag-card b').innerText(),paper.title);

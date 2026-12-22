@@ -58,9 +58,11 @@ namespace Shiyu{
           data.tasks.find(t=>t.title==='高等数学').starred===true &&
           !JSON.parse(nativeStore.Read()).tasks.some(t=>'sample' in t) &&
           data.tasks.length===5 &&
+          document.documentElement.dataset.doneStyle==='check' &&
           document.querySelectorAll('.incomplete-stamp').length===1 &&
           document.querySelectorAll('.done-stamp').length===2 &&
-          getComputedStyle(document.querySelector('.done-stamp')).backgroundImage.includes('45deg') &&
+          document.querySelector('.done-stamp').tagName.toLowerCase()==='svg' &&
+          document.querySelectorAll('.done-stamp path').length===2 &&
           data.tasks.find(t=>t.title==='羽毛球').incomplete===true");
         if(hasData!="true")throw new Exception("Saved state failed to load after restart");
         File.WriteAllText(Program.Result,"PASS: native restart preserved location, deadline, highlights, outcomes and linked sessions");

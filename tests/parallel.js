@@ -109,6 +109,27 @@ const plan={...P.initial(),startHour:13,zoom:84,tasks:[...pair,...trio,...same],
     await $('[data-count="3"]').click();await page.mouse.move(1,1);
     await page.evaluate(()=>document.fonts.ready);
     const card=i=>$('[data-session="ink'+i+'"]');
+    // Default green checkmark mode: each completed row shows its own green checkmark.
+    assert.equal(await page.getAttribute('html','data-done-style'),'check');
+    assert.equal(await card(0).locator('svg.done-stamp').count(),1);
+    assert.equal(await card(0).locator('.session-strip').nth(1).locator('svg.done-stamp').count(),1);
+    assert.equal(await card(0).locator('.completed-run,.completed-card').count(),0);
+    assert.equal(await card(1).locator('svg.done-stamp').count(),2);
+    assert.equal(await card(1).locator('.session-strip').nth(2).locator('svg.done-stamp').count(),0);
+    assert.equal(await card(2).locator('svg.done-stamp').count(),3);
+    await $('#calendar').screenshot({path:path.join(dir,'parallel-completion-check.png')});
+    await card(2).locator('[data-done]').nth(1).click();
+    assert.equal(await card(2).locator('svg.done-stamp').count(),2);
+    assert.equal(await card(2).locator('.session-strip').nth(1).locator('svg.done-stamp').count(),0);
+    await page.keyboard.press('Control+z');
+    assert.equal(await card(2).locator('svg.done-stamp').count(),3);
+    console.log('PASS 并列事项默认对勾模式：单项、相邻多项、整组完成、取消中间一项与撤销还原');
+    // Switch to green slash mode in settings: live refresh preserves gradient fades and continuous card stripes.
+    await $('#settingsBtn').click();
+    await $('[data-done-choice="slash"]').click();
+    await $('#settings .primary').click();
+    await page.mouse.move(1,1);
+    assert.equal(await page.getAttribute('html','data-done-style'),'slash');
     const checkInk=async(i,start,end)=>{
       const rows=card(i).locator('.session-strip');
       const top=await rows.nth(start).boundingBox(),bottom=await rows.nth(end).boundingBox();
@@ -130,6 +151,6 @@ const plan={...P.initial(),startHour:13,zoom:84,tasks:[...pair,...trio,...same],
     await page.keyboard.press('Control+z');
     assert.equal(await card(2).locator('.completed-card').count(),1);
     assert.deepEqual(errors,[]);
-    console.log('PASS 单项边缘淡出、相邻两项共享斜线、整组完成覆盖整卡、取消中间一项后分开和撤销还原');
+    console.log('PASS 并列事项斜线模式：单项边缘淡出、相邻两项共享斜线、整组完成覆盖整卡、取消中间一项后分开和撤销还原');
   }finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exit(1)});

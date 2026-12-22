@@ -59,10 +59,16 @@
   function editAttr(t,s){
     return `data-edit="${t.id}" data-slot="${s?.id||''}"`;
   }
+  function doneStamp(done){
+    if(!done)return '';
+    if(P.doneStyle(M.data)==='slash')return '<span class="done-stamp" aria-hidden="true"></span>';
+    return '<svg class="done-stamp" viewBox="0 0 80 64" aria-hidden="true"><path d="M10 34L31 54L70 10" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  }
   function member(t,s,progress){
     const g=groups.get(t.color),mark=P.outcome(t);
     const past=s&&M.history.get(t.id).find(other=>sessionDay(other)<sessionDay(s)||other.start&&other.start<s.start);
     return `<div class="agenda-item tone${g.tone} ${mark}${t.starred?' starred':''}">
+      ${doneStamp(mark==='done')}
       <button class="entry" ${editAttr(t,s)}>
         <span class="entry-group">${icon(g.icon,15)}<span>${esc(g.name)}</span>${past?'<em>续</em>':''}
           ${mark==='incomplete'?'<em>没完成</em>':''}</span>
@@ -146,8 +152,10 @@
         const title=members.map(m=>m.title).join('、')||t.title||'一起安排';
         const time=P.columnLabel(start)+'–'+P.columnLabel(end);
         const attrs=members.length===1?editAttr(first,t.items?t:null):'data-joint="'+t.id+'"';
+        const allDone=members.length>0&&members.every(m=>m.done);
         const box=`top:${top}px;height:${boxHeight}px;left:${100*lane/count}%;width:calc(${100/count}% - 3px)`;
-        return `<button class="block tone${tone} ${members.some(m=>m.starred)?'starred':''}${tight?' tight':''}${count>1?' layer':''}" ${attrs} data-id="${t.id}" style="${box}">
+        return `<button class="block tone${tone} ${allDone?'done ':''}${members.some(m=>m.starred)?'starred':''}${tight?' tight':''}${count>1?' layer':''}" ${attrs} data-id="${t.id}" style="${box}">
+          ${doneStamp(allDone)}
           <b>${members.map(m=>`<span class="${P.outcome(m)}">${esc(m.title)}</span>`).join('、')||esc(title)}</b>
           <small>${time}</small>${first?.location?'<small>'+esc(first.location)+'</small>':''}
         </button>`;

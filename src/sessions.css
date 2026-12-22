@@ -47,7 +47,8 @@
 .completed-run{--fade:min(20px,calc(24% / var(--run-length)));mask-image:linear-gradient(to bottom,transparent,#000 var(--fade-in,0px),#000 calc(100% - var(--fade-out,0px)),transparent)}
 .completed-run.fade-top{--fade-in:var(--fade)}
 .completed-run.fade-bottom,.bundle .completed-run{--fade-out:var(--fade)}
-.session-strip .incomplete-stamp,.event.short .session-strip .incomplete-stamp{height:88%;right:7%;bottom:6%}
+.session-strip .incomplete-stamp,.event.short .session-strip .incomplete-stamp,
+[data-done-style=check] .session-strip .done-stamp,[data-done-style=check] .event.short .session-strip .done-stamp{height:88%;right:7%;bottom:6%}
 .session-copy{min-width:0;flex:1;position:relative}
 .session-copy span,.session-copy small,.session-time{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .session-copy .session-name{font-family:var(--book,inherit);font-size:var(--title-size);font-weight:650}

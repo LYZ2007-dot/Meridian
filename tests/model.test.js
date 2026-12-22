@@ -44,7 +44,7 @@ test('分组独立于颜色和顺序，删除分组保留全部事项，禁止�
   assert.throws(()=>P.removeGroup({groups:[extra],tasks:[]},99));
 });
 function item(a,b){return P.scheduled({...P.blank(),title:'test'}, P.toPoint(day,a),P.toPoint(day,b));}
-test('留白、绿斜线和手动红叉互斥。时间过去不会替人选择',()=>{
+test('留白、绿勾/绿斜线和手动红叉互斥。时间过去不会替人选择',()=>{
   const t=item(60,120);
   assert.equal(P.missed(t,day+'T20:00'),true);
   assert.equal(P.outcome(t),'unmarked');
@@ -232,4 +232,23 @@ test('紧凑竖向排布避免短事项互相遮挡，同时保持真正重叠�
   assert.equal(mixed[0].top,182);
   assert.equal(mixed[0].height,56);
   assert.ok(mixed[1].top+mixed[1].height+1<=mixed[2].top);
+});
+test('完成标记样式默认绿色对勾并兼容旧数据，切换为斜线后持久化',()=>{
+  const base=P.initial();
+  assert.equal(P.doneStyle(base),'check');
+  assert.equal(Object.hasOwn(base,'doneStyle'),false);
+  const legacy=weekPlan();
+  delete legacy.doneStyle;
+  assert.equal(P.doneStyle(P.validate(legacy)),'check');
+  assert.equal(Object.hasOwn(P.validate(legacy),'doneStyle'),false);
+  const explicitCheck=P.validate({...legacy,doneStyle:'check'});
+  assert.equal(P.doneStyle(explicitCheck),'check');
+  assert.equal(Object.hasOwn(explicitCheck,'doneStyle'),false);
+  const slash=P.validate({...legacy,doneStyle:'slash'});
+  assert.equal(P.doneStyle(slash),'slash');
+  assert.equal(slash.doneStyle,'slash');
+  assert.equal(P.validate(JSON.parse(JSON.stringify(slash))).doneStyle,'slash');
+  const fallback=P.validate({...legacy,doneStyle:'other'});
+  assert.equal(P.doneStyle(fallback),'check');
+  assert.equal(Object.hasOwn(fallback,'doneStyle'),false);
 });

@@ -183,6 +183,7 @@ h1{font-size:20px;font-weight:730}
 /* Use the same pen for completion marks and the blue frame. */
 .outcome-stamp,.highlight-frame{--pen:clamp(3px,min(12cqw,12cqh),11px);position:absolute;pointer-events:none;opacity:.39;stroke-width:var(--pen)}
 .event.short :is(.outcome-stamp,.highlight-frame){--pen:clamp(3px,min(12cqw,15cqh),11px)}
+.event.tight :is(.outcome-stamp,.highlight-frame){--pen:clamp(2px,min(10cqw,14cqh),4px)}
 .highlight-frame{inset:0;width:100%;height:100%;fill:none;stroke:#1264d9;stroke-linejoin:round}
 .highlight-frame rect{x:calc(var(--pen) / 2);y:calc(var(--pen) / 2);width:calc(100% - var(--pen));height:calc(100% - var(--pen));rx:3px}
 @container (min-width:90px) and (min-height:66px){
@@ -191,11 +192,14 @@ h1{font-size:20px;font-weight:730}
 /* List rows grow with the text. Only the frame needs a size container. */
 .frame-area{position:absolute;inset:1px 0;container-type:size;pointer-events:none}
 #inbox .stack .task-row:has(.frame-area){padding:10px 12px}
-.done-stamp{inset:0;color:#00a65b;background:repeating-linear-gradient(45deg,currentColor 0 var(--pen),transparent var(--pen) max(21px,calc(3.6 * var(--pen))))}
-.incomplete-stamp{right:4%;bottom:5%;color:#e33439;width:auto;height:min(66%,100% - 35px);max-width:64%;max-height:66px}
-.incomplete-stamp path{vector-effect:non-scaling-stroke}
-.event.short .incomplete-stamp{bottom:3%;height:72%;right:10%}
-.event.compact .incomplete-stamp{bottom:4%;height:92%;right:5px}
+.done-stamp{color:#00a65b}
+[data-done-style=slash] .done-stamp{inset:0;background:repeating-linear-gradient(45deg,currentColor 0 var(--pen),transparent var(--pen) max(21px,calc(3.6 * var(--pen))))}
+.incomplete-stamp,[data-done-style=check] .done-stamp{right:4%;bottom:5%;width:auto;height:min(66%,100% - 35px);max-width:64%;max-height:66px;overflow:visible}
+.incomplete-stamp{color:#e33439}
+:is(.incomplete-stamp,.done-stamp) path{vector-effect:non-scaling-stroke}
+.event.short .incomplete-stamp,[data-done-style=check] .event.short .done-stamp{bottom:3%;height:72%;right:10%}
+.event.compact .incomplete-stamp,[data-done-style=check] .event.compact .done-stamp{bottom:4%;height:92%;right:5px}
+.event.tight .incomplete-stamp,[data-done-style=check] .event.tight .done-stamp{bottom:9%;height:82%;right:4px}
 .event-name{padding-right:15px}
 .mark-controls{position:absolute;right:4px;top:6px;z-index:4;display:flex;flex-direction:column;align-items:center;gap:1px;background:var(--page,white);border:1px solid #13251f1c;padding:1px;border-radius:8px;box-shadow:0 2px 5px #1b2b4212;opacity:0;transition:opacity .12s}
 .event:hover>.mark-controls,.event:focus-within>.mark-controls,.session-strip:hover>.mark-controls,.session-strip:focus-within>.mark-controls{opacity:1}

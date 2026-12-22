@@ -6,7 +6,8 @@ for(const el of $$('[data-i]')) el.innerHTML=icon(el.dataset.i);
 const esc = s => String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const {dateKey,dateObj,shift,monday,validDate,time,minute,stamp,nowKey,blank,toPoint,offset,duration,scheduled,unscheduled,missed,validate,layout,placeBlocks,conflicts,initial}=Planner;
 const {START_MINUTE,columnDate,columnPoint,columnOffset,columnLabel,scrollMinute}=Planner;
-const {outcome,withOutcome,deadlineAt,deadlineState}=Planner;
+const {outcome,withOutcome,deadlineAt,deadlineState,doneStyle}=Planner;
+const isSlashDone=()=>doneStyle(data)==='slash';
 const marks={unmarked:'未标记',done:'已完成',incomplete:'没完成'};
 const markIcons={unmarked:'Circle',done:'Check',incomplete:'X'};
 const dayNames=['日','一','二','三','四','五','六'];
@@ -166,7 +167,7 @@ function toggleDone(id,mark='done') {
   if(!t)return;
   const next=outcome(t)===mark?'unmarked':mark;
   updateFromButton(id,mark,withOutcome(t,next),next==='unmarked'?'已清除完成标记':'已标记为「'+marks[next]+'」');
-  if(next!=='unmarked')$$('.event[data-id="'+id+'"]').forEach(el=>el.classList.add('just-marked'));
+  if(next!=='unmarked')$$('.event[data-id="'+id+'"],[data-member="'+id+'"]').forEach(el=>el.classList.add('just-marked'));
 }
 function undo(){
   const entry=undoLog.at(-1);
@@ -199,7 +200,10 @@ function markControls(t){
   </div>`;
 }
 function stampHtml(t){
-  if(t.done)return '<span class="outcome-stamp done-stamp" aria-hidden="true"></span>';
+  if(t.done){
+    if(isSlashDone())return '<span class="outcome-stamp done-stamp" aria-hidden="true"></span>';
+    return '<svg class="outcome-stamp done-stamp" viewBox="0 0 80 64" aria-hidden="true"><path d="M10 34L31 54L70 10" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  }
   if(t.incomplete)return '<svg class="outcome-stamp incomplete-stamp" viewBox="0 0 80 64" aria-hidden="true"><path d="M14 7L66 57M66 7L14 57" fill="none" stroke="currentColor" stroke-linecap="round"/></svg>';
   return '';
 }
@@ -331,6 +335,7 @@ function timeGrid(){
   hidePeek();
   titleObserver.disconnect();
   document.documentElement.dataset.theme=data.theme;
+  document.documentElement.dataset.doneStyle=doneStyle(data);
   const h=data.zoom;
   grid.style.setProperty('--hour',h+'px');
   document.documentElement.style.setProperty('--title-size',data.titleSize+'px');

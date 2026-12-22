@@ -98,6 +98,16 @@
 .block.tight b{flex:1 1 auto;min-width:0;font-size:min(var(--task-size),14px);line-height:1.15}
 .block.tight small{flex:none;font-size:11px;line-height:1.15}
 .block.tight small+small,.block.tight.layer small{display:none}
+.agenda-item>:not(.done-stamp),.block>:not(.done-stamp){position:relative;z-index:1}
+.done-stamp{position:absolute;pointer-events:none;color:var(--done-ink);opacity:.32}
+[data-done-style=slash] .done-stamp{inset:0;background:repeating-linear-gradient(45deg,currentColor 0 7px,transparent 7px 26px)}
+[data-done-style=slash] .block .done-stamp{background:repeating-linear-gradient(45deg,currentColor 0 5px,transparent 5px 19px)}
+[data-done-style=check] .done-stamp{width:auto;overflow:visible;stroke-width:6.5px}
+[data-done-style=check] .done-stamp path{vector-effect:non-scaling-stroke}
+[data-done-style=check] .agenda-item .done-stamp{right:52px;bottom:8px;height:min(64%,44px);max-width:44%}
+[data-done-style=check] .block .done-stamp{right:6px;bottom:4px;height:min(66%,42px);max-width:56%;stroke-width:5px}
+[data-done-style=check] .block.tight .done-stamp{right:4px;bottom:2px;height:78%;stroke-width:2.5px}
+[data-theme=paper][data-done-style=check] .done-stamp{transform:rotate(-4deg)}
 .conflict-range{position:absolute;right:-2px;width:4px;background:repeating-linear-gradient(135deg,#bd6749 0 2px,transparent 2px 4px)}
 #now,.deadline-line{position:absolute;border-top:1px solid var(--danger);width:100%}
 #now span{position:absolute;right:100%;top:-11px;background:var(--danger);color:white;border-radius:5px;padding:2px 4px;font-size:12px}

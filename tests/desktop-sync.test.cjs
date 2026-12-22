@@ -89,3 +89,19 @@ test('清理旧版示例标记和空值，但拒绝丢失新版事项、共用�
     delete piece.futureKey;
   }
 });
+test('完成标记样式支持兼容解析、并发合并与未知值保护',()=>{
+  const base=plan(task('a'));
+  const slashLocal=P.validate({...base,doneStyle:'slash'});
+  const remoteAdded=plan(task('remote'),task('a'));
+  assert.deepEqual(parse(file({...base,doneStyle:'check'})),base);
+  assert.equal(parse(file(slashLocal)).doneStyle,'slash');
+  assert.throws(()=>parse(file({...base,doneStyle:'future'})),Incompatible);
+  const mergedSlash=commit(memory(remoteAdded),file(base),slashLocal);
+  assert.equal(mergedSlash.next.doneStyle,'slash');
+  assert.equal(mergedSlash.next.tasks.length,2);
+  const backToCheck=P.validate({...mergedSlash.next,doneStyle:'check'});
+  const remoteMarked=P.validate({...mergedSlash.next,tasks:mergedSlash.next.tasks.map(t=>t.id==='a'?{...t,done:true}:t)});
+  const mergedCheck=commit(memory(remoteMarked),file(mergedSlash.next),backToCheck);
+  assert.equal(Object.hasOwn(mergedCheck.next,'doneStyle'),false);
+  assert.equal(mergedCheck.next.tasks.find(t=>t.id==='a').done,true);
+});

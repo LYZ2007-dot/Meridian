@@ -112,6 +112,12 @@ dialog p{font-size:14px;line-height:1.8;color:#52676e;overflow-wrap:anywhere}
 .empty-results{text-align:center;padding:65px 0}
 .pref{justify-content:space-between;padding:7px 0}
 .pref select{width:123px;font-size:13px}
+.done-style-switch{display:flex;gap:6px}
+.done-style-switch button{height:38px;padding:0 10px;gap:6px;border:1px solid var(--line);border-radius:8px;font-size:13px;color:var(--ink);background:var(--page,white)}
+.done-style-switch button[aria-pressed=true]{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent);color:var(--accent);font-weight:580}
+.done-swatch{width:16px;height:14px;flex:none;color:#128957}
+.done-swatch path{fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
+.done-swatch.slash{border-radius:3px;border:1px solid #12895744;background:repeating-linear-gradient(45deg,#12895773 0 2.5px,transparent 2.5px 6px)}
 .data-box{padding:17px 0 0;border-top:1px solid var(--line);margin-top:15px}
 .data-box p{font-size:13px;margin:7px 0 13px}
 .backup button{font-size:13px;flex:1}
@@ -205,6 +211,7 @@ dialog p{font-size:14px;line-height:1.8;color:#52676e;overflow-wrap:anywhere}
   .result{gap:7px}
   .done-badge,.incomplete-badge{font-size:12px;padding:4px 6px}
   .outcome-picker span{font-size:13px;gap:3px}
+  .done-style-switch button{padding:0 8px;font-size:12px;gap:4px}
   #toast{width:max-content;bottom:16px}
 }
 @media (pointer:coarse){

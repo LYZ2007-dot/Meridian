@@ -283,9 +283,16 @@ function download(){
 }
 function openSettings(){
   const el=$('#settings');
+  const style=doneStyle(data);
   const choices=(key,label,items)=>`<label class="pref"><span>${label}</span><select id="${key}">${items.map(([v,n])=>`<option value="${v}" ${data[key]===v?'selected':''}>${n}</option>`).join('')}</select></label>`;
   el.innerHTML=`${titleBar('设置与备份')}
     <div id="themeField"><strong>界面外观</strong><div class="theme-grid">${[['clear','清爽日历'],['paper','纸质手帐'],['focus','专业效率'],['blue','湖蓝']].map(([id,name])=>`<button data-appearance="${id}" aria-pressed="${data.theme===id}"><i></i>${name}</button>`).join('')}</div></div>
+    <div class="pref" id="doneStyleField"><span>完成标记样式</span>
+      <div class="done-style-switch" role="group" aria-label="完成标记样式">
+        <button type="button" data-done-choice="check" aria-pressed="${style==='check'}"><svg class="done-swatch" viewBox="0 0 18 14" aria-hidden="true"><path d="M2.5 7.5 7 11.5 15.5 2.5"/></svg>绿色对勾</button>
+        <button type="button" data-done-choice="slash" aria-pressed="${style==='slash'}"><i class="done-swatch slash" aria-hidden="true"></i>绿色斜线</button>
+      </div>
+    </div>
     ${choices('titleSize','日程标题字号',[[16,'16 像素'],[18,'18 像素'],[20,'20 像素'],[22,'22 像素']])}
     ${choices('step','拖动对齐间隔',[[5,'5 分钟'],[15,'15 分钟'],[30,'30 分钟']])}
     ${choices('zoom','时间表行高',[[44,'紧凑'],[60,'标准'],[84,'宽松']])}
@@ -302,6 +309,11 @@ function openSettings(){
     if(btn.dataset.appearance===data.theme)return;
     if(!change({...data,theme:btn.dataset.appearance},''))return;
     for(const other of $$('[data-appearance]',el))other.setAttribute('aria-pressed',other===btn);
+  };
+  for(const btn of $$('[data-done-choice]',el))btn.onclick=()=>{
+    if(btn.dataset.doneChoice===doneStyle(data))return;
+    if(!change({...data,doneStyle:btn.dataset.doneChoice},''))return;
+    for(const other of $$('[data-done-choice]',el))other.setAttribute('aria-pressed',other===btn);
   };
   for(const select of $$('select',el))select.onchange=()=>{
     const at=(scrollArea.scrollTop+14)/data.zoom;
@@ -345,7 +357,7 @@ function openHelp(){
     <p><b>看截止线</b>半透明红线标在截止时刻，可穿过日程。点右侧的小字查看事项，多项挤在一起时可点开查看当列清单。标记完成情况后，红线会收起。按 Ctrl + K 选择「截止时间」可按先后查看。</p>
     <p><b>调整或编辑</b>拖动日程中间可移动，拖上、下边缘可改变起止时间。双击卡片编辑详情，触屏可轻点，长按后拖动。</p>
     <p><b>遇到冲突</b>重叠时段用斜纹标记。将鼠标放在卡片上可查看完整内容，点击日期可看单日。</p>
-    <p><b>标记结果</b>绿勾表示已完成，红叉表示没完成且不再跟进。两种标记都会把事项从左侧待办移除，已安排的日程保留在原位。按 Ctrl + K 打开「全部事项」，清除标记即可恢复到待办。</p>
+    <p><b>标记结果</b>绿勾表示已完成，红叉表示没完成且不再跟进。两种标记都会把事项从左侧待办移除，已安排的日程保留在原位。设置中可切换「绿色对勾」或「绿色斜线」完成样式。按 Ctrl + K 打开「全部事项」，清除标记即可恢复到待办。</p>
     <p><b>突出重点</b>双击事项打开详情，勾选「标为重点」并保存，事项周围就会出现半透明蓝框。按 Ctrl + K 选择「重点」可以集中查看。</p>
     <p><b>查找与撤销</b>按 Ctrl + K 搜索或按完成情况筛选，Ctrl + Z 撤销上一步。</p>
     <p><b>调大标题</b>左下角设置里可以调整日程标题字号和行高。鼠标悬停在卡片上可以查看完整名称、时间和地点。</p>

@@ -75,15 +75,17 @@ function completedInk(tasks){
 }
 function sessionContents(s,showProgress=true){
   const tasks=s.items.map(i=>byId(i.taskId));
-  const complete=tasks.length>0&&tasks.every(t=>t.done);
+  const slash=isSlashDone();
+  const complete=slash&&tasks.length>0&&tasks.every(t=>t.done);
   const rows=s.items.map((item,i)=>{
     const t=tasks[i],progress=sessionProgress(s,item);
     const previous=i?toneOf(tasks[i-1]):null;
     const label=[t.title,marks[outcome(t)],progress,t.location,deadlineText(t)].filter(Boolean).join(' · ');
+    const rowStamp=t.incomplete||(!slash&&t.done);
     return `<div class="session-item session-strip c${toneOf(t)} ${outcome(t)}" data-member="${t.id}" aria-label="${esc(label)}" title="${esc(label)}">
       ${i?`<span class="session-blend c${previous}${previous===toneOf(t)?' same-tone':''}" aria-hidden="true"></span>`:''}
       ${highlightFrame(t,true)}
-      ${t.incomplete?`<span class="strip-ink">${stampHtml(t)}</span>`:''}
+      ${rowStamp?`<span class="strip-ink">${stampHtml(t)}</span>`:''}
       <span class="session-copy"><span class="session-name">${esc(t.title)}</span>
       ${showProgress&&progress?`<small>${esc(progress)}</small>`:''}</span>
       ${deadlineNote(t)}
@@ -91,7 +93,7 @@ function sessionContents(s,showProgress=true){
       ${markControls(t)}
     </div>`;
   }).join('')||'<span class="session-empty">从待办拖入事项</span>';
-  const inside=rows+(complete?'':completedInk(tasks));
+  const inside=rows+(!slash||complete?'':completedInk(tasks));
   const contents=s.day?inside:`<div class="session-stack">${inside}</div>`;
   return contents+(complete?`<span class="strip-ink completed-card">${stampHtml(tasks[0])}</span>`:'');
 }

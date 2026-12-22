@@ -54,13 +54,18 @@ const dir=process.env.SHIYU_TEST||require('node:os').tmpdir();
     const greenPen=await gym.locator('.done-stamp').evaluate(async e=>{
       await Promise.all(e.getAnimations().map(a=>a.finished));
       const css=getComputedStyle(e);
-      return {opacity:css.opacity,fill:css.backgroundImage,color:css.color};
+      const p=e.querySelector('path');
+      return {tag:e.tagName.toLowerCase(),opacity:css.opacity,color:css.color,pointer:css.pointerEvents,
+        width:p?getComputedStyle(p).strokeWidth:'',height:e.getBoundingClientRect().height};
     });
+    assert.equal(await p.getAttribute('html','data-done-style'),'check');
+    assert.equal(greenPen.tag,'svg');
     assert.equal(greenPen.opacity,redPen.opacity);
     assert.equal(greenPen.color,'rgb(18, 137, 87)');
-    assert.ok(greenPen.fill.startsWith('repeating-linear-gradient(45deg,'));
-    assert.ok(greenPen.fill.includes(greenPen.color+' '+redPen.width+','));
-    console.log('PASS 同一张卡片的右下斜线和红叉笔宽、不透明度一致');
+    assert.equal(greenPen.width,redPen.width);
+    assert.equal(greenPen.pointer,'none');
+    assert.ok(greenPen.height>40);
+    console.log('PASS 默认绿色对勾与红叉笔宽、不透明度、比例一致');
     await p.keyboard.press('Control+z');
     assert.equal(await $('.incomplete-stamp').count(),1);
     assert.equal(await gymRows.count(),0);
@@ -98,6 +103,60 @@ const dir=process.env.SHIYU_TEST||require('node:os').tmpdir();
     assert.equal(await event('课程实验').locator('.done-stamp').count(),1);
     await p.reload();
     await shot('overlaps');
+    // Switch done mark style in settings: immediate effect, persistence across reload, and switch back.
+    await $('#settingsBtn').click();
+    assert.equal(await $('[data-done-choice="check"]').getAttribute('aria-pressed'),'true');
+    await $('[data-done-choice="slash"]').click();
+    assert.equal(await p.getAttribute('html','data-done-style'),'slash');
+    const slashPen=await event('课程实验').locator('.done-stamp').evaluate(e=>{
+      const css=getComputedStyle(e);
+      return {tag:e.tagName.toLowerCase(),opacity:css.opacity,fill:css.backgroundImage,color:css.color};
+    });
+    assert.equal(slashPen.tag,'span');
+    assert.equal(slashPen.opacity,redPen.opacity);
+    assert.equal(slashPen.color,'rgb(18, 137, 87)');
+    assert.ok(slashPen.fill.startsWith('repeating-linear-gradient(45deg,'));
+    await $('#settings .primary').click();
+    await p.reload();
+    assert.equal(await p.getAttribute('html','data-done-style'),'slash');
+    assert.equal(await p.evaluate(()=>JSON.parse(localStorage.getItem('shiyu.planner.v1')).doneStyle),'slash');
+    assert.ok(await event('课程实验').locator('.done-stamp').evaluate(e=>getComputedStyle(e).backgroundImage.startsWith('repeating-linear-gradient(45deg,')));
+    await shot('outcomes-slash');
+    await $('#settingsBtn').click();
+    assert.equal(await $('[data-done-choice="slash"]').getAttribute('aria-pressed'),'true');
+    await $('[data-done-choice="check"]').click();
+    await $('#settings .primary').click();
+    assert.equal(await p.getAttribute('html','data-done-style'),'check');
+    assert.equal(await event('课程实验').locator('svg.done-stamp path').count(),1);
+    await p.reload();
+    assert.equal(await p.getAttribute('html','data-done-style'),'check');
+    assert.equal(await p.evaluate(()=>Object.hasOwn(JSON.parse(localStorage.getItem('shiyu.planner.v1')),'doneStyle')),false);
+    console.log('PASS 设置切换绿色斜线与绿色对勾即时生效并持久化');
+    // Verify tight short card (15-min adjacent) renders done mark cleanly in both styles.
+    await p.evaluate(()=>{
+      const d=JSON.parse(localStorage.getItem('shiyu.planner.v1'));
+      d.tasks.push(
+        {id:'tight1',title:'短打卡',location:'',notes:'',start:'2026-12-16T09:00',end:'2026-12-16T09:15',duration:15,color:0,done:true},
+        {id:'tight2',title:'紧邻日程',location:'',notes:'',start:'2026-12-16T09:15',end:'2026-12-16T10:00',duration:45,color:1,done:false}
+      );
+      localStorage.setItem('shiyu.planner.v1',JSON.stringify(d));
+    });
+    await p.reload();
+    const tightCard=event('短打卡');
+    assert.ok(await tightCard.evaluate(el=>el.classList.contains('tight')));
+    assert.equal(await tightCard.locator('svg.done-stamp path').count(),1);
+    assert.ok(await tightCard.locator('.done-stamp').evaluate(el=>{
+      const r=el.getBoundingClientRect(),b=el.closest('.event').getBoundingClientRect();
+      return r.height>8&&r.height<=b.height&&getComputedStyle(el).pointerEvents==='none';
+    }));
+    await $('#settingsBtn').click();
+    await $('[data-done-choice="slash"]').click();
+    await $('#settings .primary').click();
+    assert.ok(await tightCard.locator('.done-stamp').evaluate(el=>getComputedStyle(el).backgroundImage.includes('45deg')));
+    await $('#settingsBtn').click();
+    await $('[data-done-choice="check"]').click();
+    await $('#settings .primary').click();
+    console.log('PASS 短紧凑卡片(.tight)在两种完成样式下均清晰渲染且不遮挡交互');
     const unplanned=$('.task-row.unplanned').filter({hasText:'取快递'});
     await unplanned.locator('.task-check').click();
     assert.equal(await unplanned.count(),0);
@@ -125,7 +184,7 @@ const dir=process.env.SHIYU_TEST||require('node:os').tmpdir();
     assert.equal(await unplanned.count(),1);
     console.log('PASS 红叉事项退出侧栏分组和过期区，保留时间表与全部事项，清除后恢复');
     assert.deepEqual(errors,[]);
-    console.log('PASS 同一列重叠会议分别保留斜线、红叉');
+    console.log('PASS 同一列重叠会议分别保留完成标记、红叉');
   }catch(e){await shot('outcomes-failed');throw e;}
   finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exit(1)});

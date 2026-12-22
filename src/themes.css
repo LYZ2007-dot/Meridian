@@ -163,6 +163,7 @@
 [data-theme=paper] .event.layer{box-shadow:0 0 0 1px var(--page)}
 [data-theme=paper] :is(.task-row,.result) .task-check{border-radius:3px;border-width:1.4px}
 [data-theme=paper] .done-stamp{color:#128957}
+[data-theme=paper][data-done-style=check] .done-stamp{transform:rotate(-4deg)}
 [data-theme=paper] .incomplete-stamp{transform:rotate(-6deg);color:#cc342e}
 [data-theme=paper] #now,[data-theme=paper] #now:before{background:#c26748}
 [data-theme=paper] .overlap{background:repeating-linear-gradient(140deg,#b46549 0 2px,#ffece6 2px 5px)}
@@ -180,7 +181,7 @@
 [data-theme=paper] .task-row .task-check{height:16px;width:16px;border-radius:2px}
 [data-theme=paper] .task-text small{font-size:12px}
 [data-theme=paper] :is(.title-field,.field input,.field textarea){color:var(--ink)}
-:root[data-theme=paper] :is(.secondary,select,.date-line input){background:#fffcf3}
+:root[data-theme=paper] :is(.secondary,select,.date-line input,.done-style-switch button){background:#fffcf3}
 :root[data-theme=paper] #peek b{font-family:var(--book)}
 
 /* Graphite: compact navigation, uniform ink, small category rails */

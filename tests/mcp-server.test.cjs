@@ -73,9 +73,25 @@ test('invalid arguments, newer schema and corrupted files are never overwritten'
   assert.ok((await raw('create_task',{title:'测试',start:'2026-02-30T09:00',end:'2026-02-30T10:00'})).isError);
   assert.ok((await raw('not_a_tool')).isError);
   fs.mkdirSync(dir,{recursive:true});
-  for (const body of ['', '{"tasks":', JSON.stringify({...P.initial(),version:2}),JSON.stringify({...P.initial(),newField:'未来数据'})]) {
+  for (const body of ['', '{"tasks":', JSON.stringify({...P.initial(),version:2}),JSON.stringify({...P.initial(),newField:'未来数据'}),JSON.stringify({...P.initial(),doneStyle:'future'})]) {
     fs.writeFileSync(file,body);
     assert.ok((await raw('create_task',{title:'禁止'})).isError);
     assert.equal(fs.readFileSync(file,'utf8'),body);
   }
+});
+test('MCP preserves doneStyle setting across writes and accepts legacy plans without doneStyle', async t=>{
+  const {call,dir,file} = await fixture(t);
+  fs.mkdirSync(dir,{recursive:true});
+  // Legacy plan.json without doneStyle is immediately writable.
+  fs.writeFileSync(file,JSON.stringify(P.initial()));
+  const first = await call('create_task',{title:'旧版兼容'});
+  assert.equal(Object.hasOwn(JSON.parse(fs.readFileSync(file,'utf8')),'doneStyle'),false);
+  // Plan with doneStyle='slash' is writable and preserved across MCP writes & undo.
+  const withSlash = P.validate({...JSON.parse(fs.readFileSync(file,'utf8')),doneStyle:'slash'});
+  fs.writeFileSync(file,JSON.stringify(withSlash));
+  const listed = await call('list_tasks');
+  const marked = await call('set_outcome',{taskId:first.task.id,outcome:'done',revision:listed.revision});
+  assert.equal(JSON.parse(fs.readFileSync(file,'utf8')).doneStyle,'slash');
+  await call('undo_last_change',{revision:marked.revision});
+  assert.equal(JSON.parse(fs.readFileSync(file,'utf8')).doneStyle,'slash');
 });

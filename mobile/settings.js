@@ -3,7 +3,7 @@
   const {$,state:S,icon,esc,native,sheet,close,toast}=M;
   const option=(key,value,name)=>`<option value="${key}" ${key===value?'selected':''}>${esc(name)}</option>`;
   const row=(action,label,glyph,disabled=false)=>`<button type="button" data-action="${action}" ${disabled?'disabled':''}>${icon(glyph)}<span>${label}</span>${icon('ChevronRight',17)}</button>`;
-  const pref=(title,key,dict)=>`<label><span>${title}</span><select aria-label="${title}" data-pref="${key}">${Object.entries(dict).map(([k,v])=>option(k,String(M.data[key]),v)).join('')}</select></label>`;
+  const pref=(title,key,dict)=>`<label><span>${title}</span><select aria-label="${title}" data-pref="${key}">${Object.entries(dict).map(([k,v])=>option(k,String(key==='doneStyle'?P.doneStyle(M.data):M.data[key]),v)).join('')}</select></label>`;
 
   function settings(){
     const form=sheet({title:'设置与备份',action:'',html:`
@@ -18,6 +18,7 @@
         ${row('groups','编辑分组','NotebookTabs',M.locked)}
         ${row('undo','撤销上一步','Undo2',!M.canUndo)}
         ${pref('界面外观','theme',{paper:'纸质手帐',clear:'清爽日历',focus:'专业效率',blue:'湖蓝'})}
+        ${pref('完成标记样式','doneStyle',{check:'绿色对勾',slash:'绿色斜线'})}
         ${pref('日程字号','titleSize',{16:'小',18:'标准',20:'大',22:'更大'})}
         ${pref('时间轴行高','zoom',{44:'紧凑',60:'标准',84:'宽松'})}
         ${pref('时间轴起始位置','startHour',Array.from({length:24},(_,i)=>P.time(i*60)))}
@@ -38,13 +39,13 @@
       field.disabled=M.locked;
       field.onchange=async()=>{
         const key=field.dataset.pref||'showOverdue';
-        const next=key==='theme'?field.value:key==='showOverdue'?field.checked:+field.value;
+        const next=key==='theme'||key==='doneStyle'?field.value:key==='showOverdue'?field.checked:+field.value;
         const ok=await M.change({...M.data,[key]:next});
         if(ok){
           form.querySelector('[data-action="undo"]').disabled=false;
           if(key==='startHour'&&S.tab==='agenda'&&S.grid)M.scrollAgenda();
         }else if(key==='showOverdue')field.checked=M.data[key];
-        else field.value=M.data[key];
+        else field.value=key==='doneStyle'?P.doneStyle(M.data):M.data[key];
       };
     }
     for(const button of form.querySelectorAll('[data-action]'))button.onclick=async()=>{

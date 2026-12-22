@@ -12,7 +12,7 @@
 .check span{display:grid;place-items:center;width:21px;height:21px;border-radius:50%;border:1.5px solid currentColor}
 .done .check span,.incomplete .check span{color:white;background:var(--green);border-color:var(--green)}
 .incomplete .check span{background:var(--danger);border-color:var(--danger)}
-.done b,.block .done{text-decoration:line-through;text-decoration-color:var(--green);text-decoration-thickness:1.5px;opacity:.68}
+.task-row.done b,.block:not(.done) .done{text-decoration:line-through;text-decoration-color:var(--green);text-decoration-thickness:1.5px;opacity:.68}
 .incomplete b,.block .incomplete{color:var(--danger)}
 .group{padding:0 0 10px;border-bottom:1px solid var(--line)}
 .group+.group{padding-top:12px}

@@ -25,6 +25,7 @@ window.Mobile = (() => {
     $('#readError').hidden=!protectedRead;
     if(missingBridge)$('#readError').textContent='无法连接本机存储，已暂停写入。轻点重新载入';
     document.documentElement.dataset.theme=data.theme;
+    document.documentElement.dataset.doneStyle=P.doneStyle(data);
     document.documentElement.style.setProperty('--task-size',data.titleSize+'px');
     $('meta[name="theme-color"]').content=getComputedStyle(document.documentElement).getPropertyValue('--paper').trim();
   }

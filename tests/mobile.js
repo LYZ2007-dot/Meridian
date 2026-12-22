@@ -274,6 +274,8 @@ async function run(){
 
     await tap('#settings');
     await $('[data-pref="theme"]').selectOption('focus');
+    await $('[data-pref="doneStyle"]').selectOption('slash');
+    assert.equal(await page.getAttribute('html','data-done-style'),'slash');
     await tap('#sheetForm [data-action="groups"]');
     await tap('[data-action="newGroup"]');
     const longName='TEST'.repeat(7);
@@ -287,14 +289,31 @@ async function run(){
     await page.reload();
     const merged=await read();
     assert.equal(merged.theme,'focus');
+    assert.equal(merged.doneStyle,'slash');
+    assert.equal(await page.getAttribute('html','data-done-style'),'slash');
     assert.equal(merged.tasks.find(t=>t.id===id).color,group.id);
     assert.deepEqual(merged.sessions,continued.sessions);
+    await tab('agenda');
+    await day(today);
+    await tap(check(merged.tasks.find(t=>t.title==='实验汇报').id));
+    assert.ok(await $('.agenda-item.done .done-stamp').first().evaluate(e=>getComputedStyle(e).backgroundImage.includes('45deg')));
+    await tap('[data-display="grid"]');
+    assert.ok(await $('.block.done .done-stamp').first().evaluate(e=>getComputedStyle(e).backgroundImage.includes('45deg')));
+    await tap('#settings');
+    await $('[data-pref="doneStyle"]').selectOption('check');
+    await tap('#sheetCancel');
+    assert.equal(await page.getAttribute('html','data-done-style'),'check');
+    assert.equal(await $('.block.done svg.done-stamp path').count(),1);
+    await tap('[data-display="list"]');
+    assert.equal(await $('.agenda-item.done svg.done-stamp path').count(),1);
+    assert.equal(Object.hasOwn(await read(),'doneStyle'),false);
+    await tap(check(merged.tasks.find(t=>t.title==='实验汇报').id));
     await tab('tasks');
     await tap(edit(id));
     assert.equal(await $('#color').inputValue(),String(group.id));
     await fits();
     await tap('#sheetCancel');
-    console.log('PASS 外观持久化、创建分组、删除前转移、长组名小屏编辑、共用安排保留');
+    console.log('PASS 外观与完成样式切换持久化、创建分组、删除前转移、长组名小屏编辑、共用安排保留');
 
     const fixedRange={start:today+'T09:00',end:today+'T10:00'};
     const mixed={...P.initial(),tasks:[a,{...b,...fixedRange,progress:'第一次记录'}],
