@@ -288,3 +288,51 @@ test('时间点标记独立保存、支持默认紫与自定义色、凌晨时�
   const t=item(540,600);
   assert.throws(()=>P.validate({...base,tasks:[t],markers:[{...valid,id:t.id}]}));
 });
+test('可延长事项支持单次安排级红叉：普通红叉开可延长回待办，续排不带红叉，取消续排仍保留在待办',()=>{
+  const baseTask=P.withOutcome(item(840,900),'incomplete');
+  assert.equal(P.outcome(baseTask),'incomplete');
+  const initialPlan=P.validate({...P.initial(),tasks:[baseTask]});
+  // Step 2: 勾选可延长后，红叉迁至原历史安排，顶层 task 回到 unmarked
+  const extended=P.validate(P.arrangeTask(initialPlan,baseTask,null,{start:baseTask.start,end:baseTask.end},true,'',true));
+  assert.equal(P.outcome(extended.tasks[0]),'unmarked');
+  assert.equal(extended.tasks[0].start,null);
+  assert.equal(extended.sessions.length,1);
+  assert.equal(extended.sessions[0].items[0].incomplete,true);
+  assert.equal(P.itemOutcome(extended.tasks[0],extended.sessions[0].items[0]),'incomplete');
+  // Step 3: 拖出续排不带红叉，nextSlot 优先指向未标记的后续安排
+  const follow={id:'follow',title:'',start:P.shift(day,1)+'T14:00',end:P.shift(day,1)+'T15:00',items:[{taskId:baseTask.id}]};
+  const continued=P.validate(P.putSession(extended,follow));
+  assert.equal(P.itemOutcome(continued.tasks[0],continued.sessions[0].items[0]),'incomplete');
+  assert.equal(P.itemOutcome(continued.tasks[0],continued.sessions[1].items[0]),'unmarked');
+  assert.equal(P.nextSlot(continued.tasks[0],continued.sessions,day+'T12:00').id,'follow');
+  // Step 4: 取消续排后，历史安排保留红叉，事项仍为 unmarked 可继续续排
+  const afterCancel=P.validate(P.cancelPlacement(continued,continued.sessions[1],baseTask.id));
+  assert.equal(P.outcome(afterCancel.tasks[0]),'unmarked');
+  assert.equal(afterCancel.sessions.length,1);
+  assert.equal(afterCancel.sessions[0].items[0].incomplete,true);
+  assert.equal(P.missedAt(afterCancel.tasks[0],day+'T20:00',P.nextSlot(afterCancel.tasks[0],afterCancel.sessions,day+'T20:00')),null);
+  // 取消最后一次安排后记住 extendable=true，仍保持 unmarked
+  const afterLast=P.validate(P.cancelPlacement(afterCancel,afterCancel.sessions[0],baseTask.id));
+  assert.equal(P.outcome(afterLast.tasks[0]),'unmarked');
+  assert.equal(afterLast.tasks[0].extendable,true);
+  assert.equal(afterLast.sessions,undefined);
+  // setOccurrenceOutcome: 单次标红叉不影响其他次与顶层待办；整体标完成覆盖所有安排；普通事项标红叉仍在顶层
+  const two=P.validate(P.putSession(extended,{id:'s2',title:'',start:P.shift(day,2)+'T10:00',end:P.shift(day,2)+'T11:00',items:[{taskId:baseTask.id}]}));
+  const clearedFirst=P.validate(P.setOccurrenceOutcome(two,two.sessions[0],baseTask.id,'unmarked'));
+  assert.equal(Object.hasOwn(clearedFirst.sessions[0].items[0],'incomplete'),false);
+  const markedSecond=P.validate(P.setOccurrenceOutcome(clearedFirst,clearedFirst.sessions[1],baseTask.id,'incomplete'));
+  assert.equal(P.outcome(markedSecond.tasks[0]),'unmarked');
+  assert.equal(markedSecond.sessions[0].items[0].incomplete,undefined);
+  assert.equal(markedSecond.sessions[1].items[0].incomplete,true);
+  const doneAll=P.validate(P.setOccurrenceOutcome(markedSecond,markedSecond.sessions[0],baseTask.id,'done'));
+  assert.equal(P.outcome(doneAll.tasks[0]),'done');
+  assert.equal(P.itemOutcome(doneAll.tasks[0],doneAll.sessions[1].items[0]),'done');
+  // 改回普通不可延长日程时，红叉回到顶层并退出待办
+  const backOrdinary=P.validate(P.arrangeTask(afterCancel,P.withOutcome(afterCancel.tasks[0],'incomplete'),afterCancel.sessions[0],{start:baseTask.start,end:baseTask.end},false,''));
+  assert.equal(P.outcome(backOrdinary.tasks[0]),'incomplete');
+  assert.equal(backOrdinary.sessions,undefined);
+  // 校验：false 归一化省略，非法类型拒绝
+  const norm=P.validate({...afterCancel,sessions:[{...afterCancel.sessions[0],items:[{taskId:baseTask.id,incomplete:false}]}]});
+  assert.equal(Object.hasOwn(norm.sessions[0].items[0],'incomplete'),false);
+  assert.throws(()=>P.validate({...afterCancel,sessions:[{...afterCancel.sessions[0],items:[{taskId:baseTask.id,incomplete:'yes'}]}]}));
+});

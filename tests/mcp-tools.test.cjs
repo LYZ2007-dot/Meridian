@@ -238,3 +238,38 @@ test('MCP 读写日程时完整保留时间点，且时间点不占用空档或�
   f.run('delete_task',{taskId:created.task.id});
   assert.deepEqual(f.plan.markers,markers);
 });
+
+test('可延长事项支持单次安排级红叉、改期保留与取消续排后继续待办',()=>{
+  const f = fixture(), {run} = f;
+  const taskId = run('create_task',{title:'复习模电',...at(600,660)}).task.id;
+  run('set_outcome',{taskId,outcome:'incomplete'});
+  assert.equal(run('list_tasks',{taskId}).tasks[0].outcome,'incomplete');
+  // 转为可延长（通过进度/只定日期）后，红叉迁到单次安排，整项回到 unmarked
+  const ext = run('update_task',{taskId,progress:'做了前两题'}).task;
+  assert.equal(ext.outcome,'unmarked');
+  assert.equal(ext.placements.length,1);
+  const firstId = ext.placements[0].placementId;
+  assert.equal(ext.placements[0].incomplete,true);
+  // 续排不带红叉；改期历史安排保留红叉
+  const cont = run('continue_task',{taskId,...at(840,900)}).task;
+  const followId = cont.placements[1].placementId;
+  assert.equal(cont.placements[0].incomplete,true);
+  assert.equal(cont.placements[1].incomplete,undefined);
+  const sched = run('get_schedule',at(540,960)).events;
+  assert.equal(sched[0].items[0].outcome,'incomplete');
+  assert.equal(sched[1].items[0].outcome,'unmarked');
+  run('update_task',{taskId,placementId:firstId,...at(620,680)});
+  assert.equal(f.plan.sessions.find(s=>s.id === firstId).items[0].incomplete,true);
+  // 取消续排后，历史安排保留红叉且整项仍为 unmarked
+  const afterCancel = run('cancel_placement',{taskId,placementId:followId}).task;
+  assert.equal(afterCancel.outcome,'unmarked');
+  assert.equal(afterCancel.placements.length,1);
+  assert.equal(afterCancel.placements[0].incomplete,true);
+  // set_outcome 指定 placementId 仅改该次安排，不阻塞整项
+  const cleared = run('set_outcome',{taskId,placementId:firstId,outcome:'unmarked'}).task;
+  assert.equal(cleared.placements[0].incomplete,undefined);
+  const markedAgain = run('set_outcome',{taskId,placementId:firstId,outcome:'incomplete'}).task;
+  assert.equal(markedAgain.outcome,'unmarked');
+  assert.equal(markedAgain.placements[0].incomplete,true);
+  assert.throws(()=>run('set_outcome',{taskId,placementId:'missing',outcome:'incomplete'}),/不存在/);
+});

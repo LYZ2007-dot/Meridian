@@ -2,9 +2,9 @@
 ((M,P)=>{
   const {$,state:S,esc,icon,groups,history,pretty,short,rangeText}=M;
   const filters={any:'全部',unmarked:'未标记',done:'已完成',incomplete:'没完成',star:'重点',due:'截止时间',free:'未安排'};
-  const checkButton=t=>{
-    const mark=P.outcome(t);
-    return `<button class="check" data-check="${t.id}" aria-pressed="${t.done}" aria-label="${mark==='unmarked'?'标为已完成':'清除标记'} ${esc(t.title)}"><span>${mark==='unmarked'?'':icon(t.done?'Check':'X',16)}</span></button>`;
+  const checkButton=(t,s=null)=>{
+    const mark=s?P.itemOutcome(t,s.items.find(i=>i.taskId===t.id)):P.outcome(t);
+    return `<button class="check" data-check="${t.id}"${s?` data-slot="${s.id}"`:''} aria-pressed="${t.done}" aria-label="${mark==='unmarked'?'标为已完成':'清除标记'} ${esc(t.title)}"><span>${mark==='unmarked'?'':icon(mark==='done'?'Check':'X',16)}</span></button>`;
   };
   function deadline(t){
     if(!t.deadline)return '';
@@ -15,7 +15,7 @@
   function row(t,slot,all=false){
     const g=groups.get(t.color),mark=P.outcome(t);
     const more=mark==='unmarked'&&history.get(t.id).length&&t.extendable!==false;
-    const waiting=more&&slot.end<=P.nowKey();
+    const waiting=more&&(slot.end<=P.nowKey()||P.itemIncomplete(t,slot));
     const progress=waiting&&slot.items?.find(i=>i.taskId===t.id)?.progress;
     const desc=slot?(waiting?'待续 · ':'')+(progress||rangeText(slot)):'未安排';
     const jump=all&&S.filter==='due'?P.deadlineAt(t.deadline):slot&&(slot.day||slot.start);
@@ -49,7 +49,7 @@
     const slots=new Map(items.map(t=>[t,P.nextSlot(t,history.get(t.id),now)]));
     const missed=t=>P.missedAt(t,now,slots.get(t));
     const old=M.data.showOverdue?items.filter(missed).sort((a,b)=>missed(b).localeCompare(missed(a))):[];
-    const rank=t=>!slots.get(t)?0:slots.get(t).end<=now?2:1;
+    const rank=t=>!slots.get(t)?0:(slots.get(t).end<=now||P.itemIncomplete(t,slots.get(t)))?2:1;
     const compare=(a,b)=>rank(a)-rank(b)||(rank(a)===0?0:rank(a)===1?
       slots.get(a).start.localeCompare(slots.get(b).start):slots.get(b).end.localeCompare(slots.get(a).end));
     $('#tools').innerHTML=`<button data-action="groups">${icon('Pencil',16)}编辑分组</button>`;

@@ -47,7 +47,7 @@
     if(d.joint)editTask({sessionId:d.joint,day:S.day});
     if('dues' in d)M.showDeadlines();
     if('markers' in d)M.showMarkers();
-    if(d.check)M.toggle(d.check);
+    if(d.check)M.toggle(d.check,d.slot||null);
     if(d.group){S.folded.delete(+d.group);editTask({group:+d.group,day:S.day});}
     if(d.action==='groups')M.manageGroups();
     if(d.plan){

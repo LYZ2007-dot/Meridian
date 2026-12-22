@@ -66,7 +66,7 @@
     return '<svg class="done-stamp" viewBox="0 0 80 64" aria-hidden="true"><path d="M10 34L31 54L70 10" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/></svg>';
   }
   function member(t,s,progress){
-    const g=groups.get(t.color),mark=P.outcome(t);
+    const g=groups.get(t.color),item=s?.items.find(i=>i.taskId===t.id),mark=P.itemOutcome(t,item);
     const past=s&&M.history.get(t.id).find(other=>sessionDay(other)<sessionDay(s)||other.start&&other.start<s.start);
     return `<div class="agenda-item tone${g.tone} ${mark}${t.starred?' starred':''}">
       ${doneStamp(mark==='done')}
@@ -76,7 +76,7 @@
         <b>${esc(t.title)}</b>
         ${t.location?`<span class="meta">${icon('MapPin',14)}<span>${esc(t.location)}</span></span>`:''}
         ${progress?`<span class="meta">${icon('ListChecks',14)}<span>${esc(progress)}</span></span>`:''}
-      </button>${M.checkButton(t)}
+      </button>${M.checkButton(t,s)}
     </div>`;
   }
   function card(t){
@@ -214,16 +214,16 @@
     return `<div id="timeScroll"><div id="timeline" style="height:${height}px;min-width:${56+lanes*104}px">
       <div class="hours">${timeRows}</div><div class="track">
       ${placed.map(({t,start,end,lane,count,top,height:boxHeight,tight})=>{
-        const members=t.items?t.items.map(i=>tasks.get(i.taskId)):[t],first=members[0];
+        const members=t.items?t.items.map(i=>({task:tasks.get(i.taskId),item:i})):[{task:t,item:null}],first=members[0]?.task;
         const tone=first?groups.get(first.color).tone:8;
-        const title=members.map(m=>m.title).join('、')||t.title||'一起安排';
+        const title=members.map(m=>m.task.title).join('、')||t.title||'一起安排';
         const time=P.columnLabel(start)+'–'+P.columnLabel(end);
         const attrs=members.length===1?editAttr(first,t.items?t:null):'data-joint="'+t.id+'"';
-        const allDone=members.length>0&&members.every(m=>m.done);
+        const allDone=members.length>0&&members.every(m=>m.task.done);
         const box=`top:${top}px;height:${boxHeight}px;left:${100*lane/count}%;width:calc(${100/count}% - 3px)`;
-        return `<button class="block tone${tone} ${allDone?'done ':''}${members.some(m=>m.starred)?'starred':''}${tight?' tight':''}${count>1?' layer':''}" ${attrs} data-id="${t.id}" style="${box}">
+        return `<button class="block tone${tone} ${allDone?'done ':''}${members.some(m=>m.task.starred)?'starred':''}${tight?' tight':''}${count>1?' layer':''}" ${attrs} data-id="${t.id}" style="${box}">
           ${doneStamp(allDone)}
-          <b>${members.map(m=>`<span class="${P.outcome(m)}">${esc(m.title)}</span>`).join('、')||esc(title)}</b>
+          <b>${members.map(m=>`<span class="${P.itemOutcome(m.task,m.item)}">${esc(m.task.title)}</span>`).join('、')||esc(title)}</b>
           <small>${time}</small>${first?.location?'<small>'+esc(first.location)+'</small>':''}
         </button>`;
       }).join('')}

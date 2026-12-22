@@ -26,9 +26,11 @@
     return `<details class="te-block te-history">
       <summary>${icon('History',18)}历次安排<span>${slots.length} 次</span>${icon('ChevronDown',16)}</summary>
       ${slots.map(s => {
-        const progress = s.items ? entry(s,task.id).progress : task.progress;
+        const row = s.items ? entry(s,task.id) : null;
+        const progress = row ? row.progress : task.progress;
+        const inc = row?.incomplete && !task.done;
         return `<button type="button" data-occurrence="${s.items ? s.id : ''}" ${s.id === current ? 'disabled' : ''}>
-          <span>${when(s)}${progress ? '<small>' + esc(progress) + '</small>' : ''}</span>
+          <span>${when(s)}${inc ? ' · 没完成' : ''}${progress ? '<small>' + esc(progress) + '</small>' : ''}</span>
           ${s.id === current ? '本次' : icon('ChevronRight',16)}</button>`;
       }).join('')}</details>`;
   }
@@ -52,10 +54,11 @@
     // 02:00 would be on the next calendar date, so keep this seed on its day.
     const from = start || base?.start || (base?.day ? base.day + 'T09:00' : M.defaultTime(day));
     const to = !start && base?.end || plus(from, base?.start ? P.duration(base.start,base.end) : t.duration);
-    const progress = continueTask ? '' : source ? entry(source,t.id)?.progress : t.progress;
+    const sourceItem = !groupOnly && source ? entry(source,t.id) : null;
+    const progress = continueTask ? '' : sourceItem ? sourceItem.progress : t.progress;
     const fixedExtension = groupOnly || continueTask;
     let mode = !start && base?.day ? 'day' : start || base || fixedExtension ? 'time' : 'none';
-    let mark = P.outcome(t), starred = !!t.starred, deadline = !!t.deadline;
+    let mark = continueTask ? 'unmarked' : P.itemOutcome(t,sourceItem), starred = !!t.starred, deadline = !!t.deadline;
     let extended = !!(fixedExtension || source || t.extendable);
     let together = groupOnly, dirty = false, busy = false;
     const current = source?.id || (!continueTask && t.id);
@@ -161,8 +164,8 @@
     // Participants other than the main task are staged separately so changing
     // time on one task never moves its neighbours without an explicit choice.
     const rows = (base?.items || []).filter(i => groupOnly || i.taskId !== t.id)
-      .map(i => ({task:tasks.get(i.taskId),progress:i.progress || ''}));
-    const carry = () => [ ...(!groupOnly && mark === 'unmarked' ? [t.id] : []),
+      .map(i => ({task:tasks.get(i.taskId),progress:i.progress || '',incomplete:!!i.incomplete}));
+    const carry = () => [ ...(!groupOnly && mark !== 'done' && (mark !== 'incomplete' || flexible()) ? [t.id] : []),
       ...(together ? rows.filter(r => P.outcome(r.task) === 'unmarked').map(r => r.task.id) : [])];
     const prior = (history, id, before) => history.filter(s => s.id !== source?.id && at(s) < before && entry(s,id).progress)
       .sort((a,b) => at(b).localeCompare(at(a)))[0];
@@ -289,7 +292,8 @@
     }
     function add(task) {
       if (!task || rows.some(r => r.task.id === task.id) || task.id === t.id) return;
-      rows.push({task,progress:entry(source,task.id)?.progress || ''});
+      const existing = entry(source,task.id);
+      rows.push({task,progress:existing?.progress || '',incomplete:!!existing?.incomplete});
       dirty = true;
       query.value = '';
       drawRows();
@@ -302,11 +306,11 @@
       add(available().find(item => item.title === title) || {...P.blank(),title,color:+$('sessionGroup').value});
     }
     function drawRows() {
-      $('teRows').innerHTML = rows.map(({task,progress},i) =>
+      $('teRows').innerHTML = rows.map(({task,progress,incomplete},i) =>
         `<div class="te-member">
           <div class="te-line">
             <label><input type="checkbox" data-mark="${i}" ${task.done ? 'checked' : ''} ${task.incomplete ? 'disabled' : ''}>
-              <span>${esc(task.title)}${task.incomplete ? '（没完成）' : ''}</span></label>
+              <span>${esc(task.title)}${!task.done && (incomplete || task.incomplete) ? '（没完成）' : ''}</span></label>
             <button type="button" data-detach="${i}" aria-label="从本次安排移除 ${esc(task.title)}">${icon('Minus',18)}</button>
           </div>
           <input data-progress="${i}" aria-label="${esc(task.title)}本次进度" placeholder="本次进度（可选）" maxlength="2000" value="${esc(progress)}">
@@ -315,8 +319,9 @@
       ).join('');
       for (const box of all('[data-mark]')) box.onchange = () => {
         const row = rows[+box.dataset.mark];
+        if (box.checked) row.incomplete = false;
         row.task = P.withOutcome(row.task,box.checked ? 'done' : 'unmarked');
-        update();
+        drawRows();
       };
       for (const input of all('[data-progress]')) input.oninput = () => {rows[+input.dataset.progress].progress = input.value;};
       for (const b of all('[data-detach]')) b.onclick = async () => {
@@ -339,7 +344,7 @@
       } else {
         rows.length = 0;
         for (const item of source?.items || []) if (item.taskId !== t.id)
-          rows.push({task:tasks.get(item.taskId),progress:item.progress || ''});
+          rows.push({task:tasks.get(item.taskId),progress:item.progress || '',incomplete:!!item.incomplete});
         query.value = '';
         update();
       }
@@ -352,8 +357,11 @@
 
     function sharedPlan(task,r,note) {
       const selected = new Map(rows.map(row => [row.task.id,row.task]));
-      const items = rows.map(row => ({taskId:row.task.id,progress:row.progress.trim()}));
+      const items = rows.map(row => ({taskId:row.task.id,progress:row.progress.trim(),
+        ...(!row.task.done && row.incomplete ? {incomplete:true} : {})}));
       if (!groupOnly) {
+        const occIncomplete = !task.done && !!task.incomplete;
+        if (occIncomplete) task = P.withOutcome(task,'unmarked');
         // Converting a fixed slot to a shared one replaces that slot. Appending
         // a continuation must leave any existing fixed slot and progress intact.
         if (!source && !continueTask) task = P.unscheduled({...task,progress:undefined,extendable:undefined});
@@ -362,12 +370,19 @@
         selected.set(task.id,task);
         const index = source ? source.items.slice(0,source.items.findIndex(item => item.taskId === task.id))
           .filter(item => selected.has(item.taskId)).length : 0;
-        items.splice(index,0,{taskId:task.id,progress:note});
+        items.splice(index,0,{taskId:task.id,progress:note,...(occIncomplete ? {incomplete:true} : {})});
       }
       const additions = [...selected.values()].filter(x => !tasks.has(x.id));
       const updated = [...additions,...plan.tasks.map(x => selected.get(x.id) || x)];
       const slot = {id:source?.id || P.id(),title:source?.title || '',...r,items};
-      return P.putSession({...plan,tasks:updated},slot);
+      const next = P.putSession({...plan,tasks:updated},slot);
+      if (source) {
+        const detached = new Set(source.items.map(i => i.taskId));
+        for (const item of items) detached.delete(item.taskId);
+        for (const other of next.sessions || []) for (const i of other.items) detached.delete(i.taskId);
+        if (detached.size) next.tasks = next.tasks.map(x => detached.has(x.id) && !x.start ? {...x,extendable:true} : x);
+      }
+      return next;
     }
     async function commit(next,message,r,again=false) {
       if (busy) return;
@@ -416,7 +431,7 @@
         deadline:due(),location:$('location').value.trim(),notes:notes === t.notes.replace(/\r\n?/g,'\n') ? t.notes : notes},mark);
       const note = $('taskProgress')?.value.trim() || '';
       const next = together || continueTask ? sharedPlan(task,r,note) :
-        P.arrangeTask(plan,task,source,r,flexible(),!r && source ? '' : note);
+        P.arrangeTask(plan,task,source,r,flexible(),!r && source ? '' : note,flexible()?mark==='incomplete':undefined);
       // Editing notes on a historical slot must not change the duration of
       // the next drop. Only an actual time edit updates this default.
       if (source && !groupOnly && !together && flexible() && r.start &&

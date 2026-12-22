@@ -273,8 +273,8 @@ document.addEventListener('click',e=>{
   }
   const d=btn.dataset;
   if(btn.hasAttribute('data-close'))btn.closest('dialog').close();
-  else if(d.done)toggleDone(d.done);
-  else if(d.incomplete)toggleDone(d.incomplete,'incomplete');
+  else if(d.done)toggleDone(d.done,'done',d.slot||null);
+  else if(d.incomplete)toggleDone(d.incomplete,'incomplete',d.slot||null);
   else if(d.edit)openEditor(byId(d.edit));
   else if(d.marker){const m=markerById(d.marker);if(m)openMarkerEditor(m);}
   else if(d.markersDay)openDayMarkers(d.markersDay);

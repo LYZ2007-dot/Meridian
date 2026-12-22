@@ -78,11 +78,15 @@ window.Mobile = (() => {
   async function previous(){
     return native?native.postMessage({action:'readPrevious'}):localStorage.getItem(prevKey);
   }
-  function toggle(id){
+  function toggle(id,slotId=null){
     const t=tasks.get(id);
     if(!t)return;
-    const next=P.withOutcome(t,P.outcome(t)==='unmarked'?'done':'unmarked');
-    return change({...data,tasks:data.tasks.map(x=>x===t?next:x)},next.done?'已完成':'已恢复为未标记');
+    const s=slotId?(data.sessions||[]).find(x=>x.id===slotId):null;
+    const item=s?.items.find(i=>i.taskId===id);
+    const current=P.itemOutcome(t,item);
+    const nextMark=current==='unmarked'?'done':'unmarked';
+    const next=P.setOccurrenceOutcome(data,s,id,nextMark);
+    return change(next,nextMark==='done'?'已完成':'已恢复为未标记');
   }
   function defaultTime(day=state.day){
     const at=day===P.columnDate()?Math.ceil(P.columnOffset(P.nowKey())/data.step)*data.step:P.scrollMinute(data.startHour);
