@@ -2,14 +2,16 @@
 // Transport and storage are deliberately outside this module. Only the shared
 // planner model knows the on-disk format of a validated Windows/iOS backup.
 const P = require('../src/model.js');
+const AW = require('../src/academic-weeks.js');
 
 const str = (description, maxLength, minLength = 0) => ({type:'string', description, minLength, maxLength});
 const flag = description => ({type:'boolean', description});
 const integer = (description, minimum = 0, maximum = Number.MAX_SAFE_INTEGER) => ({type:'integer', description, minimum, maximum});
 const taskId = str('list_tasks 返回的事项 id', 80, 1);
 const placementId = str('要操作的那次安排的 placementId。有多次安排时必填。', 80, 1);
+const markerId = str('list_markers 返回的时间点 id', 80, 1);
 const groupId = integer('list_groups 返回的分组 id');
-const outcome = {...str('整项的状态。未标记、已完成、没完成。', 10, 1), enum:['unmarked','done','incomplete']};
+const outcome = {...str('完成情况：unmarked（未标记）、done（已完成）、incomplete（没完成）。', 10, 1), enum:['unmarked','done','incomplete']};
 const page = {offset:integer('从第几条开始，从 0 计'), limit:integer('返回条数，默认 50', 1, 200)};
 const interval = {
   start:str('起点，包含。本地 YYYY-MM-DD 或 YYYY-MM-DDTHH:mm', 16, 10),
@@ -26,6 +28,25 @@ const fields = {
   title:str('事项标题', 300, 1), groupId, location:str('地点', 300), notes:str('备注', 50000),
   deadline:str('独立截止日期或时刻 YYYY-MM-DD 或 YYYY-MM-DDTHH:mm，空字符串清除', 16),
   starred:flag('标为重点')
+};
+const markerColor = str('十六进制颜色 #rrggbb，默认紫色 #7d4ec2。预设：紫罗兰 #7d4ec2、靛蓝 #2d6ec4、青绿 #1f8a7d、琥珀 #c97b18、玫粉 #c24782、暖棕 #8d5a3b', 7, 7);
+const markerFields = {
+  title:str('时间点标题', 300, 1),
+  at:str('本地时刻 YYYY-MM-DDTHH:mm（与 date/time 二选一）', 16, 16),
+  date:str('本地日期 YYYY-MM-DD（配合 time 使用；修改时可单传以保留原时刻）', 10, 10),
+  time:str('本地时间 HH:mm（配合 date 使用；修改时可单传以保留原日期）', 5, 5),
+  color:markerColor
+};
+const academicTermSchema = {
+  type:'object',
+  properties:{
+    name:str('学期或假期名称，如 2026 秋学期、2027 寒假', 40, 1),
+    startDate:str('起始日期 YYYY-MM-DD，非周一将自动对齐至该周周一', 10, 10),
+    weeks:integer('总周数（1-60）', 1, 60),
+    type:{...str('类型：term（学期）或 break（假期）', 5, 4), enum:['term','break']}
+  },
+  required:['name','startDate','weeks','type'],
+  additionalProperties:false
 };
 function tool(name, description, properties, required = [], mode = 'read') {
   return {
@@ -46,27 +67,50 @@ const tools = [
     deadlineFrom:str('截止日期起点 YYYY-MM-DD，包含',10,10), deadlineBefore:str('截止日期终点 YYYY-MM-DD，不包含',10,10),
     ...page
   }),
-  tool('get_schedule','查询与区间重叠的全部安排，包括只定日期的清单。共用时段是一条记录，items 列出各事项。',{...interval,...page},['start','end']),
-  tool('find_free_time','列出区间内的连续空档。已排时段均占用时间，只定日期和截止时间不占用。',{
+  tool('get_schedule','查询与区间重叠的全部安排（含只定日期清单）、该区间内的独立时间点 markers 及对应校历周次。共用时段是一条记录，items 列出各事项。',{...interval,...page},['start','end']),
+  tool('find_free_time','列出区间内的连续空档。已排时段均占用时间，只定日期、截止时间和独立时间点均不占用。',{
     ...interval, minMinutes:integer('每段至少多少分钟，默认 1',1)
   },['start','end']),
-  tool('check_conflicts','busy 为区间内占用时间的安排，available 表示整个区间是否空闲。conflicts 为现有安排相互重叠的时间，共用时段只计一次。',interval,['start','end']),
+  tool('check_conflicts','busy 为区间内占用时间的安排，available 表示整个区间是否空闲。conflicts 为现有安排相互重叠的时间，共用时段只计一次，时间点不引发冲突。',interval,['start','end']),
+  tool('list_markers','列出独立时间点标记（时间轴上的时刻横线，不占用时段、不进待办）。可按 id、关键词或时间区间筛选。',{
+    markerId, query:str('在时间点标题中搜索', 300), ...interval, ...page
+  }),
+  tool('get_academic_calendar','查询校历周数配置、今天或指定日期对应的周次，并支持按学期/假期名称与第 N 周换算对应周一至周日日期范围。',{
+    date:str('查询指定日期对应的校历周次 YYYY-MM-DD', 10, 10),
+    term:str('按学期或假期名称筛选（支持全称、简称或子串，如 "2026 秋学期"、"秋学期"、"寒假"）；搭配 week 使用时可省略，默认取当前或最近有效学期', 40, 1),
+    week:integer('要换算的周次（从 1 开始），返回该周周一至周日及每日日期', 1, 60)
+  }),
   tool('create_task','新建待办。可同时指定 start 和 end，或仅指定 day。未传时间时只记入待办。',{
     ...fields,...timing, extendable:flag('创建可延长事项。只定日期或填写进度时自动开启。')
   },['title'],'add'),
-  tool('update_task','只更新传入的字段。标题等属于整项，改期或改进度只影响一次安排。改动共用时间时本事项会移出原时段。',{
-    taskId, placementId,...fields,...timing
+  tool('update_task','只更新传入的字段。标题等属于整项，改期、改进度或切换可延长只影响对应安排。对普通红叉事项开启可延长会把红叉迁至该次安排并回到待办。改动共用时间时本事项会移出原时段。',{
+    taskId, placementId,...fields,...timing,
+    extendable:flag('切换可延长状态。普通红叉事项开启可延长后，红叉迁至历史安排、事项恢复未标记并留在待办。')
   },['taskId'],'edit'),
-  tool('set_outcome','设置整项或单次可延长安排的完成情况。传 placementId 且设为 incomplete/unmarked 时仅标记该次安排，事项仍留在待办。',{taskId,placementId,outcome},['taskId','outcome'],'edit'),
-  tool('continue_task','为未标记事项增加一次安排，保留所有历史和进度。请传 start 和 end 或 day。progress 仅用于新安排。',{
+  tool('set_outcome','设置整项或单次可延长安排的完成情况。对可延长事项设 incomplete 时仅标记该次安排（多次安排时须传 placementId），事项仍留在待办；设 done 会标记整项完成。',{taskId,placementId,outcome},['taskId','outcome'],'edit'),
+  tool('continue_task','为未标记事项增加一次安排，保留所有历史和进度（不继承历史红叉）。请传 start 和 end 或 day。progress 仅用于新安排。',{
     taskId,...timing
   },['taskId'],'add'),
-  tool('cancel_placement','仅取消该事项的某一次安排，保留其他日期、共用成员及待办。',{
+  tool('cancel_placement','仅取消该事项的某一次安排，保留其他日期、历史红叉、共用成员及待办。',{
     taskId, placementId, discardProgress:flag('若本次有进度，仅在用户确认可一并移除后传 true')
   },['taskId'],'edit'),
-  tool('delete_task','删除整个事项和它的所有安排及进度，保留共用时段里的其他事项。仅取消一次时用 cancel_placement。',{taskId},['taskId'],'edit')
+  tool('delete_task','删除整个事项和它的所有安排及进度，保留共用时段里的其他事项。仅取消一次时用 cancel_placement。',{taskId},['taskId'],'edit'),
+  tool('create_marker','新建独立时间点标记（时间轴上的半透明横线，不占用时段、不进待办）。请传 at 或 date+time，颜色默认紫色 #7d4ec2。',{
+    ...markerFields
+  },['title'],'add'),
+  tool('update_marker','修改已有时间点标记的标题、时刻或颜色，只更新传入字段。',{
+    markerId, ...markerFields
+  },['markerId'],'edit'),
+  tool('delete_marker','删除指定时间点标记。',{markerId},['markerId'],'edit'),
+  tool('update_academic_calendar','修改校历周数设置：可开关显示、替换自定义学期/假期列表，或恢复上海科技大学 2025–2027 默认校历。非周一的起始日自动对齐至该周周一。',{
+    enabled:flag('是否启用校历周数显示'),
+    terms:{type:'array', maxItems:200, description:'完整学期/假期列表（传空数组 [] 可清空）。不能与 resetPreset 同时传入。', items:academicTermSchema},
+    resetPreset:flag('传 true 一键恢复上海科技大学 2025–2027 默认校历（除非显式传 enabled:false，否则同时启用）')
+  },[],'edit')
 ];
 
+const WEEKDAY_LABELS = ['周一','周二','周三','周四','周五','周六','周日'];
+const validClock = value => typeof value === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);
 function timestamp(value) {
   if (typeof value !== 'string' || !P.validDate(value.slice(0,10)) || !/^T(?:[01]\d|2[0-3]):[0-5]\d$/.test(value.slice(10)))
     throw Error('请填写有效的本地时刻 YYYY-MM-DDTHH:mm。');
@@ -75,6 +119,11 @@ function timestamp(value) {
 function range(start,end) {
   if (timestamp(start) >= timestamp(end)) throw Error('结束时刻必须晚于开始时刻。');
   return {start,end};
+}
+function intervalBounds(a) {
+  const point = day => a.plannerDay ? P.columnPoint(day,0) : day+'T00:00';
+  const bound = s => P.validDate(s) ? point(s) : timestamp(s);
+  return {point,bound};
 }
 function timingOf(s) {
   return s.day ? {day:s.day} : {start:s.start,end:s.end};
@@ -92,6 +141,9 @@ function paginate(list, {offset = 0, limit = 50}, key) {
 function byTime(a,b) {
   const at = s => s.day ? P.columnPoint(s.day,0) : s.start;
   return at(a).localeCompare(at(b));
+}
+function byMarkerTime(a,b) {
+  return a.at.localeCompare(b.at) || a.id.localeCompare(b.id);
 }
 
 // A placement identifies one appearance. Fixed appointments use their task ID.
@@ -114,6 +166,7 @@ function describeTask(t, index, now, includeNotes) {
     : [...sessions];
   return {
     id:t.id,title:t.title,groupId:t.color,location:t.location,starred:!!t.starred,
+    extendable:!!(t.extendable === true || (sessions.length > 0 && t.extendable !== false)),
     outcome:P.outcome(t),deadline:t.deadline || null,overdue:P.deadlineState(t,now) === 'late',
     missed:!!P.missedAt(t,now,P.nextSlot(t,sessions,now)),
     ...(!t.start && t.progress ? {progress:t.progress} : {}),
@@ -141,9 +194,121 @@ function listTasks(plan, a) {
   return paginate(results,a,'tasks');
 }
 
+function listMarkers(plan, a) {
+  const {bound} = intervalBounds(a);
+  const start = a.start !== undefined ? bound(a.start) : null;
+  const end = a.end !== undefined ? bound(a.end) : null;
+  if (start && end && start >= end) throw Error('结束时刻必须晚于开始时刻。');
+  const query = a.query?.trim().toLowerCase();
+  const results = (plan.markers || []).filter(m =>
+    (!a.markerId || m.id === a.markerId) &&
+    (!start || m.at >= start) &&
+    (!end || m.at < end) &&
+    (!query || m.title.toLowerCase().includes(query))
+  ).sort(byMarkerTime);
+  return {...paginate(results,a,'markers'),defaultColor:P.DEFAULT_MARKER_COLOR,presetColors:P.markerColors};
+}
+
+function formatTerm(term) {
+  const startDate = AW.monday(term.startDate);
+  return {
+    name:term.name,shortName:AW.shortTermName(term.name),
+    startDate,endDate:AW.termEndDate(startDate,term.weeks),
+    weeks:term.weeks,type:term.type === 'break' ? 'break' : 'term'
+  };
+}
+function buildResolvedWeek(term, week) {
+  const weekStart = AW.shift(term.startDate,(week - 1) * 7);
+  const weekEnd = AW.shift(weekStart,6);
+  return {
+    name:term.name,shortName:term.shortName,type:term.type,week,totalWeeks:term.weeks,
+    startDate:term.startDate,endDate:term.endDate,
+    weekStart,weekEnd,scheduleEnd:AW.shift(weekEnd,1),
+    days:WEEKDAY_LABELS.map((label,idx)=>({weekday:idx+1,label,date:AW.shift(weekStart,idx)})),
+    isLastTwoWeeks:term.type === 'term' && term.weeks >= 2 && week > term.weeks - 2,
+    label:`${term.shortName} · 第${week}周`
+  };
+}
+function pickPreferredTerm(candidates, today, explicitTerm) {
+  if (!candidates.length) return null;
+  const active = candidates.filter(t => today >= t.startDate && today <= t.endDate);
+  if (active.length) return active.sort((a,b)=>b.startDate.localeCompare(a.startDate))[0];
+  let pool = candidates;
+  if (!explicitTerm) {
+    const semesters = candidates.filter(t => t.type === 'term');
+    if (semesters.length) pool = semesters;
+  }
+  const upcoming = pool.filter(t => t.startDate >= today).sort((a,b)=>a.startDate.localeCompare(b.startDate));
+  if (upcoming.length) return upcoming[0];
+  return [...pool].sort((a,b)=>b.startDate.localeCompare(a.startDate))[0];
+}
+function getAcademicCalendar(plan, a = {}) {
+  const cal = AW.resolveCalendar(plan);
+  const terms = cal.terms.map(formatTerm);
+  const today = P.nowKey().slice(0,10);
+  const result = {
+    enabled:cal.enabled,isDefault:AW.isDefault(cal),terms,
+    currentWeek:AW.getAcademicWeek(today,plan)
+  };
+  if (a.date !== undefined) {
+    if (!P.validDate(a.date)) throw Error('请填写有效的日期 YYYY-MM-DD。');
+    result.date = a.date;
+    result.academicWeek = AW.getAcademicWeek(a.date,plan);
+  }
+  if (a.term !== undefined || a.week !== undefined) {
+    if (!cal.enabled) {
+      result.matchedTerms = [];
+      if (a.week !== undefined) result.resolvedWeek = null;
+      return result;
+    }
+    let matched = terms;
+    if (a.term !== undefined) {
+      const q = a.term.trim();
+      if (!q) throw Error('学期或假期名称不能为空。');
+      const ql = q.toLowerCase();
+      const exactName = terms.filter(t => t.name.toLowerCase() === ql);
+      const exactShort = exactName.length ? exactName : terms.filter(t => t.shortName.toLowerCase() === ql);
+      matched = exactShort.length ? exactShort : terms.filter(t => t.name.toLowerCase().includes(ql));
+    }
+    result.matchedTerms = matched;
+    if (a.week !== undefined) {
+      const inRange = matched.filter(t => a.week >= 1 && a.week <= t.weeks);
+      const preferred = pickPreferredTerm(inRange,today,a.term !== undefined);
+      result.resolvedWeek = preferred ? buildResolvedWeek(preferred,a.week) : null;
+      if (inRange.length > 1) result.matchedWeeks = inRange.map(t => buildResolvedWeek(t,a.week));
+    }
+  }
+  return result;
+}
+function academicWeeksInRange(plan, start, end, plannerDay) {
+  const startDay = plannerDay ? P.columnDate(start) : start.slice(0,10);
+  const endMinus1 = P.toPoint(end.slice(0,10),P.minute(end.slice(11)) - 1);
+  let lastDay = plannerDay ? P.columnDate(endMinus1) : endMinus1.slice(0,10);
+  if (lastDay < startDay) lastDay = startDay;
+  const academicWeek = AW.getAcademicWeek(startDay,plan);
+  const seen = new Set();
+  const academicWeeks = [];
+  const push = info => {
+    if (!info) return;
+    const key = info.name + '#' + info.week;
+    if (!seen.has(key)) { seen.add(key); academicWeeks.push(info); }
+  };
+  if (AW.daysBetween(startDay,lastDay) <= 732) {
+    let cur = AW.monday(startDay);
+    const limit = AW.monday(lastDay);
+    while (cur <= limit) {
+      push(AW.getAcademicWeek(cur,plan));
+      cur = AW.shift(cur,7);
+    }
+  } else {
+    push(academicWeek);
+    push(AW.getAcademicWeek(lastDay,plan));
+  }
+  return {academicWeek,academicWeeks};
+}
+
 function schedule(plan, name, a) {
-  const point = day => a.plannerDay ? P.columnPoint(day,0) : day+'T00:00';
-  const bound = s => P.validDate(s) ? point(s) : timestamp(s);
+  const {point,bound} = intervalBounds(a);
   const {start,end} = range(bound(a.start),bound(a.end));
   const tasks = new Map(plan.tasks.map(t=>[t.id,t]));
   const blocks = [...plan.tasks.filter(t=>t.start),...(plan.sessions || [])].filter(s=>
@@ -155,13 +320,18 @@ function schedule(plan, name, a) {
     items:(s.items || [{taskId:s.id,progress:s.progress}]).map(entry=>{
       const {taskId,progress} = entry;
       const t = tasks.get(taskId);
-      return {taskId,title:t.title,location:t.location,outcome:P.itemOutcome(t,s.items?entry:null),groupId:t.color,
-        starred:!!t.starred,deadline:t.deadline || null,progress:progress || ''};
+      const isSession = !!s.items;
+      return {taskId,title:t.title,location:t.location,outcome:P.itemOutcome(t,isSession?entry:null),
+        taskOutcome:P.outcome(t),groupId:t.color,
+        starred:!!t.starred,deadline:t.deadline || null,progress:progress || '',
+        ...(isSession && entry.incomplete ? {incomplete:true} : {})};
     })
   });
   if (name === 'get_schedule') {
     const page = paginate(blocks,a,'events');
-    return {start,end,...page,events:page.events.map(event)};
+    const markers = (plan.markers || []).filter(m=>m.at >= start && m.at < end).sort(byMarkerTime);
+    const academic = academicWeeksInRange(plan,start,end,!!a.plannerDay);
+    return {start,end,...page,events:page.events.map(event),markers,...academic};
   }
   if (name === 'check_conflicts') {
     // Planner.conflicts operates on wall-clock minutes. Clip at query bounds
@@ -189,6 +359,64 @@ function schedule(plan, name, a) {
   return {start,end,slots};
 }
 
+function resolveMarkerAt(a, existingAt = null) {
+  if (a.at !== undefined) {
+    if (a.date !== undefined || a.time !== undefined) throw Error('请只传 at，或只传 date 与 time。');
+    return timestamp(a.at);
+  }
+  if (a.date !== undefined || a.time !== undefined) {
+    const date = a.date !== undefined ? a.date : existingAt?.slice(0,10);
+    const time = a.time !== undefined ? a.time : existingAt?.slice(11,16);
+    if (!P.validDate(date) || !validClock(time)) throw Error('请填写有效的日期 YYYY-MM-DD 和时刻 HH:mm。');
+    return date + 'T' + time;
+  }
+  if (existingAt) return existingAt;
+  throw Error('请填写时间点时刻 at（YYYY-MM-DDTHH:mm）或 date 与 time。');
+}
+function resolveMarkerColor(color, fallback = P.DEFAULT_MARKER_COLOR) {
+  if (color === undefined) return fallback;
+  if (!P.validHexColor(color)) throw Error('请填写有效的十六进制颜色 #rrggbb。');
+  return color.toLowerCase();
+}
+function writeMarker(plan, name, a) {
+  if (name === 'create_marker') {
+    const title = a.title.trim();
+    if (!title) throw Error('请填写时间点标题。');
+    const marker = {id:P.id(),title,at:resolveMarkerAt(a),color:resolveMarkerColor(a.color)};
+    const validated = P.validate(P.putMarker(plan,marker));
+    return {plan:validated,result:{marker:validated.markers.find(m=>m.id === marker.id)}};
+  }
+  const existing = (plan.markers || []).find(m=>m.id === a.markerId);
+  if (!existing) throw Error(name === 'delete_marker' ? '找不到待删除的时间点。' : '找不到时间点，请重新查询。');
+  if (name === 'delete_marker') {
+    return {plan:P.validate(P.removeMarker(plan,existing.id)),result:{deletedMarkerId:existing.id}};
+  }
+  if (a.title === undefined && a.at === undefined && a.date === undefined && a.time === undefined && a.color === undefined)
+    throw Error('请提供要修改的字段。');
+  const title = a.title !== undefined ? a.title.trim() : existing.title;
+  if (!title) throw Error('请填写时间点标题。');
+  const updated = {id:existing.id,title,at:resolveMarkerAt(a,existing.at),color:resolveMarkerColor(a.color,existing.color)};
+  const validated = P.validate(P.putMarker(plan,updated));
+  return {plan:validated,result:{marker:validated.markers.find(m=>m.id === existing.id)}};
+}
+function writeAcademicCalendar(plan, a) {
+  if (a.enabled === undefined && a.terms === undefined && !a.resetPreset)
+    throw Error('请提供要修改的校历选项（enabled、terms 或 resetPreset）。');
+  if (a.resetPreset && a.terms !== undefined)
+    throw Error('resetPreset 不能与 terms 同时使用。');
+  const current = AW.resolveCalendar(plan);
+  const candidate = {
+    enabled:a.enabled !== undefined ? a.enabled : (a.resetPreset ? true : current.enabled),
+    terms:a.resetPreset ? AW.presetShanghaitech() : (a.terms !== undefined ? a.terms : current.terms)
+  };
+  const normalized = AW.validateCalendar(candidate);
+  const next = {...plan};
+  if (normalized) next.academicCalendar = normalized;
+  else delete next.academicCalendar;
+  const validated = P.validate(next);
+  return {plan:validated,result:getAcademicCalendar(validated)};
+}
+
 function editFields(t,a) {
   const next = {...t};
   if (a.groupId !== undefined) next.color = a.groupId;
@@ -206,7 +434,7 @@ function changePlacement(plan, t, name, a) {
   const when = placementRange(a);
   const selected = a.placementId ? previous.find(s=>s.id === a.placementId) : previous[0];
   if (a.placementId && !selected) throw Error('这次安排不存在或不属于该事项，请刷新后重试。');
-  if (name === 'update_task' && !when && a.progress === undefined) {
+  if (name === 'update_task' && !when && a.progress === undefined && a.extendable === undefined) {
     if (!Object.keys(fields).some(key=>a[key] !== undefined)) throw Error('请提供要修改的字段。');
     return replaceTask(plan,t);
   }
@@ -222,20 +450,38 @@ function changePlacement(plan, t, name, a) {
     return P.putSession(next,{id:P.id(),title:'',...when,items:[{taskId:t.id,progress:a.progress?.trim()}]});
   }
   const source = selected?.items ? selected : null;
-  const oldProgress = source ? source.items.find(i=>i.taskId === t.id).progress : t.progress;
+  const sourceItem = source ? source.items.find(i=>i.taskId === t.id) : null;
+  const oldProgress = sourceItem ? sourceItem.progress : t.progress;
   if (name === 'cancel_placement') {
     if (!selected) throw Error('此事项没有可取消的安排。');
     if (oldProgress && !a.discardProgress) throw Error('这次安排有进度，需用户确认移除后再传 discardProgress=true。');
     const next = !source && oldProgress ? replaceTask(plan,{...t,progress:undefined}) : plan;
     return P.cancelPlacement(next,source,t.id);
   }
-  if (!when && !selected) throw Error('填写进度前请先指定安排的时间或日期。');
+  if (!when && !selected) {
+    if (a.progress !== undefined) throw Error('填写进度前请先指定安排的时间或日期。');
+    if (a.extendable !== undefined) {
+      return replaceTask(plan,a.extendable ? {...t,extendable:true} : {...t,extendable:undefined});
+    }
+    throw Error('填写进度前请先指定安排的时间或日期。');
+  }
   const target = when || timingOf(selected);
   const progress = a.progress ?? oldProgress ?? '';
-  const extend = !!(source || target.day || t.extendable || progress.trim());
-  return P.arrangeTask(plan,t,source,target,extend,progress);
+  if (a.extendable === false && (target.day || progress.trim()))
+    throw Error('只定日期或记录进度时需要可延长安排。');
+  const extend = a.extendable !== undefined
+    ? a.extendable
+    : !!(source || target.day || t.extendable || progress.trim());
+  const taskForArrange = !extend && sourceItem?.incomplete && !t.done
+    ? P.withOutcome(t,'incomplete')
+    : t;
+  return P.arrangeTask(plan,taskForArrange,source,target,extend,progress);
 }
 function write(plan, name, a) {
+  if (name === 'create_marker' || name === 'update_marker' || name === 'delete_marker')
+    return writeMarker(plan,name,a);
+  if (name === 'update_academic_calendar')
+    return writeAcademicCalendar(plan,a);
   let t, next;
   if (name === 'create_task') {
     t = editFields({...P.blank(),color:plan.groups[0].id},a);
@@ -253,10 +499,21 @@ function write(plan, name, a) {
         return {plan:P.validate(P.removeTask(plan,t.id)),result:{deletedTaskId:t.id}};
       case 'set_outcome': {
         if (!outcome.enum.includes(a.outcome)) throw Error('无效的完成状态。');
+        const sessions = (plan.sessions || []).filter(s=>s.items.some(i=>i.taskId === t.id));
+        const previous = t.start ? [t,...sessions] : sessions;
         let source = null;
         if (a.placementId) {
-          source = (plan.sessions || []).find(s=>s.id === a.placementId && s.items.some(i=>i.taskId === t.id)) || null;
+          source = sessions.find(s=>s.id === a.placementId) || null;
           if (!source && !(t.start && a.placementId === t.id)) throw Error('这次安排不存在或不属于该事项，请刷新后重试。');
+        } else if (sessions.length) {
+          if (a.outcome === 'incomplete') {
+            if (!t.start && sessions.length === 1) source = sessions[0];
+            else throw Error('可延长事项有多次安排，标记「没完成」时请指定 placementId。');
+          } else if (a.outcome === 'unmarked' && P.outcome(t) === 'unmarked') {
+            if (previous.length === 1 && !t.start) source = sessions[0];
+            else if (sessions.some(s=>s.items.some(i=>i.taskId === t.id && i.incomplete)))
+              throw Error('该事项有多次安排，请指定要清除红叉的 placementId。');
+          }
         }
         next = P.setOccurrenceOutcome(plan,source,t.id,a.outcome);
         break;
@@ -279,6 +536,8 @@ function execute(name,args,plan) {
   switch (name) {
     case 'list_groups': return {result:{groups:plan.groups.map(({id,name})=>({id,name}))}};
     case 'list_tasks': return {result:listTasks(plan,args)};
+    case 'list_markers': return {result:listMarkers(plan,args)};
+    case 'get_academic_calendar': return {result:getAcademicCalendar(plan,args)};
     case 'get_schedule':
     case 'check_conflicts':
     case 'find_free_time': return {result:schedule(plan,name,args)};

@@ -31,7 +31,7 @@ function sandbox(root,runId) {
   for (const dir of Object.values(env)) fs.mkdirSync(dir,{recursive:true});
   // No inherited provider keys or session variables. Only use the loopback API.
   for (const k of ['SystemRoot','SYSTEMDRIVE','COMSPEC','Path','PATHEXT','WINDIR',
-    'ProgramFiles','ProgramFiles(x86)','PROCESSOR_ARCHITECTURE','ProgramData','NUMBER_OF_PROCESSORS']) {
+    'ProgramFiles','ProgramFiles(x86)','PROCESSOR_ARCHITECTURE','ProgramData','NUMBER_OF_PROCESSORS','NODE_PATH']) {
     if (process.env[k]) env[k] = process.env[k];
   }
   env.ALL_PROXY = env.HTTPS_PROXY = env.HTTP_PROXY = 'http://127.0.0.1:9';
@@ -39,8 +39,10 @@ function sandbox(root,runId) {
   const config = path.join(env.XDG_CONFIG_HOME,'muse');
   fs.mkdirSync(config);
   const args = [path.join(__dirname,'..','mcp','server.cjs'),'--verify',runId];
+  const server = {type:'stdio',command:process.execPath,args,
+    ...(process.env.NODE_PATH ? {env:{NODE_PATH:process.env.NODE_PATH}} : {})};
   fs.writeFileSync(path.join(config,'settings.json'),JSON.stringify({
-    schema_version:1, mcpServers:{zhaomu:{type:'stdio',command:process.execPath,args}}
+    schema_version:1, mcpServers:{zhaomu:server}
   }));
   return env;
 }
@@ -89,8 +91,11 @@ test('Muse discovers the Windows MCP tools and writes then reads an isolated tas
       const {tools,input} = JSON.parse(body);
       if (step===0) {
         const names = tools.find(s=>s.name==='mcp__zhaomu')?.tools.map(t=>t.name) || [];
-        assert.ok(names.length>=12,'MCP catalog incomplete');
+        assert.ok(names.length>=18,'MCP catalog incomplete');
         for (const [name] of calls) assert.ok(names.includes(name),name);
+        for (const extra of ['list_markers','create_marker','update_marker','delete_marker','get_academic_calendar','update_academic_calendar']) {
+          assert.ok(names.includes(extra),extra);
+        }
         t.diagnostic('Muse discovered '+names.length+' tools');
       } else {
         const output = input.find(i=>i.type==='function_call_output' && i.call_id==='call_'+(step-1));

@@ -18,5 +18,6 @@ Meridian（原名「朝暮」）帮助用户随手记下容易忘的事，再自
 - 桌面界面在 `src/`，拖动看 `interactions.js`，并列和续排看 `sessions.js` 与 `sessions.css`。先用 `node build.js` 生成 `Meridian.html`，再按改动选跑 `node tests/occurrences.js`、`node tests/continuation.js`、`node tests/parallel.js` 等。避免直接修改生成文件。
 - Windows 外壳和存储见 `src/Windows.cs`、`src/PlanFiles.cs`。`.\build.ps1` 构建桌面版 `Meridian.exe`。`.\build.ps1 -Verify` 运行验证，也会重新生成网页和 `mcp/PlanWriter.exe`。为兼容既有日程，本地数据目录保持 `%LOCALAPPDATA%\ShiyuPlanner`。
 - [Muse 接入](mcp/README.md)与 Windows 共用计划文件，注意并发修改和版本检查。[iPhone 端](ios/README.md)使用 `mobile/` 和共享模型，运行 `node build-ios.js` 构建。两端通过备份交换计划，存储各自独立。`zhaomu-iphone/` 是单独的发布仓库。
+- **MCP 同步演进约束**：后续每次修复 Bug 或新增涉及日程、状态、时间点、校历或新数据类型的功能，必须同步评估并更新 `mcp/` 工具接口（`mcp/tools.cjs`、`mcp/server.cjs`、`mcp/storage.cjs`）、对应自动化测试（`tests/mcp-tools.test.cjs`、`tests/mcp-server.test.cjs`、`tests/mcp-desktop.cjs`）与 `mcp/README.md`，确保 Muse 始终可通过正式 MCP 工具直接操控，无需绕路手动修改 `plan.json`。
 
 若用户改变长期使用规则，随改动更新相关说明和测试。保留与本次请求无关的已有修改。

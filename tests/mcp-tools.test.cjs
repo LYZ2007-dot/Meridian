@@ -31,8 +31,8 @@ function shared() {
 }
 
 test('MCP 工具声明完整，读取和改动提示明确',()=>{
-  assert.equal(tools.length,11);
-  assert.equal(new Set(tools.map(t=>t.name)).size,11);
+  assert.equal(tools.length,17);
+  assert.equal(new Set(tools.map(t=>t.name)).size,17);
   for (const tool of tools) {
     const {type,properties,required,additionalProperties} = tool.inputSchema;
     assert.equal(type,'object');
@@ -41,7 +41,7 @@ test('MCP 工具声明完整，读取和改动提示明确',()=>{
     assert.equal(tool.annotations.openWorldHint,false);
     if (tool.annotations.readOnlyHint) assert.equal(tool.annotations.destructiveHint,false);
   }
-  assert.equal(tools.filter(t=>t.annotations.readOnlyHint).length,5);
+  assert.equal(tools.filter(t=>t.annotations.readOnlyHint).length,7);
 });
 
 test('新建未排期待办，使用当前首分组，按备注搜索，修改分组、时间和状态',()=>{
@@ -291,4 +291,175 @@ test('MCP 写入工具完整保留自定义校历配置',()=>{
   assert.deepEqual(f.plan.academicCalendar,academicCalendar);
   f.run('delete_task',{taskId:task.id});
   assert.deepEqual(f.plan.academicCalendar,academicCalendar);
+});
+
+test('独立时间点 CRUD、颜色校验、区间/Meridian日筛选与日程查询集成且不影响空档',()=>{
+  const f = fixture(), {run} = f;
+  // 默认紫色与 at 格式创建
+  const m1 = run('create_marker',{title:' 演唱会开抢 ',at:'2026-12-23T12:00'}).marker;
+  assert.equal(m1.title,'演唱会开抢');
+  assert.equal(m1.at,'2026-12-23T12:00');
+  assert.equal(m1.color,'#7d4ec2');
+  // date + time + 大写颜色自动归一化
+  const m2 = run('create_marker',{title:'凌晨抢号',date:'2026-12-24',time:'01:15',color:'#2D6EC4'}).marker;
+  assert.equal(m2.at,'2026-12-24T01:15');
+  assert.equal(m2.color,'#2d6ec4');
+  // list_markers 支持全量、关键词、id 与 plannerDay 筛选并返回预设色
+  const all = run('list_markers');
+  assert.equal(all.total,2);
+  assert.equal(all.defaultColor,'#7d4ec2');
+  assert.equal(all.presetColors.length,6);
+  assert.deepEqual(all.markers.map(m=>m.id),[m1.id,m2.id]);
+  assert.equal(run('list_markers',{query:'抢号'}).total,1);
+  assert.equal(run('list_markers',{markerId:m1.id}).markers[0].title,'演唱会开抢');
+  // 自然日 vs plannerDay：2026-12-24T01:15 归属 2026-12-23 的 Meridian 列
+  assert.deepEqual(run('list_markers',{start:'2026-12-23',end:'2026-12-24'}).markers.map(m=>m.id),[m1.id]);
+  assert.deepEqual(run('list_markers',{start:'2026-12-23',end:'2026-12-24',plannerDay:true}).markers.map(m=>m.id),[m1.id,m2.id]);
+  // get_schedule 顺带返回区间内的 markers，find_free_time / check_conflicts 不受影响
+  const sched = run('get_schedule',{start:'2026-12-23',end:'2026-12-24',plannerDay:true});
+  assert.deepEqual(sched.markers.map(m=>m.id),[m1.id,m2.id]);
+  assert.equal(run('check_conflicts',{start:'2026-12-23T11:30',end:'2026-12-23T12:30'}).available,true);
+  assert.deepEqual(run('find_free_time',{start:'2026-12-23T11:30',end:'2026-12-23T12:30'}).slots,[
+    {start:'2026-12-23T11:30',end:'2026-12-23T12:30',minutes:60}
+  ]);
+  // update_marker 支持局部改标题、单改 time、单改 date、改色与传 at
+  const u1 = run('update_marker',{markerId:m1.id,time:'12:30',color:'#C24782'}).marker;
+  assert.equal(u1.at,'2026-12-23T12:30');
+  assert.equal(u1.color,'#c24782');
+  const u2 = run('update_marker',{markerId:m1.id,date:'2026-12-25',title:'二次开抢'}).marker;
+  assert.equal(u2.at,'2026-12-25T12:30');
+  assert.equal(u2.title,'二次开抢');
+  // 非法输入不改动计划
+  const snapshot = structuredClone(f.plan);
+  for (const [name,args] of [
+    ['create_marker',{title:'  ',at:'2026-12-23T10:00'}],
+    ['create_marker',{title:'缺时间'}],
+    ['create_marker',{title:'混传',at:'2026-12-23T10:00',date:'2026-12-23'}],
+    ['create_marker',{title:'坏日期',date:'2026-02-29',time:'10:00'}],
+    ['create_marker',{title:'坏时刻',date:'2026-12-23',time:'24:00'}],
+    ['create_marker',{title:'坏颜色',at:'2026-12-23T10:00',color:'purple'}],
+    ['create_marker',{title:'短颜色',at:'2026-12-23T10:00',color:'#123'}],
+    ['update_marker',{markerId:m1.id}],
+    ['update_marker',{markerId:'missing',title:'无'}],
+    ['update_marker',{markerId:m1.id,color:'#zzzzzz'}],
+    ['delete_marker',{markerId:'missing'}],
+    ['list_markers',{start:'2026-12-24',end:'2026-12-23'}]
+  ]) assert.throws(()=>run(name,args),name);
+  assert.deepEqual(f.plan,snapshot);
+  // 删除全部时间点后 plan.markers 规范省略
+  assert.equal(run('delete_marker',{markerId:m1.id}).deletedMarkerId,m1.id);
+  assert.equal(f.plan.markers.length,1);
+  assert.equal(run('delete_marker',{markerId:m2.id}).deletedMarkerId,m2.id);
+  assert.equal(Object.hasOwn(f.plan,'markers'),false);
+});
+
+test('校历周数查询、按学期与第 N 周换算日期范围、读写配置及与 get_schedule 联动',()=>{
+  const f = fixture(), {run} = f;
+  // 默认启用上海科技大学 2025-2027 校历
+  const cal = run('get_academic_calendar');
+  assert.equal(cal.enabled,true);
+  assert.equal(cal.isDefault,true);
+  assert.equal(cal.terms.length,10);
+  // 按日期查周次
+  const d15 = run('get_academic_calendar',{date:'2026-12-23'});
+  assert.equal(d15.academicWeek.name,'2026 秋学期');
+  assert.equal(d15.academicWeek.week,15);
+  assert.equal(d15.academicWeek.weekStart,'2026-12-21');
+  assert.equal(d15.academicWeek.weekEnd,'2026-12-27');
+  assert.equal(run('get_academic_calendar',{date:'2025-09-14'}).academicWeek,null);
+  // 按学期 + 第 16 周换算周一至周日及周三具体日期
+  const w16 = run('get_academic_calendar',{term:'2026 秋学期',week:16});
+  assert.equal(w16.resolvedWeek.name,'2026 秋学期');
+  assert.equal(w16.resolvedWeek.week,16);
+  assert.equal(w16.resolvedWeek.weekStart,'2026-12-28');
+  assert.equal(w16.resolvedWeek.weekEnd,'2027-01-03');
+  assert.equal(w16.resolvedWeek.scheduleEnd,'2027-01-04');
+  assert.deepEqual(w16.resolvedWeek.days[2],{weekday:3,label:'周三',date:'2026-12-30'});
+  // 按简称匹配多个学年时返回 matchedWeeks，超周数/不存在学期优雅返回 null
+  const breaks = run('get_academic_calendar',{term:'寒假',week:2});
+  assert.equal(breaks.resolvedWeek.type,'break');
+  assert.equal(breaks.matchedWeeks.length,2);
+  assert.equal(run('get_academic_calendar',{term:'2026 秋学期',week:19}).resolvedWeek,null);
+  assert.deepEqual(run('get_academic_calendar',{term:'不存在学期',week:1}).matchedTerms,[]);
+  // get_schedule 附带单周与跨周 academicWeek / academicWeeks
+  const singleWeek = run('get_schedule',{start:w16.resolvedWeek.weekStart,end:w16.resolvedWeek.scheduleEnd});
+  assert.equal(singleWeek.academicWeek.week,16);
+  assert.equal(singleWeek.academicWeeks.length,1);
+  const crossTerm = run('get_schedule',{start:'2027-01-11',end:'2027-01-25'});
+  assert.deepEqual(crossTerm.academicWeeks.map(w=>`${w.name}#${w.week}`),['2026 秋学期#18','2027 寒假#1']);
+  // 修改为自定义校历（非周一自动对齐周一）
+  const custom = run('update_academic_calendar',{
+    terms:[{name:'测试秋学期',startDate:'2026-09-16',weeks:16,type:'term'}]
+  });
+  assert.equal(custom.enabled,true);
+  assert.equal(custom.isDefault,false);
+  assert.equal(custom.terms[0].startDate,'2026-09-14');
+  assert.equal(run('get_academic_calendar',{date:'2026-12-23'}).academicWeek.name,'测试秋学期');
+  assert.equal(run('get_academic_calendar',{week:16}).resolvedWeek.weekStart,'2026-12-28');
+  // 关闭校历后周次查询和日程返回 null / []，保留 terms 配置
+  const disabled = run('update_academic_calendar',{enabled:false});
+  assert.equal(disabled.enabled,false);
+  assert.equal(disabled.currentWeek,null);
+  assert.equal(run('get_academic_calendar',{date:'2026-12-23'}).academicWeek,null);
+  assert.equal(run('get_academic_calendar',{week:16}).resolvedWeek,null);
+  const disabledSched = run('get_schedule',{start:'2026-12-28',end:'2027-01-04'});
+  assert.equal(disabledSched.academicWeek,null);
+  assert.deepEqual(disabledSched.academicWeeks,[]);
+  // 一键恢复默认预设，plan.academicCalendar 自动省略
+  const restored = run('update_academic_calendar',{resetPreset:true});
+  assert.equal(restored.enabled,true);
+  assert.equal(restored.isDefault,true);
+  assert.equal(Object.hasOwn(f.plan,'academicCalendar'),false);
+  // 非法参数拦截
+  assert.throws(()=>run('update_academic_calendar',{}),/校历选项/);
+  assert.throws(()=>run('update_academic_calendar',{resetPreset:true,terms:[]}),/同时/);
+  assert.throws(()=>run('get_academic_calendar',{date:'2026-02-29'}),/日期/);
+});
+
+test('对齐单次安排级红叉：普通红叉开启可延长迁至单次、省略 placementId 行为一致、切回普通同步回顶层',()=>{
+  const f = fixture(), {run} = f;
+  // 1. 普通红叉事项通过 update_task({extendable: true}) 迁移红叉至历史安排并回到待办
+  const taskId = run('create_task',{title:'模电习题',...at(600,660)}).task.id;
+  assert.equal(run('list_tasks',{taskId}).tasks[0].extendable,false);
+  run('set_outcome',{taskId,outcome:'incomplete'});
+  assert.equal(run('list_tasks',{taskId}).tasks[0].outcome,'incomplete');
+  const migrated = run('update_task',{taskId,extendable:true}).task;
+  assert.equal(migrated.outcome,'unmarked');
+  assert.equal(migrated.extendable,true);
+  assert.equal(migrated.placements.length,1);
+  assert.equal(migrated.placements[0].incomplete,true);
+  const firstId = migrated.placements[0].placementId;
+  assert.notEqual(firstId,taskId);
+  // 2. 单次可延长安排省略 placementId 时，set_outcome 仅改该次安排而不踢出待办
+  const cleared = run('set_outcome',{taskId,outcome:'unmarked'}).task;
+  assert.equal(cleared.outcome,'unmarked');
+  assert.equal(cleared.placements[0].incomplete,undefined);
+  const markedSingle = run('set_outcome',{taskId,outcome:'incomplete'}).task;
+  assert.equal(markedSingle.outcome,'unmarked');
+  assert.equal(markedSingle.placements[0].incomplete,true);
+  // 3. 续排后有多次安排：省略 placementId 标 incomplete 被拒绝，指定 placementId 精确标记
+  const cont = run('continue_task',{taskId,...at(840,900)}).task;
+  const secondId = cont.placements[1].placementId;
+  assert.throws(()=>run('set_outcome',{taskId,outcome:'incomplete'}),/placementId/);
+  assert.throws(()=>run('set_outcome',{taskId,outcome:'unmarked'}),/placementId/);
+  const sched = run('get_schedule',at(540,960)).events;
+  assert.equal(sched[0].items[0].outcome,'incomplete');
+  assert.equal(sched[0].items[0].incomplete,true);
+  assert.equal(sched[0].items[0].taskOutcome,'unmarked');
+  assert.equal(sched[1].items[0].outcome,'unmarked');
+  assert.equal(sched[1].items[0].incomplete,undefined);
+  assert.equal(sched[1].items[0].taskOutcome,'unmarked');
+  // 4. 取消续排后历史红叉与待办状态保留；把单次红叉改回不可延长时红叉迁回顶层
+  const afterCancel = run('cancel_placement',{taskId,placementId:secondId}).task;
+  assert.equal(afterCancel.outcome,'unmarked');
+  assert.equal(afterCancel.placements[0].incomplete,true);
+  const backOrdinary = run('update_task',{taskId,extendable:false}).task;
+  assert.equal(backOrdinary.outcome,'incomplete');
+  assert.equal(backOrdinary.extendable,false);
+  assert.equal(backOrdinary.placements[0].placementId,taskId);
+  assert.equal(f.plan.sessions,undefined);
+  // 5. 未排期事项也可通过 update_task 切换 extendable
+  const todoId = run('create_task',{title:'未排期'}).task.id;
+  assert.equal(run('update_task',{taskId:todoId,extendable:true}).task.extendable,true);
+  assert.equal(run('update_task',{taskId:todoId,extendable:false}).task.extendable,false);
 });

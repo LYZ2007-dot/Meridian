@@ -15,8 +15,8 @@ async function fixture(t) {
 test('stdio discovery, offline persistence, preview, delete, exact undo and restart',async t=>{
   const {client,call,raw,id,dir,file} = await fixture(t);
   const {tools} = await client.listTools();
-  assert.equal(tools.length,12);
-  assert.equal(tools.filter(t=>t.annotations.readOnlyHint).length,5);
+  assert.equal(tools.length,18);
+  assert.equal(tools.filter(t=>t.annotations.readOnlyHint).length,7);
   assert.equal((await call('list_tasks')).total,0);
   assert.equal(fs.existsSync(file),false);
   const title = '写作业 📘';
@@ -169,4 +169,86 @@ test('MCP preserves academicCalendar across writes/undo and rejects unknown nest
     assert.ok((await raw('create_task',{title:'禁止覆写'})).isError);
     assert.equal(fs.readFileSync(file,'utf8'),body);
   }
+});
+test('MCP time markers CRUD, confirmation delete, undo and audit log privacy over stdio', async t=>{
+  const {call,raw,dir,file} = await fixture(t);
+  const title = '演唱会开抢 🎵';
+  const created = await call('create_marker',{title,date:'2026-12-25',time:'12:00'});
+  const markerId = created.marker.id;
+  assert.equal(created.marker.color,'#7d4ec2');
+  assert.equal(created.marker.at,'2026-12-25T12:00');
+  assert.equal(created.changed,true);
+  // Schedule query includes the marker, free time ignores it
+  const sched = await call('get_schedule',{start:'2026-12-25',end:'2026-12-26'});
+  assert.equal(sched.markers.length,1);
+  assert.equal(sched.markers[0].id,markerId);
+  assert.equal((await call('find_free_time',{start:'2026-12-25T11:00',end:'2026-12-25T13:00'})).slots[0].minutes,120);
+  // Update requires current revision and validates color
+  assert.ok((await raw('update_marker',{markerId,color:'#1f8a7d'})).isError);
+  assert.ok((await raw('update_marker',{markerId,revision:created.revision,color:'bad'})).isError);
+  const updated = await call('update_marker',{markerId,revision:created.revision,time:'12:30',color:'#1F8A7D'});
+  assert.equal(updated.marker.at,'2026-12-25T12:30');
+  assert.equal(updated.marker.color,'#1f8a7d');
+  // Delete requires preview first; passing confirmTitle directly cannot skip preview
+  const preview = await call('delete_marker',{markerId,revision:updated.revision,confirmTitle:title});
+  assert.equal(preview.requiresConfirmation,true);
+  assert.equal(preview.changed,false);
+  assert.equal(preview.markerId,markerId);
+  assert.equal(preview.title,title);
+  assert.ok((await raw('delete_marker',{markerId,revision:updated.revision,confirmTitle:'错误标题'})).isError);
+  const deleted = await call('delete_marker',{markerId,revision:updated.revision,confirmTitle:title});
+  assert.equal(deleted.deletedMarkerId,markerId);
+  assert.equal((await call('list_markers')).total,0);
+  assert.equal(Object.hasOwn(JSON.parse(fs.readFileSync(file,'utf8')),'markers'),false);
+  // Undo restores deleted marker; audit log never records marker title
+  const undone = await call('undo_last_change',{revision:deleted.revision});
+  assert.equal(undone.undone,'delete_marker');
+  assert.equal((await call('list_markers')).markers[0].title,title);
+  const log = fs.readFileSync(path.join(dir,'mcp-history.log'),'utf8');
+  assert.ok(!log.includes(title));
+  assert.ok(log.includes('\tcreate_marker\t'));
+  assert.ok(log.includes('\tupdate_marker\t'));
+  assert.ok(log.includes('\tdelete_marker\t'));
+});
+test('MCP academic calendar query, week lookup, write and undo over stdio', async t=>{
+  const {call,raw,file} = await fixture(t);
+  const w16 = await call('get_academic_calendar',{term:'2026 秋学期',week:16});
+  assert.equal(w16.enabled,true);
+  assert.equal(w16.resolvedWeek.weekStart,'2026-12-28');
+  assert.equal(w16.resolvedWeek.days[2].date,'2026-12-30');
+  // Write requires revision
+  assert.ok((await raw('update_academic_calendar',{enabled:false})).isError);
+  const custom = await call('update_academic_calendar',{
+    revision:w16.revision,
+    terms:[{name:'测试学期',startDate:'2026-09-16',weeks:16,type:'term'}]
+  });
+  assert.equal(custom.isDefault,false);
+  assert.equal(JSON.parse(fs.readFileSync(file,'utf8')).academicCalendar.terms[0].startDate,'2026-09-14');
+  const sched = await call('get_schedule',{start:'2026-12-28',end:'2027-01-04'});
+  assert.equal(sched.academicWeek.name,'测试学期');
+  assert.equal(sched.academicWeek.week,16);
+  // Undo restores default ShanghaiTech calendar
+  const undone = await call('undo_last_change',{revision:custom.revision});
+  assert.equal(undone.undone,'update_academic_calendar');
+  assert.equal((await call('get_academic_calendar')).isDefault,true);
+});
+test('MCP per-occurrence incomplete migration via extendable toggle and undo over stdio', async t=>{
+  const {call,raw} = await fixture(t);
+  const created = await call('create_task',{title:'数电复习',start:'2026-12-24T14:00',end:'2026-12-24T15:00'});
+  const taskId = created.task.id;
+  const red = await call('set_outcome',{taskId,outcome:'incomplete',revision:created.revision});
+  assert.equal(red.task.outcome,'incomplete');
+  const extended = await call('update_task',{taskId,extendable:true,revision:red.revision});
+  assert.equal(extended.task.outcome,'unmarked');
+  assert.equal(extended.task.extendable,true);
+  assert.equal(extended.task.placements[0].incomplete,true);
+  const cont = await call('continue_task',{taskId,start:'2026-12-25T14:00',end:'2026-12-25T15:00',revision:extended.revision});
+  assert.ok((await raw('set_outcome',{taskId,outcome:'incomplete',revision:cont.revision})).isError);
+  const secondId = cont.task.placements[1].placementId;
+  const markSecond = await call('set_outcome',{taskId,placementId:secondId,outcome:'incomplete',revision:cont.revision});
+  assert.equal(markSecond.task.outcome,'unmarked');
+  assert.equal(markSecond.task.placements[1].incomplete,true);
+  const undone = await call('undo_last_change',{revision:markSecond.revision});
+  assert.equal(undone.undone,'set_outcome');
+  assert.equal((await call('list_tasks',{taskId})).tasks[0].placements[1].incomplete,undefined);
 });

@@ -1,6 +1,7 @@
 'use strict';
 // Requires build.ps1 -Verify. This only launches verify.exe in a new profile.
 const {profile,connect,cache} = require('./mcp-client.cjs');
+const P = require('../src/model.js');
 const assert = require('node:assert/strict');
 const {spawn} = require('node:child_process');
 const {setTimeout:delay} = require('node:timers/promises');
@@ -35,7 +36,18 @@ async function run() {
     assert.equal(merged.tasks[0].notes,'本机草稿');
     assert.equal(merged.tasks[0].location,'异地更新');
     await call('update_task',{taskId,revision:merged.revision,notes:'外部笔记'});
+    await waitFor('marker_ready');
+    const markerStart = Date.now();
+    const createdMarker = await call('create_marker',{title:'MCP时间点',date:P.columnDate(),time:'14:30',color:'#1f8a7d'});
+    const markerId = createdMarker.marker.id;
+    await waitFor('marker_created');
+    const updatedMarker = await call('update_marker',{markerId,revision:createdMarker.revision,title:'MCP时间点已改',color:'#c24782'});
+    await waitFor('marker_updated');
+    const preview = await call('delete_marker',{markerId,revision:updatedMarker.revision});
+    assert.equal(preview.requiresConfirmation,true);
+    await call('delete_marker',{markerId,revision:updatedMarker.revision,confirmTitle:preview.title});
     await waitFor('passed');
+    console.log('PASS MCP marker create/update/delete → WebView2 live DOM sync in '+(Date.now()-markerStart)+' ms');
     for (let i=0;i<100 && app.exitCode===null;i++)await delay(50);
     assert.equal(app.exitCode,0);
     const result = await call('list_tasks',{taskId});

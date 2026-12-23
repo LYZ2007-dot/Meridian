@@ -6,7 +6,7 @@ const os = require('node:os');
 const assert = require('node:assert/strict');
 const pkg = createRequire(path.resolve(__dirname,'../mcp/package.json'));
 const {Client} = pkg('@modelcontextprotocol/sdk/client/index.js');
-const {StdioClientTransport} = pkg('@modelcontextprotocol/sdk/client/stdio.js');
+const {StdioClientTransport,getDefaultEnvironment} = pkg('@modelcontextprotocol/sdk/client/stdio.js');
 const cache = path.join(os.tmpdir(),'ShiyuPlanner-build-1218');
 function profile() {
   const id = randomUUID().replaceAll('-','');
@@ -16,7 +16,8 @@ async function connect(id) {
   assert.match(id,/^[a-f0-9]{32}$/);
   const client = new Client({name:'zhaomu-tests',version:'1.0'});
   await client.connect(new StdioClientTransport({
-    command:process.execPath,args:[path.resolve(__dirname,'../mcp/server.cjs'),'--verify',id]
+    command:process.execPath,args:[path.resolve(__dirname,'../mcp/server.cjs'),'--verify',id],
+    ...(process.env.NODE_PATH ? {env:{...getDefaultEnvironment(),NODE_PATH:process.env.NODE_PATH}} : {})
   }));
   const raw = (name,args={})=>client.callTool({name,arguments:args});
   async function call(name,args) {

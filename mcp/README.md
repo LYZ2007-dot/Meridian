@@ -10,8 +10,10 @@
 - 「在第一个能放下一小时的空档安排复习模电，地点是图书馆。」
 - 「上次复习的进度记为做到第 5 题，后天再安排半小时，保留之前的记录。」
 - 「只取消后天这一次，保留待办和其他安排。」
+- 「在周五中午 12:00 加一个玫粉色的『演唱会开抢』时间点。」
+- 「查一下第 16 周有哪些安排，顺便在第 16 周周三下午 3 点加组会。」
 
-**先区分取消一次和删除整项。** 整项删除会一并移除所有日期的进度。服务先返回标题和受影响的安排数，要求 Muse 向你确认，再用同一个会话、同一版本和完整标题提交。预览在 10 分钟后失效。此复核由客户端与工具参数配合完成，Windows 不会另弹授权框。保留 Muse 的工具审批设置，只在可信工作区启用。
+**先区分取消一次和删除整项。** 整项删除会一并移除所有日期的进度；删除整项（`delete_task`）和删除时间点（`delete_marker`）均需二次确认：服务先返回标题和摘要预览，要求 Muse 向你确认，再用同一个会话、同一版本和完整标题（`confirmTitle`）提交。预览在 10 分钟后失效。此复核由客户端与工具参数配合完成，Windows 不会另弹授权框。保留 Muse 的工具审批设置，只在可信工作区启用。
 
 本地连接使用标准输入输出。Muse 调用工具后，返回的日程内容可能进入所选模型的上下文。操作日志本身只保存时间、操作名和版本摘要，不存标题和备注。
 
@@ -23,20 +25,36 @@
 - `plan.lock` 是锁文件，正常关闭后仍会存在。无需删除。旧版 Meridian（或朝暮）运行时 MCP 会拒绝写入。
 - 备用 HTML、iPhone 网页和原生 iOS 仍独立保存。通过原有导入导出交换数据。导入前先备份目标端，导入会替换原内容。
 
-## 工具与时间
+## 工具与时间（v1.8.0+，共 18 个工具）
 
 | 工具 | 用途 |
 | --- | --- |
-| `list_groups`、`list_tasks` | 查分组、待办、进度、逾期和重点。指定 `taskId` 可取完整备注 |
-| `get_schedule`、`find_free_time`、`check_conflicts` | 查日期范围、最短空档和重叠区间。共用时段只占用一次，只定日期的事项不占时间 |
-| `create_task`、`update_task` | 新建待办或安排，按字段修改。多次安排用 `placementId` 区分 |
-| `set_outcome`、`continue_task` | 标记整项完成情况或增加一次安排 |
-| `cancel_placement`、`delete_task` | 取消一次或确认删除整项。移除已有进度前需要确认 |
-| `undo_last_change` | 安全条件满足时撤销最后一次 MCP 修改 |
+| `list_groups`、`list_tasks` | 查分组、待办、可延长状态、进度、单次红叉、逾期和重点。指定 `taskId` 可取完整备注 |
+| `get_schedule`、`find_free_time`、`check_conflicts` | 查日期范围（`get_schedule` 一并返回区间内 `markers` 及 `academicWeek`/`academicWeeks`）、最短空档和重叠区间。共用时段只占用一次，只定日期、截止时间和独立时间点均不占时间 |
+| `list_markers`、`create_marker`、`update_marker`、`delete_marker` | 查、增、改、删独立时间点标记（支持 `at` 或 `date`+`time`，默认紫色 `#7d4ec2` 及 6 预设色/自定义 `#rrggbb`）。删除需预览确认，所有改动支持 `undo_last_change` 与桌面实时同步 |
+| `get_academic_calendar`、`update_academic_calendar` | 查询校历周数配置、任意日期所属周次、按「学期 + 第 N 周」换算周一至周日及每日日期；支持开关校历、替换自定义学期/假期列表或一键恢复上海科技大学 2025–2027 预设 |
+| `create_task`、`update_task` | 新建待办或安排，按字段修改（支持 `extendable` 切换；对普通红叉事项开启可延长会把红叉迁至该次安排并回到待办）。多次安排用 `placementId` 区分 |
+| `set_outcome`、`continue_task` | 标记整项或单次可延长安排的完成情况（可延长单次设 `incomplete` 仅标该次安排、事项仍留在待办），或为未标记事项续排（不继承历史红叉） |
+| `cancel_placement`、`delete_task` | 取消一次（保留历史红叉与待办）或确认删除整项。移除已有进度前需要确认 |
+| `undo_last_change` | 安全条件满足时撤销最后一次 MCP 修改（含任务、时间点与校历变更） |
 
 查询范围含起点、不含终点。时刻使用本机当地时间 `YYYY-MM-DDTHH:mm`，日期用 `YYYY-MM-DD`。按日期查一天时终点传次日，默认零点换日，`plannerDay: true` 则以 Meridian 的早上 6 点换日。返回中有本机时间 `localNow` 和时区 `timeZone`。
 
-修改已有事项时传入最新查询结果中的 `revision`。创建也可以指定版本，例如先查空档再安排时，以免查询后空档已变。版本变化后需重新查询并核对，避免盲目重试。时间重叠与桌面版一样允许保存。
+修改已有事项、时间点或校历时传入最新查询结果中的 `revision`。创建事项（`create_task`）或创建时间点（`create_marker`）也可以指定版本，例如先查空档再安排时，以免查询后日程已变。版本变化后需重新查询并核对，避免盲目重试。时间重叠与桌面版一样允许保存。
+
+### 新增能力用法示例
+
+- **时间点**：
+  - 查询：`list_markers({start: "2026-12-21", end: "2026-12-28", plannerDay: true})`
+  - 创建：`create_marker({title: "演唱会开抢", date: "2026-12-25", time: "12:00", color: "#c24782"})`（或直接传 `at: "2026-12-25T12:00"`，省略 `color` 默认 `#7d4ec2`）
+  - 修改：`update_marker({markerId, revision, time: "12:30", color: "#1f8a7d"})`
+  - 删除：先调 `delete_marker({markerId, revision})` 获取预览，用户确认后再传 `confirmTitle`
+- **校历周次**：
+  - 查第 16 周日期范围：`get_academic_calendar({week: 16})` 或 `get_academic_calendar({term: "2026 秋学期", week: 16})` -> 返回 `resolvedWeek.weekStart`、`resolvedWeek.scheduleEnd` 及周一至周日 `days` 数组，可直接用于 `get_schedule` 或 `create_task`
+  - 修改/关闭校历：`update_academic_calendar({revision, enabled: false})` 或传入自定义 `terms` / `resetPreset: true`
+- **单次安排级红叉**：
+  - 普通红叉事项转可延长：`update_task({taskId, revision, extendable: true})` -> 红叉自动迁到历史安排，事项恢复 `unmarked` 回到待办
+  - 可延长单次标红叉：`set_outcome({taskId, placementId, revision, outcome: "incomplete"})` -> 仅该次安排标红叉，事项继续留在待办可 `continue_task` 续排
 
 ## 更新与重新接入
 
@@ -67,7 +85,7 @@ muse mcp add zhaomu --user -- (Get-Command node.exe).Source (Resolve-Path .\mcp\
 ```powershell
 .\build.ps1 -Verify
 node tests/mcp-desktop.cjs
-node --test tests/model.test.js tests/desktop-sync.test.cjs tests/mcp-tools.test.cjs tests/mcp-server.test.cjs tests/muse-probe.cjs
+node --test tests/model.test.js tests/desktop-sync.test.cjs tests/mcp-tools.test.cjs tests/mcp-server.test.cjs tests/festivals.test.js tests/academic-weeks.test.js tests/muse-probe.cjs
 ```
 
 已有的 `node tests/mobile-roundtrip.js` 可配合 Playwright、Edge 和 WebKit 复测电脑、手机的 JSON 兼容性。
