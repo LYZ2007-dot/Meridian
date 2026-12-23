@@ -179,26 +179,26 @@
       if(entry.kind==='deadline'){
         dueLineYs.add(y);
         const prev=dueCaps.at(-1);
-        const top=Math.max(0,y-32);
-        if(prev&&top-prev.top<36){
+        const rawTop=Math.max(0,y-37);
+        if(prev&&rawTop-prev.top<36){
           prev.extra++;
         }else{
-          const spot=pick(y,[[top,y+4],[y-66,y+38]]);
-          const finalTop=spot!==null?spot:top;
+          const spot=pick(y,[[y-37,y+6],[y-71,y+40]]);
+          const finalTop=spot!==null?spot:Math.max(0,Math.min(limit-31,y-37));
           dueCaps.push({at,top:finalTop,task:entry.task,extra:0});
           occupied.push(finalTop);
         }
       }else{
         const m=entry.marker;
         markerRules.push(`<i class="marker-line" data-marker-id="${m.id}" data-at="${m.at}" style="top:${y}px;--marker-color:${m.color}" aria-hidden="true"></i>`);
-        const spot=pick(y,[[Math.max(0,y-32),y+4],[y-66,y+38]]);
+        const spot=pick(y,[[y-37,y+6],[y-71,y+40]]);
         if(spot!==null){
           markerCaps.push({at,top:spot,marker:m,extra:0});
           occupied.push(spot);
         }else if(markerCaps.length){
           markerCaps.at(-1).extra++;
         }else{
-          const fallback=Math.max(0,Math.min(limit-31,y-32));
+          const fallback=Math.max(0,Math.min(limit-31,y-37));
           markerCaps.push({at,top:fallback,marker:m,extra:0});
           occupied.push(fallback);
         }

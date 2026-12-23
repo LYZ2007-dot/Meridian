@@ -448,30 +448,30 @@ function deadlineLines(day,blocks){
     const min=columnOffset(entry.at,day), y=min*scale;
     if(entry.kind==='deadline'){
       rules.push(`<div class="deadline-line" data-at="${entry.at}" style="top:${y}px" aria-hidden="true"></div>`);
-      // Keep the line exact. Put its caption on the less crowded side of the line.
-      const top=pickSpot(y,[[y-22,y+3]]);
+      // Keep the line exact. Put its caption on the less crowded side of the line with clearance for the 8px stroke.
+      const top=pickSpot(y,[[y-25,y+6]]);
       if(top!==null){
         dueCaptions.push({top,minute:min,items:entry.items});
         occupied.push({top});
       }else if(dueCaptions.length){
         dueCaptions.at(-1).items.push(...entry.items);
       }else{
-        const alt=pickSpot(y,[[y-43,y+24],[y-64,y+45]]);
-        const finalTop=alt!==null?alt:Math.max(0,Math.min(limit-19,y-22));
+        const alt=pickSpot(y,[[y-46,y+27],[y-67,y+48]]);
+        const finalTop=alt!==null?alt:Math.max(0,Math.min(limit-19,y-25));
         dueCaptions.push({top:finalTop,minute:min,items:entry.items});
         occupied.push({top:finalTop});
       }
     }else{
       const m=entry.marker;
       rules.push(`<div class="marker-line" data-marker-id="${m.id}" data-at="${m.at}" style="top:${y}px;--marker-color:${m.color}" aria-hidden="true"></div>`);
-      const top=pickSpot(y,[[y-22,y+3],[y-43,y+24],[y-64,y+45]]);
+      const top=pickSpot(y,[[y-25,y+6],[y-46,y+27],[y-67,y+48]]);
       if(top!==null){
         markerCaptions.push({top,minute:min,items:[m]});
         occupied.push({top});
       }else if(markerCaptions.length){
         markerCaptions.at(-1).items.push(m);
       }else{
-        const fallback=Math.max(0,Math.min(limit-19,y-22));
+        const fallback=Math.max(0,Math.min(limit-19,y-25));
         markerCaptions.push({top:fallback,minute:min,items:[m]});
         occupied.push({top:fallback});
       }

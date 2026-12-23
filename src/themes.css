@@ -60,7 +60,7 @@
 :root:not([data-theme=blue]) .event-time{font-weight:475}
 :root:not([data-theme=blue]) .event-where{font-weight:425}
 :root:not([data-theme=blue]) .event-where svg{stroke-width:1.6}
-:root:not([data-theme=blue]) :is(.outcome-stamp,.highlight-frame){opacity:.36}
+:root:not([data-theme=blue]) :is(.outcome-stamp,.highlight-frame,.deadline-line,.marker-line){opacity:.36}
 :root:not([data-theme=blue]) :is(.task-row,.result) .task-check[aria-pressed=false]{border-color:var(--check);background:none}
 :root:not([data-theme=blue]) :is(.task-row,.result) .task-check[aria-pressed=false]:hover{border-color:var(--done);box-shadow:none}
 :root:not([data-theme=blue]) :is(.task-row,.result) .task-check[aria-pressed=false]:hover svg{color:var(--done)}
@@ -173,6 +173,7 @@
 [data-theme=paper] .done-stamp{color:#128957}
 [data-theme=paper][data-done-style=check] .done-stamp{transform:rotate(-4deg)}
 [data-theme=paper] .incomplete-stamp{transform:rotate(-6deg);color:#cc342e}
+[data-theme=paper] .deadline-line{background:#cc342e}
 [data-theme=paper] #now,[data-theme=paper] #now:before{background:#c26748}
 [data-theme=paper] .overlap{background:repeating-linear-gradient(140deg,#b46549 0 2px,#ffece6 2px 5px)}
 [data-theme=paper] :is(.side-title h1,.group-top b,#allBtn,h2){font-family:var(--book)}
