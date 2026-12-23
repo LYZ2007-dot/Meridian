@@ -20,7 +20,7 @@
     (mins % 60 ? (mins >= 60 ? ' ' : '') + mins % 60 + ' 分钟' : '');
 
   function historyHTML(task, sessions, current) {
-    if (!sessions.length) return '';
+    if (!sessions.length || (!task.start && sessions.length === 1 && task.extendable === false)) return '';
     const {esc, icon} = Mobile;
     const slots = (task.start ? [task,...sessions] : sessions).slice().sort((a,b) => at(b).localeCompare(at(a)));
     return `<details class="te-block te-history">
@@ -59,7 +59,7 @@
     const fixedExtension = groupOnly || continueTask;
     let mode = !start && base?.day ? 'day' : start || base || fixedExtension ? 'time' : 'none';
     let mark = continueTask ? 'unmarked' : P.itemOutcome(t,sourceItem), starred = !!t.starred, deadline = !!t.deadline;
-    let extended = !!(fixedExtension || source || t.extendable);
+    let extended = !!(fixedExtension || (source ? t.extendable !== false : t.extendable === true));
     let together = groupOnly, dirty = false, busy = false;
     const current = source?.id || (!continueTask && t.id);
     const dates = [['day','只定日期'],['time','指定时段']];
@@ -153,7 +153,7 @@
       ($('deadlineTime').value ? 'T' + $('deadlineTime').value : '') : null;
     const range = () => mode === 'none' ? null : mode === 'day'
       ? {day:$('startDate').value} : {start:readTime('start'),end:readTime('end')};
-    const flexible = () => mode === 'day' || (mode === 'time' && (extended || together));
+    const flexible = () => mode !== 'none' && (extended || together);
     const validTime = s => s.length === 16 && P.validDate(s.slice(0,10));
     const error = r => !r ? '' : r.day !== undefined ? (P.validDate(r.day) ? '' : '请选择有效日期')
       : !validTime(r.start) || !validTime(r.end) ? '请填写开始和结束日期及时间'
@@ -180,7 +180,7 @@
       show('teRange', !!r);
       show('teEnd',timed);
       show('startTime',timed);
-      show('teExtend',timed && !fixedExtension && !together);
+      show('teExtend',mode !== 'none' && !fixedExtension && !together);
       show('teProgress',flexible());
       show('teMembers',together);
       show('teShared',shared && !together);
@@ -244,7 +244,6 @@
         if (mode === 'day') $('startDate').value = P.shift($('startDate').value,1);
         else if (next === 'day') $('startDate').value = P.columnDate(start);
       }
-      if (mode === 'day' && next === 'time') $('extendable').checked = extended = true;
       dirty = true;
       mode = next;
       updateTime();

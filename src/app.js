@@ -6,7 +6,7 @@ for(const el of $$('[data-i]')) el.innerHTML=icon(el.dataset.i);
 const esc = s => String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const {dateKey,dateObj,shift,monday,validDate,time,minute,stamp,nowKey,blank,blankMarker,toPoint,offset,duration,scheduled,unscheduled,missed,validate,layout,placeBlocks,conflicts,initial}=Planner;
 const {START_MINUTE,columnDate,columnPoint,columnOffset,columnLabel,scrollMinute}=Planner;
-const {outcome,itemOutcome,itemIncomplete,withOutcome,setOccurrenceOutcome,deadlineAt,deadlineState,doneStyle,markerColors,DEFAULT_MARKER_COLOR}=Planner;
+const {outcome,itemOutcome,itemIncomplete,isExtendable,withOutcome,setOccurrenceOutcome,deadlineAt,deadlineState,doneStyle,markerColors,DEFAULT_MARKER_COLOR}=Planner;
 const isSlashDone=()=>doneStyle(data)==='slash';
 const marks={unmarked:'未标记',done:'已完成',incomplete:'没完成'};
 const markIcons={unmarked:'Circle',done:'Check',incomplete:'X'};
@@ -174,10 +174,11 @@ function toggleDone(id,mark='done',slotId=null) {
   const current=s?itemOutcome(t,item):outcome(t);
   const next=current===mark?'unmarked':mark;
   const nextPlan=setOccurrenceOutcome(data,s,id,next);
-  const msg=next==='unmarked'?'已清除完成标记':s&&next==='incomplete'?'已标记本次安排为「没完成」':'已标记为「'+marks[next]+'」';
+  const ordinary=t.extendable===false&&!t.start&&s&&s.items.length===1&&sessionsFor(t).length===1;
+  const msg=next==='unmarked'?'已清除完成标记':s&&!ordinary&&next==='incomplete'?'已标记本次安排为「没完成」':'已标记为「'+marks[next]+'」';
   updateFromButton(id,mark,nextPlan,msg,s?.id||null);
   if(next!=='unmarked'){
-    const sel=s&&next==='incomplete'?'[data-session="'+s.id+'"][data-member="'+id+'"],[data-session="'+s.id+'"] [data-member="'+id+'"]':'.event[data-id="'+id+'"],[data-member="'+id+'"]';
+    const sel=s&&!ordinary&&next==='incomplete'?'[data-session="'+s.id+'"][data-member="'+id+'"],[data-session="'+s.id+'"] [data-member="'+id+'"]':'.event[data-id="'+id+'"],[data-member="'+id+'"]';
     $$(sel).forEach(el=>el.classList.add('just-marked'));
   }
 }
@@ -226,7 +227,7 @@ function taskRow(t,isOld){
   const now=nowKey(),slot=slotFor(t,now),continuing=canContinue(t);
   const waiting=continuing&&(slot.end<=now||itemIncomplete(t,slot));
   const desc=waiting&&!isOld?'待续 · '+(previousProgress(t,now)||slotText(slot)):slot?slotText(slot):t.location;
-  const glyph=!slot?'MapPin':isOld?'History':slot.items?'ListChecks':'Clock3';
+  const glyph=!slot?'MapPin':isOld?'History':slot.day&&!continuing?'CalendarDays':slot.items?'ListChecks':'Clock3';
   const unplanned=slot?'':'<span class="unplanned-label">未安排</span>';
   const hint=continuing?'\n拖到时间表续排，保留原安排':'';
   return `<div class="task-row c${toneOf(t)} ${slot?'planned':'unplanned'} ${outcome(t)}" role="button" tabindex="0" data-id="${t.id}" title="${esc((t.starred?'重点 · ':'')+detail(t)+hint)}">

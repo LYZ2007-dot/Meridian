@@ -256,6 +256,8 @@ async function run(){
     await tap('#add');
     await fill('titleField','撰写摘要');
     await tap('[data-mode="day"]');
+    assert.ok(!await $('#extendable').isChecked());
+    await tap('#extendable');
     await fill('startDate',today);
     await fill('taskProgress','完成提纲');
     await tap('#newSession');

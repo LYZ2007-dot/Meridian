@@ -252,3 +252,22 @@ test('MCP per-occurrence incomplete migration via extendable toggle and undo ove
   assert.equal(undone.undone,'set_outcome');
   assert.equal((await call('list_tasks',{taskId})).tasks[0].placements[1].incomplete,undefined);
 });
+test('MCP direct date-only task (non-extendable default), timed conversion, outcome and undo over stdio', async t=>{
+  const {call,file} = await fixture(t);
+  const created = await call('create_task',{title:'买车票',day:'2026-12-25'});
+  assert.equal(created.task.extendable,false);
+  assert.equal(created.task.placements[0].day,'2026-12-25');
+  assert.equal(JSON.parse(fs.readFileSync(file,'utf8')).tasks[0].extendable,false);
+  const red = await call('set_outcome',{taskId:created.task.id,outcome:'incomplete',revision:created.revision});
+  assert.equal(red.task.outcome,'incomplete');
+  assert.equal(red.task.placements[0].incomplete,undefined);
+  const undoneRed = await call('undo_last_change',{revision:red.revision});
+  assert.equal(undoneRed.undone,'set_outcome');
+  const timed = await call('update_task',{taskId:created.task.id,start:'2026-12-25T14:00',end:'2026-12-25T15:00',revision:undoneRed.revision});
+  assert.equal(timed.task.extendable,false);
+  assert.equal(timed.task.placements[0].placementId,created.task.id);
+  assert.equal(Object.hasOwn(JSON.parse(fs.readFileSync(file,'utf8')),'sessions'),false);
+  const undoneTimed = await call('undo_last_change',{revision:timed.revision});
+  assert.equal(undoneTimed.undone,'update_task');
+  assert.equal(JSON.parse(fs.readFileSync(file,'utf8')).sessions[0].day,'2026-12-25');
+});

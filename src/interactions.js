@@ -40,6 +40,11 @@ function beginDrag(e){
   }
 }
 function dragCaption(d){
+  if(d.dayTarget){
+    if(d.kind==='part'&&d.source?.day===d.dayTarget&&d.source.items.length===1)return '拖到其他天或时间轴';
+    if(d.kind==='part')return '移至 '+pretty(d.dayTarget)+' · 当天';
+    return (d.continuing?'续排 · ':'放到 ')+pretty(d.dayTarget)+' · 当天';
+  }
   if(d.kind==='part'){
     if(d.returning)return '只取消本次安排';
     if(d.join)return '移入「'+sessionName(d.join)+'」';
@@ -48,6 +53,21 @@ function dragCaption(d){
   if(d.join)return (d.continuing?'续排到':'加入')+'「'+sessionName(d.join)+'」';
   if(d.result)return (d.continuing?'续排 · ':'')+rangeText(d.result);
   return d.continuing?'续排 · 保留原安排':groupAt(d.t.color).name+' · '+rangeText(d.t);
+}
+function clearDropTargets(){
+  for(const el of $$('.day-drop-target')){
+    el.classList.remove('day-drop-target');
+    delete el.dataset.dropHint;
+  }
+}
+function highlightDayTarget(day,hint){
+  const head=$('.date-head[data-jump="'+day+'"]');
+  if(head){
+    head.classList.add('day-drop-target');
+    head.dataset.dropHint=hint;
+  }
+  const cell=$('.day-list-cell[data-day="'+day+'"]');
+  if(cell)cell.classList.add('day-drop-target');
 }
 function liftRow(d){
   const bounds=d.hit.getBoundingClientRect();
@@ -81,8 +101,9 @@ function startMoving(){
   document.body.classList.add('moving');
   if(drag.kind==='move'||drag.kind==='part'){
     const group=drag.source&&!drag.member&&drag.source.items.length>1;
-    $('#returnZone b').textContent=group?'取消整组这次安排':drag.source?'取消这次安排':'放回待办';
-    $('#returnZone span:last-child').textContent=drag.source?'保留事项和其他日期的安排':'保留分组、时长和备注';
+    const plainDay=drag.source&&drag.t?.extendable===false&&drag.source.items.length===1;
+    $('#returnZone b').textContent=group?'取消整组这次安排':drag.source&&!plainDay?'取消这次安排':'放回待办';
+    $('#returnZone span:last-child').textContent=drag.source&&!plainDay?'保留事项和其他日期的安排':'保留分组、时长和备注';
     document.body.classList.add('can-return');
   }
   try{document.body.setPointerCapture(drag.id);}catch{}
@@ -92,7 +113,7 @@ function startMoving(){
     const rect=scrollArea.getBoundingClientRect();
     // Leaving the date-only list crosses the upper scroll zone. Keep the grid still until entered.
     if(drag.y>=rect.top+38)drag.enteredGrid=true;
-    if(!drag.join&&(!drag.source?.day||drag.enteredGrid)&&drag.x>rect.left && drag.x<rect.right){
+    if(!drag.join&&!drag.dayTarget&&drag.y>=rect.top&&(!drag.source?.day||drag.enteredGrid)&&drag.x>rect.left && drag.x<rect.right){
       const pixels=drag.y<rect.top+38?-Math.min(12,(rect.top+38-drag.y)/4):
         drag.y>rect.bottom-38?Math.min(12,(drag.y-rect.bottom+38)/4):0;
       if(pixels){
@@ -159,10 +180,25 @@ function preview(){
   document.body.classList.toggle('returning',d.returning);
   d.target?.classList.remove('joining');
   d.join=null;
+  d.dayTarget=null;
+  clearDropTargets();
   if(d.returning){if(d.card)moveLiftedRow(d);return;}
+  const canDropDay=d.kind==='inbox'||d.kind==='move'||d.kind==='part';
+  const over=canDropDay?document.elementFromPoint(d.x,d.y):null;
+  if(canDropDay&&over){
+    const head=over.closest('.date-head[data-jump]');
+    if(head){
+      const day=head.dataset.jump;
+      const sameSingleDay=d.kind==='part'&&d.source?.day===day&&d.source.items.length===1;
+      d.dayTarget=day;
+      highlightDayTarget(day,sameSingleDay?'当前日期':d.continuing?'续排当天':'放到当天');
+      if(d.card)moveLiftedRow(d);
+      else dragLabel(d,pretty(day)+' · 放到当天');
+      return;
+    }
+  }
   if(d.kind==='inbox'||d.kind==='part'||(d.kind==='move'&&d.member)){
-    const over=document.elementFromPoint(d.x,d.y);
-    d.target=over?.closest('[data-session]');
+    d.target=over?.closest('[data-session]:not(.plain-day)');
     if(d.target&&d.target.dataset.session!==d.source?.id){
       d.join=sessionById(d.target.dataset.session);
       d.target.classList.add('joining');
@@ -172,6 +208,20 @@ function preview(){
     }
     if(d.kind==='part'&&d.target&&d.hit.contains(over)){
       moveLiftedRow(d);return;
+    }
+  }
+  if(canDropDay&&over){
+    const cell=over.closest('.day-list-cell[data-day]');
+    if(cell){
+      const day=cell.dataset.day;
+      if(d.kind==='part'&&d.source?.day===day&&d.source.items.length===1){
+        moveLiftedRow(d);return;
+      }
+      d.dayTarget=day;
+      highlightDayTarget(day,d.continuing?'续排当天':'放到当天');
+      if(d.card)moveLiftedRow(d);
+      else dragLabel(d,pretty(day)+' · 放到当天');
+      return;
     }
   }
   const point=pointAt(d.x,d.y,['start','end','new'].includes(d.kind));
@@ -199,6 +249,7 @@ function cancelDrag(){
     $$('.ghost').forEach(el=>el.remove());
     d.card?.remove();
     d.target?.classList.remove('joining');
+    clearDropTargets();
     d.hit?.classList.remove('picked');
     document.body.classList.remove('moving','can-return','returning');
     $('#draglabel').hidden=true;
@@ -218,17 +269,50 @@ function finishDrag(e){
   }
   if(d.join&&d.source)moveSessionItem(d.source,d.member,d.join);
   else if(d.join)joinSession(d.join,d.t);
-  else if(d.returning&&d.source)cancelOccurrence(d.source,d.member||null);
+  else if(d.dayTarget){
+    const day=d.dayTarget;
+    if(d.kind==='inbox'){
+      if(d.continuing||d.t.extendable===true)continueByDropDay(d.t,day);
+      else{
+        const existingDay=sessionsFor(d.t).find(s=>s.day);
+        if(existingDay&&existingDay.day===day&&!d.t.start)return;
+        change(Planner.arrangeTask(data,d.t,existingDay||null,{day},false,d.t.progress||''),'已放到 '+pretty(day)+' · 当天');
+      }
+    }else if(d.kind==='part'){
+      if(d.source?.day===day&&d.source.items.length===1)return;
+      if(d.t.extendable===false&&d.source?.items.length===1){
+        change(Planner.arrangeTask(data,d.t,d.source,{day},false,d.t.progress||''),'已将「'+d.t.title+'」移至 '+pretty(day)+' · 当天');
+      }else if(sessionsFor(d.t).some(s=>s.id!==d.source.id&&s.day===day)){
+        toast(pretty(day)+' 当天已经安排了「'+d.t.title+'」');
+      }else moveSessionItem(d.source,d.member,{day});
+    }else if(d.kind==='move'){
+      if(d.source){
+        const conflict=d.source.items.find(i=>sessionsFor(byId(i.taskId)).some(s=>s.id!==d.source.id&&s.day===day));
+        if(conflict){toast(pretty(day)+' 当天已经安排了「'+byId(conflict.taskId).title+'」');return;}
+        change(Planner.putSession(data,{id:d.source.id,title:d.source.title,day,items:d.source.items}),'已放到 '+pretty(day)+' · 当天');
+      }else{
+        change(Planner.arrangeTask(data,d.t,null,{day},false,d.t.progress||''),'已放到 '+pretty(day)+' · 当天');
+      }
+    }
+  }else if(d.returning&&d.source)cancelOccurrence(d.source,d.member||null);
   else if(d.returning){
     folded.delete(d.t.color);
     updateTask(unscheduled(d.t),'已取消「'+groupAt(d.t.color).name+'」中的时间安排');
   }else if(d.result){
     const r=d.result;
     if(d.kind==='new')openEditor(null,r.start,r.end);
-    else if(d.kind==='part')moveSessionItem(d.source,d.member,{start:r.start,end:r.end});
-    else if(r.items)change(Planner.putSession(data,r),'已调整弹性时段');
+    else if(d.kind==='part'){
+      if(d.t.extendable===false&&d.source?.items.length===1){
+        change(Planner.arrangeTask(data,d.t,d.source,{start:r.start,end:r.end},false,d.t.progress||''),'已安排在 '+rangeText(r));
+      }else moveSessionItem(d.source,d.member,{start:r.start,end:r.end});
+    }else if(r.items)change(Planner.putSession(data,r),'已调整弹性时段');
     else if(d.continuing||d.t.extendable===true)continueByDrop(d.t,r);
-    else if(d.t.start!==r.start||d.t.end!==r.end)updateTask(r,'已安排在 '+rangeText(r));
+    else{
+      const existingDay=sessionsFor(d.t).find(s=>s.day);
+      if(existingDay){
+        change(Planner.arrangeTask(data,d.t,existingDay,{start:r.start,end:r.end},false,d.t.progress||''),'已安排在 '+rangeText(r));
+      }else if(d.t.start!==r.start||d.t.end!==r.end)updateTask(r,'已安排在 '+rangeText(r));
+    }
   }else if(d.wasSide&&mobile.matches) toggleSide(true);
 }
 document.addEventListener('pointerdown',beginDrag);
@@ -252,6 +336,9 @@ document.addEventListener('dblclick',e=>{
   const member=memberAt(e.target);
   if(member&&hit)openEditor(byId(member.dataset.member),null,null,sessionById(hit.dataset.id));
   else if(hit)editCard(hit);
+  else if(e.target.closest('.day-list-cell[data-day]')&&!e.target.closest('.day-list')){
+    openEditor(null,e.target.closest('.day-list-cell[data-day]').dataset.day);
+  }
   else if(e.target.closest('.column')){
     const p=pointAt(e.clientX,e.clientY);
     if(p){
@@ -326,6 +413,20 @@ $('#next').onclick=()=>movePage(1);
 $('#undo').onclick=undo;
 $('#newMarker').onclick=()=>openMarkerEditor(null,null,true);
 $('#newTask').onclick=()=>openEditor();
+$('#calendar').addEventListener('contextmenu',e=>{
+  if(drag?.active||$('dialog[open]'))return;
+  const head=e.target.closest('.date-head[data-jump]');
+  if(head){
+    e.preventDefault();
+    openEditor(null,head.dataset.jump);
+    return;
+  }
+  const cell=e.target.closest('.day-list-cell[data-day]');
+  if(cell&&!e.target.closest('.day-list')){
+    e.preventDefault();
+    openEditor(null,cell.dataset.day);
+  }
+});
 grid.addEventListener('contextmenu',e=>{
   if(drag?.active||$('dialog[open]')||e.target.closest('.marker-caption,.deadline-caption'))return;
   const col=e.target.closest('.column');

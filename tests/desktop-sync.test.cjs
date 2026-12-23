@@ -168,3 +168,24 @@ test('校历配置支持兼容解析、并发合并与未知字段保护',()=>{
   assert.equal(Object.hasOwn(mergedReset.next,'academicCalendar'),false);
   assert.equal(mergedReset.next.tasks.find(t=>t.id==='a').done,true);
 });
+test('普通只定日期事项支持解析、并发改期/完成合并，以及取消后清除 extendable:false',()=>{
+  const base=plan(task('a'));
+  const localDay=P.validate(P.arrangeTask(base,base.tasks[0],null,{day:'2026-12-20'},false,''));
+  assert.equal(parse(file(localDay)).tasks[0].extendable,false);
+  const remoteMeta=plan(task('remote'),task('a',{location:'宿舍'}));
+  const merged=commit(memory(remoteMeta),file(base),localDay);
+  const mergedA=merged.next.tasks.find(t=>t.id==='a');
+  assert.equal(mergedA.location,'宿舍');
+  assert.equal(mergedA.extendable,false);
+  assert.equal(merged.next.sessions[0].day,'2026-12-20');
+  // 本地换天 + 远端标红叉（普通整项红叉）独立合并
+  const localMoved=P.validate(P.arrangeTask(merged.next,mergedA,merged.next.sessions[0],{day:'2026-12-21'},false,''));
+  const remoteRed=P.validate(P.setOccurrenceOutcome(merged.next,merged.next.sessions[0],'a','incomplete'));
+  const mergedBoth=commit(memory(remoteRed),file(merged.next),localMoved);
+  assert.equal(mergedBoth.next.sessions[0].day,'2026-12-21');
+  assert.equal(mergedBoth.next.tasks.find(t=>t.id==='a').incomplete,true);
+  assert.equal(mergedBoth.next.tasks.find(t=>t.id==='a').extendable,false);
+  // 取消安排后回到普通未安排待办（无 extendable:false）
+  const cancelled=P.validate(P.cancelPlacement(mergedBoth.next,mergedBoth.next.sessions[0],'a'));
+  assert.equal(Object.hasOwn(cancelled.tasks.find(t=>t.id==='a'),'extendable'),false);
+});

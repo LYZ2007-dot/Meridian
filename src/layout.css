@@ -146,7 +146,9 @@ h1{font-size:20px;font-weight:730}
 .date-head:hover b{background:#e9efff;color:var(--accent)}
 .date-head.is-today{font-weight:670;color:var(--accent)}
 .date-head.is-today b{color:white;background:var(--accent);box-shadow:0 3px 7px #335bdb2b}
-.date-head{container-type:inline-size;min-width:0;width:100%;height:100%}
+.date-head{container-type:inline-size;position:relative;min-width:0;width:100%;height:100%;transition:background .12s,box-shadow .12s}
+.date-head.day-drop-target{background:color-mix(in srgb,var(--accent) 12%,var(--page,white));outline:2px dashed color-mix(in srgb,var(--accent) 72%,transparent);outline-offset:-3px;border-radius:8px;z-index:2}
+.date-head.day-drop-target::after{content:attr(data-drop-hint);position:absolute;left:50%;bottom:1px;transform:translateX(-50%);padding:0 6px;border-radius:999px;background:var(--accent);color:white;font:600 10.5px/15px "Noto Sans SC","PingFang SC","Microsoft YaHei UI",sans-serif;white-space:nowrap;pointer-events:none;z-index:4;box-shadow:0 2px 5px #1b2a4224}
 .date-head-inner{display:flex;align-items:center;justify-content:center;gap:inherit;width:100%;height:100%;min-width:0;padding-inline:3px}
 .date-head-main{display:inline-flex;align-items:center;justify-content:center;gap:inherit;flex:none}
 .cal-marks{display:inline-flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:2px;min-width:0;max-width:100%}

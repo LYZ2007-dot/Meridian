@@ -1,7 +1,8 @@
 /* A dated list shares the column heading, without reserving any time in the grid. */
 #dayLists{display:grid;grid-template-columns:var(--gutter) repeat(var(--days),minmax(0,1fr));flex:none;border-bottom:1px solid var(--line);max-height:min(24vh,210px);overflow-y:auto;overscroll-behavior:contain;background:var(--page,white)}
 .day-list-label{font-size:13px;color:var(--ink-soft,var(--muted));padding:13px 10px 0 0;text-align:right}
-.day-list-cell{min-width:0;border-left:1px solid var(--line);padding:4px 3px}
+.day-list-cell{min-width:0;border-left:1px solid var(--line);padding:4px 3px;transition:background .12s,box-shadow .12s}
+.day-list-cell.day-drop-target{background:color-mix(in srgb,var(--accent) 9%,var(--page,white));outline:2px dashed color-mix(in srgb,var(--accent) 55%,transparent);outline-offset:-2px}
 .event-progress{position:relative;height:18px;line-height:18px;font-size:12px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--sub)}
 .single-session:is([data-lines="0"],[data-lines="1"]) .event-progress,.single-session[data-lines="2"] .event-progress+.event-where{display:none}
 .event.brief-progress .event-name b{line-height:calc(var(--title-size) + 3px)}

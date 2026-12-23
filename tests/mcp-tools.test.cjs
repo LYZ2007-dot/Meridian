@@ -202,7 +202,7 @@ test('无效输入和重复续排不改动原计划',()=>{
     ['create_task',{title:'x',day:'2029-02-29'}],
     ['create_task',{title:'x',...at(700,600)}],
     ['create_task',{title:'x',day,...at(700,780)}],
-    ['create_task',{title:'x',day,extendable:false}],
+    ['create_task',{title:'x',day,progress:'冲突',extendable:false}],
     ['create_task',{title:'x',progress:'不能悬空'}],
     ['create_task',{title:'x',start:'2028-02-29T24:00',end:'2028-03-01T00:01'}],
     ['update_task',{taskId,deadline:'2028-02-30'}],
@@ -462,4 +462,64 @@ test('对齐单次安排级红叉：普通红叉开启可延长迁至单次、�
   const todoId = run('create_task',{title:'未排期'}).task.id;
   assert.equal(run('update_task',{taskId:todoId,extendable:true}).task.extendable,true);
   assert.equal(run('update_task',{taskId:todoId,extendable:false}).task.extendable,false);
+});
+
+test('只定日期与可延长解耦：create_task/update_task 传 day 默认普通当天事项，支持互转、红叉、取消与旧数据兼容',()=>{
+  const f = fixture(), {run} = f;
+  // 1. create_task 仅传 day 默认按普通（非可延长）当天事项处理
+  const plain = run('create_task',{title:'买牛奶',day}).task;
+  assert.equal(plain.extendable,false);
+  assert.equal(plain.placements.length,1);
+  assert.equal(plain.placements[0].day,day);
+  assert.equal(f.plan.tasks[0].extendable,false);
+  assert.equal(f.plan.sessions[0].day,day);
+  // 不占用空档、不触发冲突，但在 get_schedule 中可见
+  assert.equal(run('check_conflicts',at(0,1440)).available,true);
+  assert.equal(run('find_free_time',at(540,660)).slots[0].minutes,120);
+  const sched = run('get_schedule',{start:day,end:P.shift(day,1)});
+  assert.equal(sched.events.length,1);
+  assert.equal(sched.events[0].day,day);
+  assert.equal(sched.events[0].items[0].title,'买牛奶');
+  // 2. 普通只定日期事项设 incomplete 作用于整项（退出待办），不走单次红叉
+  const red = run('set_outcome',{taskId:plain.id,outcome:'incomplete'}).task;
+  assert.equal(red.outcome,'incomplete');
+  assert.equal(red.placements[0].incomplete,undefined);
+  assert.equal(run('list_tasks',{outcome:'unmarked'}).total,0);
+  assert.equal(run('get_schedule',{start:day,end:P.shift(day,1)}).events[0].items[0].outcome,'incomplete');
+  assert.equal(run('get_schedule',{start:day,end:P.shift(day,1)}).events[0].items[0].taskOutcome,'incomplete');
+  // 清除红叉后恢复未标记
+  assert.equal(run('set_outcome',{taskId:plain.id,outcome:'unmarked'}).task.outcome,'unmarked');
+  // 3. 普通只定日期事项改天仍保持普通，转指定时段变为普通定时事项，再转回只定日期仍保持普通
+  const movedDay = run('update_task',{taskId:plain.id,day:P.shift(day,1)}).task;
+  assert.equal(movedDay.extendable,false);
+  assert.equal(movedDay.placements[0].day,P.shift(day,1));
+  const timed = run('update_task',{taskId:plain.id,...at(600,660)}).task;
+  assert.equal(timed.extendable,false);
+  assert.equal(timed.placements[0].placementId,plain.id);
+  assert.equal(f.plan.sessions,undefined);
+  const backDay = run('update_task',{taskId:plain.id,day}).task;
+  assert.equal(backDay.extendable,false);
+  assert.equal(backDay.placements[0].day,day);
+  // 4. 取消普通只定日期事项安排后回到普通未排期待办（不强行变可延长）
+  const cancelled = run('cancel_placement',{taskId:plain.id}).task;
+  assert.equal(cancelled.extendable,false);
+  assert.equal(cancelled.placements.length,0);
+  assert.equal(Object.hasOwn(f.plan.tasks[0],'extendable'),false);
+  // 5. 显式传 extendable: true 创建可延长只定日期事项，保留单次红叉与续排能力
+  const ext = run('create_task',{title:'复习模电',day,extendable:true}).task;
+  assert.equal(ext.extendable,true);
+  const extRed = run('set_outcome',{taskId:ext.id,outcome:'incomplete'}).task;
+  assert.equal(extRed.outcome,'unmarked');
+  assert.equal(extRed.placements[0].incomplete,true);
+  const extCont = run('continue_task',{taskId:ext.id,day:P.shift(day,1)}).task;
+  assert.equal(extCont.placements.length,2);
+  assert.equal(extCont.placements[0].incomplete,true);
+  assert.equal(extCont.placements[1].incomplete,undefined);
+  // 6. 普通红叉只定日期事项开启可延长，红叉迁至历史安排并回到待办
+  run('update_task',{taskId:plain.id,day});
+  run('set_outcome',{taskId:plain.id,outcome:'incomplete'});
+  const upgraded = run('update_task',{taskId:plain.id,extendable:true}).task;
+  assert.equal(upgraded.extendable,true);
+  assert.equal(upgraded.outcome,'unmarked');
+  assert.equal(upgraded.placements[0].incomplete,true);
 });

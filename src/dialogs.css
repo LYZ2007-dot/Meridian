@@ -66,7 +66,7 @@ h2{font-size:20px}
   #groupForm .tone-list i{width:100%;height:auto}
 }
 .form-mode{gap:0;background:#edf2fa;border-radius:10px;padding:4px}
-.form-mode button{flex:1;padding:7px 0}
+.form-mode button{flex:1;padding:7px 4px;gap:4px}
 .form-mode .active{background:#fff;box-shadow:0 1px 4px #223a4717;color:var(--accent);font-weight:600}
 .date-line{margin-bottom:9px;color:#5e6d75;display:grid;grid-template-columns:42px 1.35fr 1fr}
 .date-line input,.pref select{border:1px solid #dce3ed;border-radius:8px;color:var(--ink);padding:6px 9px;height:38px;width:100%;background:white}
@@ -267,6 +267,8 @@ dialog p{font-size:14px;line-height:1.8;color:#52676e;overflow-wrap:anywhere}
   .group-select{gap:4px}
   .group-select span{font-size:12px;gap:3px}
   .group-select span svg{width:13px}
+  .form-mode button{font-size:12px;padding:7px 2px;gap:3px}
+  .form-mode button svg{width:13px;height:13px}
   .lib-filters button{padding:5px 8px}
   .result{gap:7px}
   .done-badge,.incomplete-badge{font-size:12px;padding:4px 6px}

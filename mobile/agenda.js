@@ -76,7 +76,7 @@
   }
   function member(t,s,progress){
     const g=groups.get(t.color),item=s?.items.find(i=>i.taskId===t.id),mark=P.itemOutcome(t,item);
-    const past=s&&M.history.get(t.id).find(other=>sessionDay(other)<sessionDay(s)||other.start&&other.start<s.start);
+    const past=s&&t.extendable!==false&&M.history.get(t.id).find(other=>sessionDay(other)<sessionDay(s)||other.start&&other.start<s.start);
     return `<div class="agenda-item tone${g.tone} ${mark}${t.starred?' starred':''}">
       ${doneStamp(mark==='done')}
       <button class="entry" ${editAttr(t,s)}>

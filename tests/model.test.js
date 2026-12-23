@@ -355,3 +355,53 @@ test('校历周数默认启用上科大校历且旧数据规范等价，自定�
   assert.deepEqual(empty.academicCalendar,{enabled:true,terms:[]});
   assert.throws(()=>P.validate({...legacy,academicCalendar:{enabled:true,terms:[{name:'',startDate:'2026-09-14',weeks:16,type:'term'}]}}));
 });
+test('普通只定日期事项与可延长只定日期事项解耦，兼容旧数据并准确处理转时段、取消与红叉',()=>{
+  const base=P.initial();
+  const plain={...P.blank(),title:'买牛奶',color:1};
+  // 1. 直接创建普通（非可延长）只定日期事项
+  const onDay=P.validate(P.arrangeTask(base,plain,null,{day},false,''));
+  assert.equal(onDay.tasks[0].start,null);
+  assert.equal(onDay.tasks[0].extendable,false);
+  assert.equal(onDay.sessions.length,1);
+  assert.equal(onDay.sessions[0].day,day);
+  assert.equal(P.isExtendable(onDay.tasks[0],onDay.sessions),false);
+  assert.deepEqual(P.validate(JSON.parse(JSON.stringify(onDay))),onDay);
+  // 2. 普通只定日期事项手动标红叉：作用于整项（退出待办），不在 session item 上留红叉
+  const red=P.validate(P.setOccurrenceOutcome(onDay,onDay.sessions[0],plain.id,'incomplete'));
+  assert.equal(P.outcome(red.tasks[0]),'incomplete');
+  assert.equal(red.sessions[0].items[0].incomplete,undefined);
+  assert.equal(P.itemOutcome(red.tasks[0],red.sessions[0].items[0]),'incomplete');
+  // 3. 普通红叉只定日期事项开启可延长：红叉迁至该次安排，事项恢复未标记回待办
+  const upgraded=P.validate(P.arrangeTask(red,red.tasks[0],red.sessions[0],{day},true,'',true));
+  assert.equal(P.outcome(upgraded.tasks[0]),'unmarked');
+  assert.equal(Object.hasOwn(upgraded.tasks[0],'extendable'),false);
+  assert.equal(upgraded.sessions[0].items[0].incomplete,true);
+  assert.equal(P.isExtendable(upgraded.tasks[0],upgraded.sessions),true);
+  // 4. 普通只定日期事项换天、转普通指定时段、转回只定日期、取消安排均保持非可延长且不留脏字段
+  const movedDay=P.validate(P.arrangeTask(onDay,onDay.tasks[0],onDay.sessions[0],{day:P.shift(day,1)},false,''));
+  assert.equal(movedDay.sessions[0].id,onDay.sessions[0].id);
+  assert.equal(movedDay.sessions[0].day,P.shift(day,1));
+  assert.equal(movedDay.tasks[0].extendable,false);
+  const timed=P.validate(P.arrangeTask(movedDay,movedDay.tasks[0],movedDay.sessions[0],{start:day+'T14:00',end:day+'T15:00'},false,''));
+  assert.equal(timed.sessions,undefined);
+  assert.equal(timed.tasks[0].start,day+'T14:00');
+  assert.equal(Object.hasOwn(timed.tasks[0],'extendable'),false);
+  const backToDay=P.validate(P.arrangeTask(timed,timed.tasks[0],null,{day},false,''));
+  assert.equal(backToDay.tasks[0].start,null);
+  assert.equal(backToDay.tasks[0].duration,60);
+  assert.equal(backToDay.tasks[0].extendable,false);
+  assert.equal(backToDay.sessions[0].day,day);
+  const cancelled=P.validate(P.cancelPlacement(backToDay,backToDay.sessions[0],plain.id));
+  assert.equal(cancelled.sessions,undefined);
+  assert.equal(cancelled.tasks[0].start,null);
+  assert.equal(Object.hasOwn(cancelled.tasks[0],'extendable'),false);
+  // 5. 旧数据无 extendable 字段的只定日期 session 保持 100% 兼容，仍按可延长处理
+  const legacyTask={...P.blank(),title:'旧版当天'};
+  const legacyPlan=P.validate({...base,tasks:[legacyTask],sessions:[{id:'old-day',title:'',day,items:[{taskId:legacyTask.id}]}]});
+  assert.equal(P.isExtendable(legacyPlan.tasks[0],legacyPlan.sessions),true);
+  const legacyRed=P.validate(P.setOccurrenceOutcome(legacyPlan,legacyPlan.sessions[0],legacyTask.id,'incomplete'));
+  assert.equal(P.outcome(legacyRed.tasks[0]),'unmarked');
+  assert.equal(legacyRed.sessions[0].items[0].incomplete,true);
+  const legacyCancelled=P.validate(P.cancelPlacement(legacyPlan,legacyPlan.sessions[0],legacyTask.id));
+  assert.equal(legacyCancelled.tasks[0].extendable,true);
+});

@@ -25,8 +25,9 @@ function cancelOccurrence(source,taskId,fromEditor=false){
     if(change(Planner.cancelPlacement(data,source,taskId),'已取消'+label+'的本次安排')&&fromEditor)editor.close();
   }
   if(!fromEditor&&!notes&&task){apply();return;}
+  const ordinaryDay=task&&source&&!isExtendable(task,sessionsFor(task))&&source.items.length===1;
   const text=label+' · '+slotText(source||task)+'。'+(notes?'本次进度也会移除。':'')+
-    '事项本身、其他日期的安排和进度都会保留。'+(task&&source?.items.length>1?'同一时段的其他事项不受影响。':'');
+    (ordinaryDay?'事项本身会保留在待办清单中。':'事项本身、其他日期的安排和进度都会保留。')+(task&&source?.items.length>1?'同一时段的其他事项不受影响。':'');
   const box=confirmAction(task?'只取消这次安排？':'取消整组的这次安排？',text,'只取消这次',apply);
   $('.secondary',box).textContent='返回';
   if(fromEditor&&task){
@@ -91,9 +92,12 @@ function openEditor(task=null,startTime=null,endTime=null,occurrence) {
   const sourceItem=source?source.items.find(i=>i.taskId===t.id):null;
   const progress=sourceItem?sourceItem.progress:t.progress;
   const initialOutcome=itemOutcome(t,sourceItem);
-  const a=source?(source.start||source.day+'T09:00'):t.start||startTime||stamp(days.includes(columnDate())?columnDate():weekDay,Math.max(9,data.startHour)*60);
+  const daySeed=!task&&typeof startTime==='string'&&validDate(startTime)?startTime:null;
+  const timedSeed=daySeed?null:startTime;
+  const a=source?(source.start||source.day+'T09:00'):daySeed?daySeed+'T09:00':t.start||timedSeed||stamp(days.includes(columnDate())?columnDate():weekDay,Math.max(9,data.startHour)*60);
   const b=(source?source.end:t.end||endTime)||toPoint(a.slice(0,10),minute(clock(a))+t.duration);
-  const isTimed=!!(source||t.start||startTime);
+  const initMode=(source?.day||daySeed)?'day':(source||t.start||timedSeed)?'time':'none';
+  const initExtend=source?t.extendable!==false:t.extendable===true;
   editor.innerHTML=`<form id="editForm">
     ${titleBar(task?'编辑事项':'新建事项')}
     <div class="title-row">
@@ -101,12 +105,12 @@ function openEditor(task=null,startTime=null,endTime=null,occurrence) {
       <label class="editor-highlight"><input type="checkbox" name="highlight" ${t.starred?'checked':''}>标为重点</label>
     </div>
     <div class="group-select">${data.groups.map(g=>`<label class="c${g.tone}" title="${esc(g.name)}"><input type="radio" name="color" value="${g.id}" ${t.color===g.id?'checked':''}><span>${icon(g.icon,16)}<em>${esc(g.name)}</em></span></label>`).join('')}</div>
-    <div class="form-mode"><button type="button" data-timed="0">${icon('Inbox',16)}放在待办</button>
-      <button type="button" data-timed="1">${icon('CalendarDays',16)}排进时间表</button>${task?'':`<button type="button" data-timed="marker">${icon('Bookmark',16)}时间点</button>`}</div>
+    <div class="form-mode"><button type="button" data-timed="0">${icon('Inbox',15)}待安排</button>
+      <button type="button" data-timed="day">${icon('CalendarDays',15)}只定日期</button>
+      <button type="button" data-timed="1">${icon('Clock3',15)}指定时段</button>${task?'':`<button type="button" data-timed="marker">${icon('Bookmark',15)}时间点</button>`}</div>
     <div id="extensionOptions" hidden>
-      <label><input type="checkbox" id="extendable" ${source||t.extendable===true?'checked':''}>可延长</label>
+      <label><input type="checkbox" id="extendable" ${initExtend?'checked':''}>可延长</label>
       <span id="extensionHint">可以另选一天接着做</span>
-      <label id="dayOption" hidden><input type="checkbox" id="onlyDay" ${source?.day?'checked':''}>只定日期</label>
     </div>
     ${timeFields(a,b)}
     <div id="extensionDetails" hidden>
@@ -143,10 +147,11 @@ function openEditor(task=null,startTime=null,endTime=null,occurrence) {
     </div>
   </form>`;
   const form=$('#editForm');
-  let timed=isTimed;
-  const extend=$('#extendable'),onlyDay=$('#onlyDay'),note=$('#taskProgress');
-  const extending=()=>timed&&extend.checked;
-  const undatedHours=()=>extending()&&onlyDay.checked;
+  let scheduleMode=initMode;
+  const extend=$('#extendable'),note=$('#taskProgress');
+  const isScheduled=()=>scheduleMode!=='none';
+  const undatedHours=()=>scheduleMode==='day';
+  const extending=()=>isScheduled()&&extend.checked;
   const {values,enable}=bindTimes(a,source?.id||t.id,showDeadlineInfo);
   const dueDate=$('#deadlineDate'), dueTime=$('#deadlineTime');
   function readDeadline(){
@@ -156,7 +161,7 @@ function openEditor(task=null,startTime=null,endTime=null,occurrence) {
     const deadline=readDeadline();
     $('#dateOnlyHint').hidden=!!dueTime.value;
     $('#dateOnly').hidden=!dueTime.value;
-    $('#deadlineConflict').hidden=!(timed&&!undatedHours()&&deadline&&values().end>deadlineAt(deadline));
+    $('#deadlineConflict').hidden=!(scheduleMode==='time'&&deadline&&values().end>deadlineAt(deadline));
     if(extending()){
       const at=undatedHours()?columnPoint($('#startDate').value,0):values().start;
       const last=previousProgress(t,at,source?.id);
@@ -171,25 +176,39 @@ function openEditor(task=null,startTime=null,endTime=null,occurrence) {
   }
   enableDeadline(!!t.deadline);
   $('#addDeadline').onclick=()=>{
-    if(!dueDate.value)dueDate.value=(timed&&$('#endDate').value)||dateKey();
+    if(!dueDate.value)dueDate.value=(undatedHours()?$('#startDate').value:scheduleMode==='time'?$('#endDate').value:'')||dateKey();
     enableDeadline(true);
     dueDate.focus();
   };
   $('#removeDeadline').onclick=()=>{enableDeadline(false);$('#addDeadline').focus();};
   $('#dateOnly').onclick=()=>{dueTime.value='';showDeadlineInfo();dueDate.focus();};
   dueDate.oninput=dueTime.oninput=showDeadlineInfo;
-  function mode(value){
-    timed=value;
-    for(const btn of $$('[data-timed]',editor))btn.classList.toggle('active',Boolean(+btn.dataset.timed)===timed);
-    $('#extensionOptions').hidden=!timed;
+  function mode(next){
+    if(next!==scheduleMode){
+      const curStart=$('#startDate').value+'T'+$('#startTime').value;
+      if(curStart.length===16&&validDate(curStart.slice(0,10))&&minute(curStart.slice(11))<START_MINUTE){
+        if(scheduleMode==='day'&&next==='time'){
+          $('#startDate').value=shift($('#startDate').value,1);
+          $('#startDate').dispatchEvent(new Event('input'));
+        }else if(scheduleMode==='time'&&next==='day'){
+          $('#startDate').value=columnDate(curStart);
+        }
+      }
+    }
+    scheduleMode=next;
+    const activeKey=scheduleMode==='none'?'0':scheduleMode==='day'?'day':'1';
+    for(const btn of $$('[data-timed]',editor))btn.classList.toggle('active',btn.dataset.timed===activeKey);
+    const on=isScheduled(), dayOnly=undatedHours();
+    $('#extensionOptions').hidden=!on;
     $('#extensionHint').hidden=extending();
-    $('#dayOption').hidden=$('#extensionDetails').hidden=!extending();
+    $('#extensionHint').textContent=dayOnly?'显示在当天栏；勾选后可记进度或续排':'可以另选一天接着做';
+    $('#extensionDetails').hidden=!extending();
     $('#saveAndContinue').hidden=!extending()||form.elements.outcome.value==='done';
-    enable(timed&&!undatedHours());
-    $('#timing').hidden=!timed;
-    $('#timing').classList.toggle('date-only',undatedHours());
-    $('#startDate').disabled=!timed;
-    $('#timing .date-line span').textContent=undatedHours()?'日期':'开始';
+    enable(on&&!dayOnly);
+    $('#timing').hidden=!on;
+    $('#timing').classList.toggle('date-only',dayOnly);
+    $('#startDate').disabled=!on;
+    $('#timing .date-line span').textContent=dayOnly?'日期':'开始';
   }
   for(const btn of $$('[data-timed]',editor))btn.onclick=()=>{
     if(btn.dataset.timed==='marker'){
@@ -198,13 +217,13 @@ function openEditor(task=null,startTime=null,endTime=null,occurrence) {
       openMarkerEditor(null,at,true,$('#titleField').value);
       return;
     }
-    mode(!!+btn.dataset.timed);
+    mode(btn.dataset.timed==='day'?'day':btn.dataset.timed==='1'?'time':'none');
   };
-  for(const el of [extend,onlyDay,...$$('[name=outcome]',form)])el.onchange=()=>mode(timed);
-  mode(timed);
+  for(const el of [extend,...$$('[name=outcome]',form)])el.onchange=()=>mode(scheduleMode);
+  mode(scheduleMode);
   function readRange(){
     const {start,end}=values();
-    return !timed?null:undatedHours()?{day:start.slice(0,10)}:{start,end};
+    return !isScheduled()?null:undatedHours()?{day:start.slice(0,10)}:{start,end};
   }
   function readTask(){
     return withOutcome({...t,title:$('#titleField').value.trim(),notes:$('#notes').value,location:$('#location').value.trim(),
@@ -233,13 +252,14 @@ function openEditor(task=null,startTime=null,endTime=null,occurrence) {
     if(!title){$('#titleField').setCustomValidity('请填写事项名称');$('#titleField').reportValidity();return;}
     const result=readTask(),range=readRange();
     const next=Planner.arrangeTask(data,result,source,range,extending(),note.value,extending()?form.elements.outcome.value==='incomplete':undefined);
-    if(!change(next,timed?'已保存时间安排':'已保存到「'+groupAt(result.color).name+'」'))return;
+    const savedMsg=undatedHours()?'已放到 '+pretty(range.day)+' · 当天':isScheduled()?'已保存时间安排':'已保存到「'+groupAt(result.color).name+'」';
+    if(!change(next,savedMsg))return;
     const saved=byId(t.id);
     if(continueLater&&saved&&outcome(saved)==='unmarked'){openFollowing(range,[{taskId:t.id}]);return;}
     editor.close();
     if(library.open)return;
-    if(timed){
-      const slot=extending()?sessionsFor(t).find(s=>s.day===range.day&&s.start===range.start&&s.end===range.end):byId(t.id);
+    if(isScheduled()){
+      const slot=(extending()||undatedHours())?sessionsFor(t).find(s=>s.day===range.day&&s.start===range.start&&s.end===range.end):byId(t.id);
       if(slot)showSlot(slot);
     }else if(folded.delete(result.color))renderSide();
   }
@@ -258,9 +278,10 @@ function openMarkerEditor(marker=null,atTime=null,allowSwitch=false,initialTitle
     <div class="title-row">
       <input id="titleField" class="title-field" aria-label="时间点标题" placeholder="标记什么时刻？如演唱会开抢" required maxlength="300" autocomplete="off" value="${esc(titleVal)}">
     </div>
-    ${!marker&&allowSwitch?`<div class="form-mode"><button type="button" data-switch-task="0">${icon('Inbox',16)}放在待办</button>
-      <button type="button" data-switch-task="1">${icon('CalendarDays',16)}排进时间表</button>
-      <button type="button" class="active" data-timed="marker">${icon('Bookmark',16)}时间点</button></div>`:''}
+    ${!marker&&allowSwitch?`<div class="form-mode"><button type="button" data-switch-task="0">${icon('Inbox',15)}待安排</button>
+      <button type="button" data-switch-task="day">${icon('CalendarDays',15)}只定日期</button>
+      <button type="button" data-switch-task="1">${icon('Clock3',15)}指定时段</button>
+      <button type="button" class="active" data-timed="marker">${icon('Bookmark',15)}时间点</button></div>`:''}
     <div class="marker-timing">
       <div class="date-line"><span>时刻</span><input aria-label="时间点日期" type="date" id="markerDate" required min="1900-01-01" max="2199-12-31" value="${m.at.slice(0,10)}"><input aria-label="时间点时刻" type="time" id="markerTime" required value="${clock(m.at)}"></div>
       <p class="marker-hint" id="markerNightHint" hidden></p>
@@ -319,7 +340,11 @@ function openMarkerEditor(marker=null,atTime=null,allowSwitch=false,initialTitle
     const start=validDate(d)&&clk?d+'T'+clk:m.at;
     const end=toPoint(start.slice(0,10),minute(clock(start))+60);
     const draft=titleField.value;
-    openEditor(null,btn.dataset.switchTask==='1'?start:null,btn.dataset.switchTask==='1'?end:null);
+    const mode=btn.dataset.switchTask;
+    if(mode==='day'){
+      const targetDay=validDate(d)?(clk&&minute(clk)<START_MINUTE?columnDate(d+'T'+clk):d):columnDate(m.at);
+      openEditor(null,targetDay);
+    }else openEditor(null,mode==='1'?start:null,mode==='1'?end:null);
     if(draft){$('#titleField').value=draft;$('#titleField').setSelectionRange(draft.length,draft.length);}
   };
   if(marker)$('#deleteMarker').onclick=()=>{
@@ -585,7 +610,8 @@ function openHelp(){
     <p><b>快速记录</b>点分组右侧的 ＋，写下事项后按回车，接着记下一条。按 Esc 收起输入框。</p>
     <p><b>待办清单</b>点标题旁的铅笔管理分组。浅色行是未安排的事项。左侧只显示还没标记完成情况的事项，过期区和各分组同步更新。</p>
     <p><b>安排时间</b>从清单拖到某一天即可安排。普通事项再拖一次可以改期，拖回左边可取消安排。双击空白处或上下拖出时段也能创建日程。</p>
-    <p><b>可延长</b>新建或双击事项名称，选「排进时间表」，勾选「可延长」。可以只定日期，也可以给多项任务共用一个时段。双击其中一项，取消勾选即可将这一项改回普通日程。</p>
+    <p><b>只定日期</b>还没想好具体时段时，新建或编辑事项可直接选「只定日期」（无需勾选可延长），或直接把左侧待办、时间轴卡片拖到某天的日期表头上放入「当天」栏；右键日期表头也可直接新建当天事项。从「当天」栏向下拖进时间轴即可定具体时段，拖回左侧待办取消安排。</p>
+    <p><b>可延长</b>新建或双击事项名称，选「只定日期」或「指定时段」，勾选「可延长」即可记录进度、续排或多项共用一个时段。双击其中一项，取消勾选即可将这一项改回普通日程。</p>
     <p><b>接着做</b>先保存进度，有空时再把可延长事项从左侧拖到新时间。原安排会保留，后续安排标「续」。也可以直接点「保存并续排」。</p>
     <p><b>共用时段</b>拖动一行可单独改期，拖到另一张可延长卡片上可加入那次安排。拖动共用时间或空白处移动整组。悬停在某一行可单独打勾或打叉。</p>
     <p><b>取消一次</b>把卡片或其中一行拖回左侧，或双击可延长事项，点垃圾桶后选「只取消这次」。其他安排会保留。误操作可按 Ctrl + Z 撤销。</p>

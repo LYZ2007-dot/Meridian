@@ -27,7 +27,7 @@ function showSlot(s){
 }
 function sessionHistory(t){
   const slots=sessionsFor(t);
-  if(!slots.length)return '';
+  if(!slots.length||(!t.start&&slots.length===1&&t.extendable===false))return '';
   return `<details class="session-history"><summary>历次安排 · ${slots.length} 次</summary>${slots.map(s=>{
     const entry=s.items.find(i=>i.taskId===t.id);
     return `<p>${esc(slotText(s))}${s.title?' · '+esc(s.title):''}${entry.incomplete&&!t.done?' · 没完成':''}${entry.progress?'<br>'+esc(entry.progress):''}</p>`;
@@ -49,6 +49,7 @@ function sessionProgress(s,item){
   return previous?'上次 · '+previous:'';
 }
 function continuationMark(t,s){
+  if(t.extendable===false)return '';
   const at=sessionStart(s);
   if(!(t.start&&t.start<at)&&!sessionsFor(t).some(other=>sessionStart(other)<at))return '';
   return '<span class="continue-mark" aria-label="续排">续</span>';
@@ -101,13 +102,16 @@ function sessionEditButton(s){
   const label=s.items.length===1?'编辑事项':'编辑整组安排';
   return `<button class="session-edit" data-open-session="${s.id}" title="${label}" aria-label="${label}">${icon('Pencil',14)}</button>`;
 }
+function isOrdinaryDaySession(s){
+  return !!s?.day&&s.items.length===1&&byId(s.items[0].taskId)?.extendable===false;
+}
 function renderDayLists(){
   const area=$('#dayLists');
   const visible=sessions().filter(s=>s.day&&days.includes(s.day));
   area.hidden=!visible.length;
   area.innerHTML=visible.length?`<div class="day-list-label">当天</div>`+days.map(day=>
-    `<div class="day-list-cell">${visible.filter(s=>s.day===day).map(s=>
-      `<div class="day-list session-card ${sessionClasses(s)}" data-session="${s.id}">${sessionContents(s)}${sessionEditButton(s)}</div>`
+    `<div class="day-list-cell" data-day="${day}">${visible.filter(s=>s.day===day).map(s=>
+      `<div class="day-list session-card ${sessionClasses(s)}${isOrdinaryDaySession(s)?' plain-day':''}" data-session="${s.id}">${sessionContents(s)}${sessionEditButton(s)}</div>`
     ).join('')}</div>`).join(''):'';
 }
 function sessionEvent(s,style,height,timing,isTop,isBottom,tight=false){
@@ -146,10 +150,22 @@ function continueByDrop(t,{start,end}){
   const next={id:Planner.id(),title:'',start,end,items:[{taskId:t.id}]};
   change(Planner.putSession(data,next),(canContinue(t)?'已续排至 ':'已安排在 ')+rangeText(next));
 }
+function continueByDropDay(t,day){
+  if(sessionsFor(t).some(s=>s.day===day)){
+    toast(pretty(day)+' 当天已经安排了「'+t.title+'」');return;
+  }
+  const next={id:Planner.id(),title:'',day,items:[{taskId:t.id}]};
+  change(Planner.putSession(data,next),(canContinue(t)?'已续排至 ':'已放到 ')+slotText(next));
+}
 function joinSession(s,t){
   if(s.items.some(i=>i.taskId===t.id)){toast('这个安排里已有「'+t.title+'」');return;}
   const message=canContinue(t)?'已续排至 '+slotText(s):'已加入「'+sessionName(s)+'」';
-  change(Planner.putSession(data,{...s,items:[...s.items,{taskId:t.id}]}),message);
+  let next=Planner.putSession(data,{...s,items:[...s.items,{taskId:t.id}]});
+  if(t.extendable===false){
+    const clean={...t};delete clean.extendable;
+    next={...next,tasks:next.tasks.map(x=>x.id===t.id?clean:x)};
+  }
+  change(next,message);
 }
 function moveSessionItem(source,id,target){
   const t=byId(id);

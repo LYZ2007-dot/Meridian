@@ -80,14 +80,14 @@ const tools = [
     term:str('按学期或假期名称筛选（支持全称、简称或子串，如 "2026 秋学期"、"秋学期"、"寒假"）；搭配 week 使用时可省略，默认取当前或最近有效学期', 40, 1),
     week:integer('要换算的周次（从 1 开始），返回该周周一至周日及每日日期', 1, 60)
   }),
-  tool('create_task','新建待办。可同时指定 start 和 end，或仅指定 day。未传时间时只记入待办。',{
-    ...fields,...timing, extendable:flag('创建可延长事项。只定日期或填写进度时自动开启。')
+  tool('create_task','新建待办。可同时指定 start 和 end，或仅指定 day（只定日期，默认按普通当天事项处理，不强行开启可延长）。未传时间时只记入待办。',{
+    ...fields,...timing, extendable:flag('创建可延长事项。填写进度时自动开启；只定日期默认按普通当天事项处理，需要续排时传 true。')
   },['title'],'add'),
-  tool('update_task','只更新传入的字段。标题等属于整项，改期、改进度或切换可延长只影响对应安排。对普通红叉事项开启可延长会把红叉迁至该次安排并回到待办。改动共用时间时本事项会移出原时段。',{
+  tool('update_task','只更新传入的字段。标题等属于整项，改期（含只定日期与指定时段互转）、改进度或切换可延长只影响对应安排。对普通红叉事项开启可延长会把红叉迁至该次安排并回到待办。改动共用时间时本事项会移出原时段。',{
     taskId, placementId,...fields,...timing,
-    extendable:flag('切换可延长状态。普通红叉事项开启可延长后，红叉迁至历史安排、事项恢复未标记并留在待办。')
+    extendable:flag('切换可延长状态。普通红叉事项（含只定日期）开启可延长后，红叉迁至历史安排、事项恢复未标记并留在待办。')
   },['taskId'],'edit'),
-  tool('set_outcome','设置整项或单次可延长安排的完成情况。对可延长事项设 incomplete 时仅标记该次安排（多次安排时须传 placementId），事项仍留在待办；设 done 会标记整项完成。',{taskId,placementId,outcome},['taskId','outcome'],'edit'),
+  tool('set_outcome','设置整项或单次可延长安排的完成情况。普通事项（含普通只定日期事项）设 incomplete 会标记整项并退出待办；可延长事项设 incomplete 仅标记该次安排（多次安排时须传 placementId），事项仍留在待办；设 done 会标记整项完成。',{taskId,placementId,outcome},['taskId','outcome'],'edit'),
   tool('continue_task','为未标记事项增加一次安排，保留所有历史和进度（不继承历史红叉）。请传 start 和 end 或 day。progress 仅用于新安排。',{
     taskId,...timing
   },['taskId'],'add'),
@@ -467,11 +467,12 @@ function changePlacement(plan, t, name, a) {
   }
   const target = when || timingOf(selected);
   const progress = a.progress ?? oldProgress ?? '';
-  if (a.extendable === false && (target.day || progress.trim()))
-    throw Error('只定日期或记录进度时需要可延长安排。');
+  if (a.extendable === false && progress.trim())
+    throw Error('记录进度时需要可延长安排。');
+  const wasExtendable = P.isExtendable(t,sessions);
   const extend = a.extendable !== undefined
     ? a.extendable
-    : !!(source || target.day || t.extendable || progress.trim());
+    : !!(wasExtendable || progress.trim());
   const taskForArrange = !extend && sourceItem?.incomplete && !t.done
     ? P.withOutcome(t,'incomplete')
     : t;
@@ -487,8 +488,8 @@ function write(plan, name, a) {
     t = editFields({...P.blank(),color:plan.groups[0].id},a);
     const when = placementRange(a);
     if (!when && a.progress) throw Error('填写进度前请先指定安排的时间或日期。');
-    if (a.extendable === false && (a.day || a.progress)) throw Error('只定日期或记录进度时需要可延长安排。');
-    const extend = !!(a.extendable || a.day || a.progress);
+    if (a.extendable === false && a.progress) throw Error('记录进度时需要可延长安排。');
+    const extend = !!(a.extendable || a.progress);
     if (extend && !when) t.extendable = true;
     next = P.arrangeTask(plan,t,null,when,extend,a.progress);
   } else {
@@ -501,11 +502,12 @@ function write(plan, name, a) {
         if (!outcome.enum.includes(a.outcome)) throw Error('无效的完成状态。');
         const sessions = (plan.sessions || []).filter(s=>s.items.some(i=>i.taskId === t.id));
         const previous = t.start ? [t,...sessions] : sessions;
+        const ordinaryDay = !P.isExtendable(t,sessions) && !t.start && sessions.length === 1 && sessions[0].items.length === 1;
         let source = null;
         if (a.placementId) {
           source = sessions.find(s=>s.id === a.placementId) || null;
           if (!source && !(t.start && a.placementId === t.id)) throw Error('这次安排不存在或不属于该事项，请刷新后重试。');
-        } else if (sessions.length) {
+        } else if (sessions.length && !ordinaryDay) {
           if (a.outcome === 'incomplete') {
             if (!t.start && sessions.length === 1) source = sessions[0];
             else throw Error('可延长事项有多次安排，标记「没完成」时请指定 placementId。');
