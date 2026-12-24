@@ -1,4 +1,4 @@
-# Meridian Windows 版与 Muse（v1.9.0）
+# Meridian Windows 版与 Muse（v1.9.1）
 
 本机服务名为 `zhaomu`（沿用原名「朝暮」的既有注册名以保持兼容）。在受信任的工作目录中新开 Muse 会话即可使用。Muse 按需启动服务，Meridian 窗口可以关闭，无需启动后台服务或开放网络端口。当前接入仅面向同一 Windows 用户。
 

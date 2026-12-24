@@ -16,7 +16,7 @@ using Microsoft.Web.WebView2.WinForms;
 
 [assembly: AssemblyTitle("Meridian")]
 [assembly: AssemblyProduct("Meridian · 个人时间表")]
-[assembly: AssemblyVersion("1.9.0.0")]
+[assembly: AssemblyVersion("1.9.1.0")]
 
 namespace Shiyu {
   internal static class Program {
