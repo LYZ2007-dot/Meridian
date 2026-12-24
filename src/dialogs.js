@@ -90,7 +90,7 @@ function openEditor(task=null,startTime=null,endTime=null,occurrence) {
   const source=occurrence===undefined?sessionById(slotFor(t)?.id):occurrence;
   const linked=!!source||!!sessionsFor(t).length;
   const sourceItem=source?source.items.find(i=>i.taskId===t.id):null;
-  const progress=sourceItem?sourceItem.progress:t.progress;
+  const progress=Planner.occurrenceProgress(t,source);
   const initialOutcome=itemOutcome(t,sourceItem);
   const daySeed=!task&&typeof startTime==='string'&&validDate(startTime)?startTime:null;
   const timedSeed=daySeed?null:startTime;
@@ -238,7 +238,8 @@ function openEditor(task=null,startTime=null,endTime=null,occurrence) {
     const result=readTask();
     const occIncomplete=!result.done&&!!result.incomplete;
     const clean=occIncomplete?withOutcome(result,'unmarked'):result;
-    const draft=source?clean:unscheduled({...clean,progress:undefined,extendable:undefined});
+    const draft=!source?unscheduled({...clean,progress:undefined,extendable:undefined})
+      :clean.extendable===false?{...clean,extendable:undefined,...(!clean.start?{progress:undefined}:{})}:clean;
     const current={taskId:t.id,draft,progress:note.value,...(occIncomplete?{incomplete:true}:{})};
     const items=source?source.items.map(i=>i.taskId===t.id?current:i):result.title?[current]:[];
     openSession({id:source?.id,title:source?.title,...readRange(),items},form);

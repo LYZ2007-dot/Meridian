@@ -189,3 +189,32 @@ test('普通只定日期事项支持解析、并发改期/完成合并，以及�
   const cancelled=P.validate(P.cancelPlacement(mergedBoth.next,mergedBoth.next.sessions[0],'a'));
   assert.equal(Object.hasOwn(cancelled.tasks.find(t=>t.id==='a'),'extendable'),false);
 });
+test('双端离线同时首次设为普通只定日期：同日自动去重并保留整项红叉能力，异日或模式不一致报冲突',()=>{
+  const base=plan(task('a'));
+  // 1. 双端离线设为同一天的普通只定日期（各自生成不同 session.id）并改不同元数据 -> 自动去重且采用磁盘 ID
+  const localSame=P.validate(P.arrangeTask(base,{...base.tasks[0],location:'超市'},null,{day:'2026-12-20'},false,''));
+  const diskSame=P.validate(P.arrangeTask(base,{...base.tasks[0],notes:'全脂'},null,{day:'2026-12-20'},false,''));
+  assert.notEqual(localSame.sessions[0].id,diskSame.sessions[0].id);
+  const merged=commit(memory(diskSame),file(base),localSame);
+  assert.equal(merged.next.sessions.length,1);
+  assert.equal(merged.next.sessions[0].id,diskSame.sessions[0].id);
+  assert.equal(merged.next.sessions[0].day,'2026-12-20');
+  const mergedA=merged.next.tasks.find(t=>t.id==='a');
+  assert.equal(mergedA.extendable,false);
+  assert.equal(mergedA.location,'超市');
+  assert.equal(mergedA.notes,'全脂');
+  // 合并后打红叉仍作为普通整项退出待办
+  const red=P.validate(P.setOccurrenceOutcome(merged.next,merged.next.sessions[0],'a','incomplete'));
+  assert.equal(P.outcome(red.tasks[0]),'incomplete');
+  assert.equal(red.sessions[0].items[0].incomplete,undefined);
+  // 2. 双端离线设为不同日期的普通只定日期 -> 报 Conflict，不产生双份记录
+  const localDiff=P.validate(P.arrangeTask(base,base.tasks[0],null,{day:'2026-12-21'},false,''));
+  const storeDiff=memory(diskSame);
+  assert.throws(()=>commit(storeDiff,file(base),localDiff),Conflict);
+  assert.equal(storeDiff.text,file(diskSame));
+  // 3. 一端设普通只定日期、另一端设同日可延长只定日期 -> 报 Conflict
+  const diskExt=P.validate(P.arrangeTask(base,base.tasks[0],null,{day:'2026-12-20'},true,''));
+  const storeExt=memory(diskExt);
+  assert.throws(()=>commit(storeExt,file(base),localSame),Conflict);
+  assert.equal(storeExt.text,file(diskExt));
+});

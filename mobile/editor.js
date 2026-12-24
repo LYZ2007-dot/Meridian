@@ -55,7 +55,7 @@
     const from = start || base?.start || (base?.day ? base.day + 'T09:00' : M.defaultTime(day));
     const to = !start && base?.end || plus(from, base?.start ? P.duration(base.start,base.end) : t.duration);
     const sourceItem = !groupOnly && source ? entry(source,t.id) : null;
-    const progress = continueTask ? '' : sourceItem ? sourceItem.progress : t.progress;
+    const progress = continueTask ? '' : P.occurrenceProgress(t,source);
     const fixedExtension = groupOnly || continueTask;
     let mode = !start && base?.day ? 'day' : start || base || fixedExtension ? 'time' : 'none';
     let mark = continueTask ? 'unmarked' : P.itemOutcome(t,sourceItem), starred = !!t.starred, deadline = !!t.deadline;
@@ -355,15 +355,28 @@
     on('createMember', addTyped);
 
     function sharedPlan(task,r,note) {
-      const selected = new Map(rows.map(row => [row.task.id,row.task]));
-      const items = rows.map(row => ({taskId:row.task.id,progress:row.progress.trim(),
-        ...(!row.task.done && row.incomplete ? {incomplete:true} : {})}));
+      const selected = new Map();
+      const items = rows.map(row => {
+        let member = row.task, incomplete = !!row.incomplete;
+        if (!member.done && member.incomplete) {
+          member = P.withOutcome(member,'unmarked');
+          incomplete = true;
+        }
+        if (member.extendable === false) {
+          const {extendable,...rest} = member;
+          member = rest;
+        }
+        selected.set(member.id,member);
+        return {taskId:member.id,progress:row.progress.trim(),
+          ...(!member.done && incomplete ? {incomplete:true} : {})};
+      });
       if (!groupOnly) {
         const occIncomplete = !task.done && !!task.incomplete;
         if (occIncomplete) task = P.withOutcome(task,'unmarked');
         // Converting a fixed slot to a shared one replaces that slot. Appending
         // a continuation must leave any existing fixed slot and progress intact.
         if (!source && !continueTask) task = P.unscheduled({...task,progress:undefined,extendable:undefined});
+        else if (task.extendable === false) task = {...task,extendable:undefined,...(source && !task.start ? {progress:undefined} : {})};
         if (r.start && !task.start && (r.start !== source?.start || r.end !== source?.end))
           task.duration = P.duration(r.start,r.end);
         selected.set(task.id,task);

@@ -967,6 +967,12 @@ const Planner = (() => {
   const outcome = t => t.done?'done':t.incomplete?'incomplete':'unmarked';
   const itemOutcome = (t,item) => t.done?'done':(item?.incomplete||t.incomplete)?'incomplete':'unmarked';
   const itemIncomplete = (t,slot) => !!(slot?.items?slot.items.find(i=>i.taskId===t.id)?.incomplete:slot?.incomplete);
+  function occurrenceProgress(t,slot){
+    const item=slot?.items?slot.items.find(i=>i.taskId===t.id):slot;
+    if(item?.progress)return item.progress;
+    if(!slot||(!t.start&&t.extendable===false&&(!slot.items||slot.items.length===1)))return t.progress||'';
+    return '';
+  }
   const isExtendable = (t,slots) => t.extendable===true||(t.extendable!==false&&(Array.isArray(slots)?slots.length>0:!!slots));
   function withOutcome(task,mark) {
     const next={...task,done:mark==='done'};
@@ -1245,6 +1251,13 @@ const Planner = (() => {
     const task=plan.tasks.find(t=>t.id===taskId);
     if(!task)return plan;
     if(!source){
+      const taskSessions=(plan.sessions||[]).filter(s=>s.items.some(i=>i.taskId===taskId));
+      if(mark==='incomplete'&&task.start&&isExtendable(task,taskSessions)){
+        const migrated={id:id(),title:'',start:task.start,end:task.end,
+          items:[{taskId,...(task.progress?{progress:task.progress}:{}),incomplete:true}]};
+        const clean=withOutcome(unscheduled({...task,progress:undefined,extendable:undefined}),'unmarked');
+        return putSession({...plan,tasks:plan.tasks.map(t=>t.id===taskId?clean:t)},migrated);
+      }
       return {...plan,tasks:plan.tasks.map(t=>t.id===taskId?withOutcome(t,mark):t)};
     }
     if(!source.items.some(i=>i.taskId===taskId))return plan;
@@ -1306,7 +1319,7 @@ const Planner = (() => {
       task=scheduled({...task,progress:item.progress,extendable:undefined},range.start,range.end);
       // Older versions sometimes stored a sidebar drop as a fixed time too.
       // Only an explicit switch back to ordinary scheduling should disable further drops.
-      if(source&&result.sessions?.some(s=>s.items.some(i=>i.taskId===task.id)))task.extendable=false;
+      if((source||wasOrdinary)&&result.sessions?.some(s=>s.items.some(i=>i.taskId===task.id)))task.extendable=false;
     }else if(!source||!task.start){
       if(source&&!wasOrdinary&&task.incomplete)task=withOutcome(task,'unmarked');
       task=unscheduled({...task,progress:item.progress,...(source&&wasOrdinary?{extendable:undefined}:{})});
@@ -1319,7 +1332,7 @@ const Planner = (() => {
     return {version:1,tasks:[],groups:defaultGroups(),showOverdue:true,zoom:60,theme:DEFAULT_THEME,titleSize:18,step:15,startHour:8};
   }
   return {dateKey,dateObj,shift,daysBetween,monday,validDate,time,minute,stamp,nowKey,id,blank,blankMarker,toPoint,offset,duration,scheduled,unscheduled,missed,validate,layout,placeBlocks,conflicts,initial,
-    START_MINUTE,columnDate,columnPoint,columnOffset,columnLabel,scrollMinute,outcome,itemOutcome,itemIncomplete,isExtendable,withOutcome,setOccurrenceOutcome,deadlineAt,deadlineState,missedAt,doneStyle,academicCalendar,groupTones,groupSymbols,removeGroup,
+    START_MINUTE,columnDate,columnPoint,columnOffset,columnLabel,scrollMinute,outcome,itemOutcome,itemIncomplete,occurrenceProgress,isExtendable,withOutcome,setOccurrenceOutcome,deadlineAt,deadlineState,missedAt,doneStyle,academicCalendar,groupTones,groupSymbols,removeGroup,
     DEFAULT_MARKER_COLOR,markerColors,validHexColor,putMarker,removeMarker,
     nextSlot,putSession,removeTask,arrangeTask,moveMember,cancelPlacement};
 })();
@@ -1422,6 +1435,28 @@ const DesktopSync = (model=>{
     next.tasks=rows(base.tasks,local.tasks,disk.tasks,'task');
     next.sessions=rows(base.sessions,local.sessions,disk.sessions,'session');
     next.markers=rows(base.markers,local.markers,disk.markers,'marker');
+    // Two offline clients can concurrently convert the same unscheduled task into an
+    // ordinary date-only task with different session IDs. Deduplicate identical day-only
+    // additions (preferring the persisted disk ID) and flag differing concurrent schedules.
+    const dropSessionIds=new Set();
+    for(const t of next.tasks){
+      if(t.extendable!==false||t.start)continue;
+      const baseIds=new Set((base.sessions||[]).filter(s=>s.items.some(i=>i.taskId===t.id)).map(s=>s.id));
+      const localAdded=(local.sessions||[]).filter(s=>!baseIds.has(s.id)&&s.items.some(i=>i.taskId===t.id));
+      const diskAdded=(disk.sessions||[]).filter(s=>!baseIds.has(s.id)&&s.items.some(i=>i.taskId===t.id));
+      if(!localAdded.length||!diskAdded.length)continue;
+      if(localAdded.length===1&&diskAdded.length===1){
+        const a=localAdded[0],b=diskAdded[0];
+        const {id:aId,...aRest}=a,{id:bId,...bRest}=b;
+        const bothPlain=local.tasks.find(x=>x.id===t.id)?.extendable===false&&disk.tasks.find(x=>x.id===t.id)?.extendable===false;
+        if(bothPlain&&a.day&&b.day&&a.items.length===1&&b.items.length===1&&same(aRest,bRest)){
+          if(aId!==bId)dropSessionIds.add(aId);
+          continue;
+        }
+      }
+      throw new Conflict('同一事项的日程安排在其他应用中已有修改，无法自动合并。');
+    }
+    if(dropSessionIds.size)next.sessions=next.sessions.filter(s=>!dropSessionIds.has(s.id));
     // A concurrent group removal or session edit can break a reference even
     // when no single field conflicted.
     try{return model.validate(next);}
@@ -2491,6 +2526,7 @@ window.Mobile = (() => {
   const label=day=>P.daysBetween(P.columnDate(),day);
   const dayName=day=>({'-1':'昨天',0:'今天',1:'明天'}[label(day)]||pretty(day));
   const sessionDay=s=>s.day||P.columnDate(s.start);
+  const sessionStart=s=>s.day?P.columnPoint(s.day,0):s.start;
   const dates=(first,n)=>Array.from({length:n},(_,i)=>P.shift(first,i));
   const between=(time,start,end)=>time>=start&&time<end;
   const dayIcon=(on,name,description,draw)=>`<button data-display="${name}" aria-pressed="${on}" aria-label="${description}">${icon(draw,19)}</button>`;
@@ -2562,7 +2598,8 @@ window.Mobile = (() => {
   }
   function member(t,s,progress){
     const g=groups.get(t.color),item=s?.items.find(i=>i.taskId===t.id),mark=P.itemOutcome(t,item);
-    const past=s&&t.extendable!==false&&M.history.get(t.id).find(other=>sessionDay(other)<sessionDay(s)||other.start&&other.start<s.start);
+    const at=s?sessionStart(s):null;
+    const past=!!(s&&t.extendable!==false&&(t.start&&t.start<at||M.history.get(t.id).some(other=>sessionStart(other)<at)));
     return `<div class="agenda-item tone${g.tone} ${mark}${t.starred?' starred':''}">
       ${doneStamp(mark==='done')}
       <button class="entry" ${editAttr(t,s)}>
@@ -2665,14 +2702,20 @@ window.Mobile = (() => {
       if(entry.kind==='deadline'){
         dueLineYs.add(y);
         const prev=dueCaps.at(-1);
-        const rawTop=Math.max(0,y-37);
-        if(prev&&rawTop-prev.top<36){
+        if(prev&&y-prev.y<36){
           prev.extra++;
         }else{
-          const spot=pick(y,[[y-37,y+6],[y-71,y+40]]);
-          const finalTop=spot!==null?spot:Math.max(0,Math.min(limit-31,y-37));
-          dueCaps.push({at,top:finalTop,task:entry.task,extra:0});
-          occupied.push(finalTop);
+          const spot=pick(y,[[y-37,y+6],[y-71,y+40],[y-105,y+74]]);
+          if(spot!==null){
+            dueCaps.push({at,y,top:spot,task:entry.task,extra:0});
+            occupied.push(spot);
+          }else if(prev){
+            prev.extra++;
+          }else{
+            const finalTop=Math.max(0,Math.min(limit-31,y-37));
+            dueCaps.push({at,y,top:finalTop,task:entry.task,extra:0});
+            occupied.push(finalTop);
+          }
         }
       }else{
         const m=entry.marker;
@@ -3288,7 +3331,7 @@ window.Mobile = (() => {
     const from = start || base?.start || (base?.day ? base.day + 'T09:00' : M.defaultTime(day));
     const to = !start && base?.end || plus(from, base?.start ? P.duration(base.start,base.end) : t.duration);
     const sourceItem = !groupOnly && source ? entry(source,t.id) : null;
-    const progress = continueTask ? '' : sourceItem ? sourceItem.progress : t.progress;
+    const progress = continueTask ? '' : P.occurrenceProgress(t,source);
     const fixedExtension = groupOnly || continueTask;
     let mode = !start && base?.day ? 'day' : start || base || fixedExtension ? 'time' : 'none';
     let mark = continueTask ? 'unmarked' : P.itemOutcome(t,sourceItem), starred = !!t.starred, deadline = !!t.deadline;
@@ -3588,15 +3631,28 @@ window.Mobile = (() => {
     on('createMember', addTyped);
 
     function sharedPlan(task,r,note) {
-      const selected = new Map(rows.map(row => [row.task.id,row.task]));
-      const items = rows.map(row => ({taskId:row.task.id,progress:row.progress.trim(),
-        ...(!row.task.done && row.incomplete ? {incomplete:true} : {})}));
+      const selected = new Map();
+      const items = rows.map(row => {
+        let member = row.task, incomplete = !!row.incomplete;
+        if (!member.done && member.incomplete) {
+          member = P.withOutcome(member,'unmarked');
+          incomplete = true;
+        }
+        if (member.extendable === false) {
+          const {extendable,...rest} = member;
+          member = rest;
+        }
+        selected.set(member.id,member);
+        return {taskId:member.id,progress:row.progress.trim(),
+          ...(!member.done && incomplete ? {incomplete:true} : {})};
+      });
       if (!groupOnly) {
         const occIncomplete = !task.done && !!task.incomplete;
         if (occIncomplete) task = P.withOutcome(task,'unmarked');
         // Converting a fixed slot to a shared one replaces that slot. Appending
         // a continuation must leave any existing fixed slot and progress intact.
         if (!source && !continueTask) task = P.unscheduled({...task,progress:undefined,extendable:undefined});
+        else if (task.extendable === false) task = {...task,extendable:undefined,...(source && !task.start ? {progress:undefined} : {})};
         if (r.start && !task.start && (r.start !== source?.start || r.end !== source?.end))
           task.duration = P.duration(r.start,r.end);
         selected.set(task.id,task);

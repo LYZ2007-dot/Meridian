@@ -58,6 +58,12 @@ const Planner = (() => {
   const outcome = t => t.done?'done':t.incomplete?'incomplete':'unmarked';
   const itemOutcome = (t,item) => t.done?'done':(item?.incomplete||t.incomplete)?'incomplete':'unmarked';
   const itemIncomplete = (t,slot) => !!(slot?.items?slot.items.find(i=>i.taskId===t.id)?.incomplete:slot?.incomplete);
+  function occurrenceProgress(t,slot){
+    const item=slot?.items?slot.items.find(i=>i.taskId===t.id):slot;
+    if(item?.progress)return item.progress;
+    if(!slot||(!t.start&&t.extendable===false&&(!slot.items||slot.items.length===1)))return t.progress||'';
+    return '';
+  }
   const isExtendable = (t,slots) => t.extendable===true||(t.extendable!==false&&(Array.isArray(slots)?slots.length>0:!!slots));
   function withOutcome(task,mark) {
     const next={...task,done:mark==='done'};
@@ -336,6 +342,13 @@ const Planner = (() => {
     const task=plan.tasks.find(t=>t.id===taskId);
     if(!task)return plan;
     if(!source){
+      const taskSessions=(plan.sessions||[]).filter(s=>s.items.some(i=>i.taskId===taskId));
+      if(mark==='incomplete'&&task.start&&isExtendable(task,taskSessions)){
+        const migrated={id:id(),title:'',start:task.start,end:task.end,
+          items:[{taskId,...(task.progress?{progress:task.progress}:{}),incomplete:true}]};
+        const clean=withOutcome(unscheduled({...task,progress:undefined,extendable:undefined}),'unmarked');
+        return putSession({...plan,tasks:plan.tasks.map(t=>t.id===taskId?clean:t)},migrated);
+      }
       return {...plan,tasks:plan.tasks.map(t=>t.id===taskId?withOutcome(t,mark):t)};
     }
     if(!source.items.some(i=>i.taskId===taskId))return plan;
@@ -397,7 +410,7 @@ const Planner = (() => {
       task=scheduled({...task,progress:item.progress,extendable:undefined},range.start,range.end);
       // Older versions sometimes stored a sidebar drop as a fixed time too.
       // Only an explicit switch back to ordinary scheduling should disable further drops.
-      if(source&&result.sessions?.some(s=>s.items.some(i=>i.taskId===task.id)))task.extendable=false;
+      if((source||wasOrdinary)&&result.sessions?.some(s=>s.items.some(i=>i.taskId===task.id)))task.extendable=false;
     }else if(!source||!task.start){
       if(source&&!wasOrdinary&&task.incomplete)task=withOutcome(task,'unmarked');
       task=unscheduled({...task,progress:item.progress,...(source&&wasOrdinary?{extendable:undefined}:{})});
@@ -410,7 +423,7 @@ const Planner = (() => {
     return {version:1,tasks:[],groups:defaultGroups(),showOverdue:true,zoom:60,theme:DEFAULT_THEME,titleSize:18,step:15,startHour:8};
   }
   return {dateKey,dateObj,shift,daysBetween,monday,validDate,time,minute,stamp,nowKey,id,blank,blankMarker,toPoint,offset,duration,scheduled,unscheduled,missed,validate,layout,placeBlocks,conflicts,initial,
-    START_MINUTE,columnDate,columnPoint,columnOffset,columnLabel,scrollMinute,outcome,itemOutcome,itemIncomplete,isExtendable,withOutcome,setOccurrenceOutcome,deadlineAt,deadlineState,missedAt,doneStyle,academicCalendar,groupTones,groupSymbols,removeGroup,
+    START_MINUTE,columnDate,columnPoint,columnOffset,columnLabel,scrollMinute,outcome,itemOutcome,itemIncomplete,occurrenceProgress,isExtendable,withOutcome,setOccurrenceOutcome,deadlineAt,deadlineState,missedAt,doneStyle,academicCalendar,groupTones,groupSymbols,removeGroup,
     DEFAULT_MARKER_COLOR,markerColors,validHexColor,putMarker,removeMarker,
     nextSlot,putSession,removeTask,arrangeTask,moveMember,cancelPlacement};
 })();

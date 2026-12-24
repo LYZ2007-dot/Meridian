@@ -5,6 +5,7 @@
   const label=day=>P.daysBetween(P.columnDate(),day);
   const dayName=day=>({'-1':'昨天',0:'今天',1:'明天'}[label(day)]||pretty(day));
   const sessionDay=s=>s.day||P.columnDate(s.start);
+  const sessionStart=s=>s.day?P.columnPoint(s.day,0):s.start;
   const dates=(first,n)=>Array.from({length:n},(_,i)=>P.shift(first,i));
   const between=(time,start,end)=>time>=start&&time<end;
   const dayIcon=(on,name,description,draw)=>`<button data-display="${name}" aria-pressed="${on}" aria-label="${description}">${icon(draw,19)}</button>`;
@@ -76,7 +77,8 @@
   }
   function member(t,s,progress){
     const g=groups.get(t.color),item=s?.items.find(i=>i.taskId===t.id),mark=P.itemOutcome(t,item);
-    const past=s&&t.extendable!==false&&M.history.get(t.id).find(other=>sessionDay(other)<sessionDay(s)||other.start&&other.start<s.start);
+    const at=s?sessionStart(s):null;
+    const past=!!(s&&t.extendable!==false&&(t.start&&t.start<at||M.history.get(t.id).some(other=>sessionStart(other)<at)));
     return `<div class="agenda-item tone${g.tone} ${mark}${t.starred?' starred':''}">
       ${doneStamp(mark==='done')}
       <button class="entry" ${editAttr(t,s)}>
@@ -179,14 +181,20 @@
       if(entry.kind==='deadline'){
         dueLineYs.add(y);
         const prev=dueCaps.at(-1);
-        const rawTop=Math.max(0,y-37);
-        if(prev&&rawTop-prev.top<36){
+        if(prev&&y-prev.y<36){
           prev.extra++;
         }else{
-          const spot=pick(y,[[y-37,y+6],[y-71,y+40]]);
-          const finalTop=spot!==null?spot:Math.max(0,Math.min(limit-31,y-37));
-          dueCaps.push({at,top:finalTop,task:entry.task,extra:0});
-          occupied.push(finalTop);
+          const spot=pick(y,[[y-37,y+6],[y-71,y+40],[y-105,y+74]]);
+          if(spot!==null){
+            dueCaps.push({at,y,top:spot,task:entry.task,extra:0});
+            occupied.push(spot);
+          }else if(prev){
+            prev.extra++;
+          }else{
+            const finalTop=Math.max(0,Math.min(limit-31,y-37));
+            dueCaps.push({at,y,top:finalTop,task:entry.task,extra:0});
+            occupied.push(finalTop);
+          }
         }
       }else{
         const m=entry.marker;

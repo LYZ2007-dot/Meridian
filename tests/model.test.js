@@ -405,3 +405,46 @@ test('普通只定日期事项与可延长只定日期事项解耦，兼容旧�
   const legacyCancelled=P.validate(P.cancelPlacement(legacyPlan,legacyPlan.sessions[0],legacyTask.id));
   assert.equal(legacyCancelled.tasks[0].extendable,true);
 });
+test('回归：普通只定日期保留进度统一读取、固定+续排标红叉迁移、保留历史时的固定编辑不丢失 extendable:false',()=>{
+  const base=P.initial();
+  // P0-②: 可延长带进度改普通当天后，occurrenceProgress 仍可读出 task.progress，且不串读到其他可延长安排
+  const t1={...P.blank(),title:'刷题'};
+  const ext=P.validate(P.arrangeTask(base,t1,null,{day},true,'做到第 5 题'));
+  const plainDay=P.validate(P.arrangeTask(ext,ext.tasks[0],ext.sessions[0],{day},false,'做到第 5 题'));
+  assert.equal(plainDay.tasks[0].progress,'做到第 5 题');
+  assert.equal(plainDay.sessions[0].items[0].progress,undefined);
+  assert.equal(P.occurrenceProgress(plainDay.tasks[0],plainDay.sessions[0]),'做到第 5 题');
+  assert.equal(P.occurrenceProgress(plainDay.tasks[0],null),'做到第 5 题');
+  // 存在固定时段进度时，另一条可延长安排不误读 task.progress
+  const fixedWithSess=P.validate({
+    ...base,
+    tasks:[{...P.scheduled(t1,day+'T10:00',day+'T11:00'),progress:'固定进度'}],
+    sessions:[{id:'s-ext',title:'',day:P.shift(day,1),items:[{taskId:t1.id}]}]
+  });
+  assert.equal(P.occurrenceProgress(fixedWithSess.tasks[0],fixedWithSess.sessions[0]),'');
+  assert.equal(P.occurrenceProgress(fixedWithSess.tasks[0],null),'固定进度');
+  // P1-②: 固定时段已续排时，对原固定安排标 incomplete 应先迁为单次红叉 session 并保留进度，整项与续排保持 unmarked
+  const markedFixed=P.validate(P.setOccurrenceOutcome(fixedWithSess,null,t1.id,'incomplete'));
+  assert.equal(P.outcome(markedFixed.tasks[0]),'unmarked');
+  assert.equal(markedFixed.tasks[0].start,null);
+  assert.equal(markedFixed.tasks[0].progress,undefined);
+  assert.equal(markedFixed.sessions.length,2);
+  const migrated=markedFixed.sessions.find(s=>s.id!=='s-ext');
+  assert.equal(migrated.start,day+'T10:00');
+  assert.equal(migrated.end,day+'T11:00');
+  assert.equal(migrated.items[0].progress,'固定进度');
+  assert.equal(migrated.items[0].incomplete,true);
+  assert.equal(markedFixed.sessions.find(s=>s.id==='s-ext').items[0].incomplete,undefined);
+  // P0-① 模型层：存在历史可延长当天 A 且续排 B 改普通时段后，编辑 B 保持 extendable:false 且不动 A
+  const withA=P.validate(P.arrangeTask(base,t1,null,{day},true,'旧进度'));
+  const withAB=P.validate(P.putSession(withA,{id:'b-sess',title:'',start:P.shift(day,1)+'T10:00',end:P.shift(day,1)+'T11:00',items:[{taskId:t1.id}]}));
+  const bFixed=P.validate(P.arrangeTask(withAB,withAB.tasks[0],withAB.sessions[1],{start:P.shift(day,1)+'T10:00',end:P.shift(day,1)+'T11:00'},false,''));
+  assert.equal(bFixed.tasks[0].extendable,false);
+  assert.equal(bFixed.sessions.length,1);
+  assert.equal(bFixed.sessions[0].items[0].progress,'旧进度');
+  const bEdited=P.validate(P.arrangeTask(bFixed,bFixed.tasks[0],null,{start:P.shift(day,1)+'T14:00',end:P.shift(day,1)+'T15:00'},false,''));
+  assert.equal(bEdited.tasks[0].extendable,false);
+  assert.equal(bEdited.tasks[0].start,P.shift(day,1)+'T14:00');
+  assert.equal(bEdited.sessions.length,1);
+  assert.equal(bEdited.sessions[0].items[0].progress,'旧进度');
+});

@@ -271,17 +271,25 @@ function finishDrag(e){
   else if(d.join)joinSession(d.join,d.t);
   else if(d.dayTarget){
     const day=d.dayTarget;
+    const ordinaryDayOf=t=>{
+      if(t.start||t.extendable!==false)return null;
+      const slots=sessionsFor(t);
+      return slots.length===1&&slots[0].day&&slots[0].items.length===1?slots[0]:null;
+    };
     if(d.kind==='inbox'){
       if(d.continuing||d.t.extendable===true)continueByDropDay(d.t,day);
       else{
-        const existingDay=sessionsFor(d.t).find(s=>s.day);
-        if(existingDay&&existingDay.day===day&&!d.t.start)return;
-        change(Planner.arrangeTask(data,d.t,existingDay||null,{day},false,d.t.progress||''),'已放到 '+pretty(day)+' · 当天');
+        const existingDay=ordinaryDayOf(d.t);
+        if(existingDay&&existingDay.day===day)return;
+        if(!existingDay&&sessionsFor(d.t).some(s=>s.day===day)){
+          toast(pretty(day)+' 当天已经安排了「'+d.t.title+'」');return;
+        }
+        change(Planner.arrangeTask(data,d.t,existingDay,{day},false,Planner.occurrenceProgress(d.t,existingDay)),'已放到 '+pretty(day)+' · 当天');
       }
     }else if(d.kind==='part'){
       if(d.source?.day===day&&d.source.items.length===1)return;
       if(d.t.extendable===false&&d.source?.items.length===1){
-        change(Planner.arrangeTask(data,d.t,d.source,{day},false,d.t.progress||''),'已将「'+d.t.title+'」移至 '+pretty(day)+' · 当天');
+        change(Planner.arrangeTask(data,d.t,d.source,{day},false,Planner.occurrenceProgress(d.t,d.source)),'已将「'+d.t.title+'」移至 '+pretty(day)+' · 当天');
       }else if(sessionsFor(d.t).some(s=>s.id!==d.source.id&&s.day===day)){
         toast(pretty(day)+' 当天已经安排了「'+d.t.title+'」');
       }else moveSessionItem(d.source,d.member,{day});
@@ -291,6 +299,9 @@ function finishDrag(e){
         if(conflict){toast(pretty(day)+' 当天已经安排了「'+byId(conflict.taskId).title+'」');return;}
         change(Planner.putSession(data,{id:d.source.id,title:d.source.title,day,items:d.source.items}),'已放到 '+pretty(day)+' · 当天');
       }else{
+        if(sessionsFor(d.t).some(s=>s.day===day)){
+          toast(pretty(day)+' 当天已经安排了「'+d.t.title+'」');return;
+        }
         change(Planner.arrangeTask(data,d.t,null,{day},false,d.t.progress||''),'已放到 '+pretty(day)+' · 当天');
       }
     }
@@ -303,14 +314,16 @@ function finishDrag(e){
     if(d.kind==='new')openEditor(null,r.start,r.end);
     else if(d.kind==='part'){
       if(d.t.extendable===false&&d.source?.items.length===1){
-        change(Planner.arrangeTask(data,d.t,d.source,{start:r.start,end:r.end},false,d.t.progress||''),'已安排在 '+rangeText(r));
+        change(Planner.arrangeTask(data,d.t,d.source,{start:r.start,end:r.end},false,Planner.occurrenceProgress(d.t,d.source)),'已安排在 '+rangeText(r));
       }else moveSessionItem(d.source,d.member,{start:r.start,end:r.end});
-    }else if(r.items)change(Planner.putSession(data,r),'已调整弹性时段');
-    else if(d.continuing||d.t.extendable===true)continueByDrop(d.t,r);
+    }else if(r.items){
+      if(d.t.start!==r.start||d.t.end!==r.end)change(Planner.putSession(data,r),'已调整弹性时段');
+    }else if(d.continuing||d.t.extendable===true)continueByDrop(d.t,r);
     else{
-      const existingDay=sessionsFor(d.t).find(s=>s.day);
+      const slots=d.kind==='inbox'&&!d.t.start&&d.t.extendable===false?sessionsFor(d.t):[];
+      const existingDay=slots.length===1&&slots[0].day&&slots[0].items.length===1?slots[0]:null;
       if(existingDay){
-        change(Planner.arrangeTask(data,d.t,existingDay,{start:r.start,end:r.end},false,d.t.progress||''),'已安排在 '+rangeText(r));
+        change(Planner.arrangeTask(data,d.t,existingDay,{start:r.start,end:r.end},false,Planner.occurrenceProgress(d.t,existingDay)),'已安排在 '+rangeText(r));
       }else if(d.t.start!==r.start||d.t.end!==r.end)updateTask(r,'已安排在 '+rangeText(r));
     }
   }else if(d.wasSide&&mobile.matches) toggleSide(true);

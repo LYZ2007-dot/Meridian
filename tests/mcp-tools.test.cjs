@@ -524,3 +524,55 @@ test('只定日期与可延长解耦：create_task/update_task 传 day 默认普
   assert.equal(upgraded.outcome,'unmarked');
   assert.equal(upgraded.placements[0].incomplete,true);
 });
+
+test('回归：普通只定日期改期不丢进度、固定项续排后对原固定项打红叉迁为单次红叉、同名跨年校历与超两年区间完整返回',()=>{
+  const f = fixture(), {run} = f;
+  // P0-②: 可延长带进度改普通当天后，MCP 改期保留 progress 且不误升为可延长；再开启可延长迁回 item.progress
+  const t1 = run('create_task',{title:'整理讲义',day,extendable:true,progress:'第 3 节'}).task;
+  const plain = run('update_task',{taskId:t1.id,day,extendable:false}).task;
+  assert.equal(plain.extendable,false);
+  assert.equal(plain.progress,'第 3 节');
+  const moved = run('update_task',{taskId:t1.id,day:P.shift(day,1)}).task;
+  assert.equal(moved.extendable,false);
+  assert.equal(moved.progress,'第 3 节');
+  assert.throws(()=>run('cancel_placement',{taskId:t1.id}),/进度/);
+  assert.throws(()=>run('update_task',{taskId:t1.id,extendable:false,progress:'冲突'}),/可延长/);
+  const backExt = run('update_task',{taskId:t1.id,extendable:true}).task;
+  assert.equal(backExt.extendable,true);
+  assert.equal(backExt.placements[0].progress,'第 3 节');
+  assert.equal(f.plan.tasks.find(x=>x.id === t1.id).progress,undefined);
+
+  // P1-②: 普通固定项通过 continue_task 续排后，对原固定 placementId 标 incomplete 仅标该次并迁为 session
+  const t2 = run('create_task',{title:'实验课',...at(600,660)}).task;
+  const cont = run('continue_task',{taskId:t2.id,...at(840,900),progress:'续做'}).task;
+  assert.equal(cont.placements[0].placementId,t2.id);
+  const redFirst = run('set_outcome',{taskId:t2.id,placementId:t2.id,outcome:'incomplete'}).task;
+  assert.equal(redFirst.outcome,'unmarked');
+  assert.equal(redFirst.placements.length,2);
+  assert.equal(redFirst.placements[0].incomplete,true);
+  assert.notEqual(redFirst.placements[0].placementId,t2.id);
+  assert.equal(redFirst.placements[1].incomplete,undefined);
+  assert.equal(redFirst.placements[1].progress,'续做');
+  assert.equal(f.plan.tasks.find(x=>x.id === t2.id).start,null);
+
+  // P1-⑥: 同名不同年学期不去重，且超过 732 天查询返回全部中间周次
+  run('update_academic_calendar',{
+    terms:[
+      {name:'秋学期',startDate:'2025-09-15',weeks:2,type:'term'},
+      {name:'秋学期',startDate:'2026-09-14',weeks:2,type:'term'},
+      {name:'秋学期',startDate:'2028-09-11',weeks:2,type:'term'}
+    ]
+  });
+  const sched = run('get_schedule',{start:'2025-09-01',end:'2028-10-01'});
+  assert.deepEqual(
+    sched.academicWeeks.map(w=>`${w.weekStart}#${w.name}#${w.week}`),
+    [
+      '2025-09-15#秋学期#1',
+      '2025-09-22#秋学期#2',
+      '2026-09-14#秋学期#1',
+      '2026-09-21#秋学期#2',
+      '2028-09-11#秋学期#1',
+      '2028-09-18#秋学期#2'
+    ]
+  );
+});

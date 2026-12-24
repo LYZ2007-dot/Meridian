@@ -180,6 +180,8 @@ function openFollowing(s,items){
 function openSession(seed,backForm=null){
   const day=seed.day||columnDate(seed.start);
   const start=seed.start||day+'T14:00',end=seed.end||day+'T17:00';
+  const source=seed.id?sessionById(seed.id):null;
+  const removed=new Map();
   const rows=seed.items.map(i=>({task:i.draft||byId(i.taskId),progress:i.progress||'',incomplete:!!i.incomplete}));
   const group=backForm?+backForm.elements.color.value:data.groups[0].id;
   editor.innerHTML=`<form id="sessionForm">
@@ -213,9 +215,13 @@ function openSession(seed,backForm=null){
   const {values,enable}=bindTimes(start,seed.id,()=>{if(!date.disabled)return;drawHistory();});
   let timed=!seed.day;
   function mode(on){
-    if(on&&!timed&&date.value&&date.value!==$('#startDate').value){
-      $('#startDate').value=date.value;
-      $('#startDate').dispatchEvent(new Event('input'));
+    if(on&&!timed&&date.value){
+      const startTime=$('#startTime').value;
+      const targetDate=startTime.length===5&&minute(startTime)<START_MINUTE?shift(date.value,1):date.value;
+      if(targetDate!==$('#startDate').value){
+        $('#startDate').value=targetDate;
+        $('#startDate').dispatchEvent(new Event('input'));
+      }
     }
     if(!on&&timed&&$('#startDate').value)date.value=columnDate(values().start);
     timed=on;
@@ -245,7 +251,15 @@ function openSession(seed,backForm=null){
       <input class="progress-input" data-row="${i}" aria-label="${esc(t.title)}本次进度" value="${esc(progress)}" maxlength="2000" placeholder="记下本次进度（可选）" autocomplete="off">
     </div>`).join('');
     for(const b of $$('[data-detach]',form))b.onclick=()=>{
-      rows.splice(+b.dataset.detach,1);drawRows();choices();
+      const idx=+b.dataset.detach,row=rows[idx];
+      const orig=source?.items.find(i=>i.taskId===row.task.id);
+      const detach=()=>{
+        removed.set(row.task.id,{progress:row.progress,incomplete:row.incomplete});
+        rows.splice(idx,1);drawRows();choices();
+      };
+      if(row.progress.trim()||orig?.progress){
+        confirmAction('从本次安排移除？','将移除「'+row.task.title+'」的本次进度。其他安排会保留。','移除',detach);
+      }else detach();
     };
     for(const input of $$('.progress-input',form))input.oninput=()=>{rows[+input.dataset.row].progress=input.value;};
     for(const box of $$('#sessionRows input[type=checkbox]'))box.onchange=()=>{
@@ -271,7 +285,10 @@ function openSession(seed,backForm=null){
     if(q&&!options.length&&$('#sessionCreate').hidden)$('#sessionChoices').textContent='这件事已经在本次安排中';
   }
   function add(t){
-    if(t&&!rows.some(r=>r.task.id===t.id))rows.push({task:t,progress:''});
+    if(t&&!rows.some(r=>r.task.id===t.id)){
+      const prior=removed.get(t.id)||source?.items.find(i=>i.taskId===t.id)||seed.items.find(i=>i.taskId===t.id);
+      rows.push({task:t,progress:prior?.progress||'',incomplete:!!prior?.incomplete});
+    }
     query.value='';drawRows();choices();query.focus();
   }
   function addTyped(){
@@ -303,10 +320,22 @@ function openSession(seed,backForm=null){
       $('#deleteSession').click();return;
     }
     const {start,end}=values();
+    const cleaned=rows.map(r=>{
+      let task=r.task,incomplete=!!r.incomplete;
+      if(!task.done&&task.incomplete){
+        task=withOutcome(task,'unmarked');
+        incomplete=true;
+      }
+      if(task.extendable===false){
+        const {extendable,...rest}=task;
+        task=rest;
+      }
+      return {task,progress:r.progress.trim(),incomplete};
+    });
     const s={id:seed.id||Planner.id(),title:seed.title||'',...(timed?{start,end}:{day:date.value}),
-      items:rows.map(r=>({taskId:r.task.id,progress:r.progress.trim(),...(!r.task.done&&r.incomplete?{incomplete:true}:{})}))};
-    const selected=new Map(rows.map(r=>[r.task.id,r.task]));
-    const tasks=[...rows.filter(r=>!byId(r.task.id)).map(r=>r.task),...data.tasks.map(t=>selected.get(t.id)||t)];
+      items:cleaned.map(r=>({taskId:r.task.id,progress:r.progress,...(!r.task.done&&r.incomplete?{incomplete:true}:{})}))};
+    const selected=new Map(cleaned.map(r=>[r.task.id,r.task]));
+    const tasks=[...cleaned.filter(r=>!byId(r.task.id)).map(r=>r.task),...data.tasks.map(t=>selected.get(t.id)||t)];
     const nextPlan=Planner.putSession({...data,tasks},s);
     if(seed.id){
       const prev=sessionById(seed.id);

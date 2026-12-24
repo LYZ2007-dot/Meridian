@@ -95,6 +95,28 @@ const DesktopSync = (model=>{
     next.tasks=rows(base.tasks,local.tasks,disk.tasks,'task');
     next.sessions=rows(base.sessions,local.sessions,disk.sessions,'session');
     next.markers=rows(base.markers,local.markers,disk.markers,'marker');
+    // Two offline clients can concurrently convert the same unscheduled task into an
+    // ordinary date-only task with different session IDs. Deduplicate identical day-only
+    // additions (preferring the persisted disk ID) and flag differing concurrent schedules.
+    const dropSessionIds=new Set();
+    for(const t of next.tasks){
+      if(t.extendable!==false||t.start)continue;
+      const baseIds=new Set((base.sessions||[]).filter(s=>s.items.some(i=>i.taskId===t.id)).map(s=>s.id));
+      const localAdded=(local.sessions||[]).filter(s=>!baseIds.has(s.id)&&s.items.some(i=>i.taskId===t.id));
+      const diskAdded=(disk.sessions||[]).filter(s=>!baseIds.has(s.id)&&s.items.some(i=>i.taskId===t.id));
+      if(!localAdded.length||!diskAdded.length)continue;
+      if(localAdded.length===1&&diskAdded.length===1){
+        const a=localAdded[0],b=diskAdded[0];
+        const {id:aId,...aRest}=a,{id:bId,...bRest}=b;
+        const bothPlain=local.tasks.find(x=>x.id===t.id)?.extendable===false&&disk.tasks.find(x=>x.id===t.id)?.extendable===false;
+        if(bothPlain&&a.day&&b.day&&a.items.length===1&&b.items.length===1&&same(aRest,bRest)){
+          if(aId!==bId)dropSessionIds.add(aId);
+          continue;
+        }
+      }
+      throw new Conflict('同一事项的日程安排在其他应用中已有修改，无法自动合并。');
+    }
+    if(dropSessionIds.size)next.sessions=next.sessions.filter(s=>!dropSessionIds.has(s.id));
     // A concurrent group removal or session edit can break a reference even
     // when no single field conflicted.
     try{return model.validate(next);}

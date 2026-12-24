@@ -286,24 +286,32 @@ function academicWeeksInRange(plan, start, end, plannerDay) {
   const endMinus1 = P.toPoint(end.slice(0,10),P.minute(end.slice(11)) - 1);
   let lastDay = plannerDay ? P.columnDate(endMinus1) : endMinus1.slice(0,10);
   if (lastDay < startDay) lastDay = startDay;
-  const academicWeek = AW.getAcademicWeek(startDay,plan);
+  const cal = AW.resolveCalendar(plan);
+  const academicWeek = AW.getAcademicWeek(startDay,cal);
   const seen = new Set();
   const academicWeeks = [];
   const push = info => {
     if (!info) return;
-    const key = info.name + '#' + info.week;
+    const key = `${info.weekStart}#${info.startDate}#${info.name}#${info.week}`;
     if (!seen.has(key)) { seen.add(key); academicWeeks.push(info); }
   };
-  if (AW.daysBetween(startDay,lastDay) <= 732) {
-    let cur = AW.monday(startDay);
-    const limit = AW.monday(lastDay);
-    while (cur <= limit) {
-      push(AW.getAcademicWeek(cur,plan));
-      cur = AW.shift(cur,7);
+  if (cal.enabled && cal.terms.length) {
+    const rangeStart = AW.monday(startDay);
+    const rangeEnd = AW.monday(lastDay);
+    const mondays = new Set();
+    for (const term of cal.terms) {
+      if (!term || !AW.validDate(term.startDate) || !Number.isInteger(term.weeks) || term.weeks < 1) continue;
+      const tStart = AW.monday(term.startDate);
+      const tEnd = AW.shift(tStart,(term.weeks - 1) * 7);
+      if (tEnd < rangeStart || tStart > rangeEnd) continue;
+      let cur = tStart > rangeStart ? tStart : rangeStart;
+      const limit = tEnd < rangeEnd ? tEnd : rangeEnd;
+      while (cur <= limit) {
+        mondays.add(cur);
+        cur = AW.shift(cur,7);
+      }
     }
-  } else {
-    push(academicWeek);
-    push(AW.getAcademicWeek(lastDay,plan));
+    for (const mon of [...mondays].sort()) push(AW.getAcademicWeek(mon,cal));
   }
   return {academicWeek,academicWeeks};
 }
@@ -452,11 +460,12 @@ function changePlacement(plan, t, name, a) {
   }
   const source = selected?.items ? selected : null;
   const sourceItem = source ? source.items.find(i=>i.taskId === t.id) : null;
-  const oldProgress = sourceItem ? sourceItem.progress : t.progress;
+  const isPlainDay = !!sourceItem && !t.start && t.extendable === false && source.items.length === 1;
+  const oldProgress = P.occurrenceProgress(t,source);
   if (name === 'cancel_placement') {
     if (!selected) throw Error('此事项没有可取消的安排。');
     if (oldProgress && !a.discardProgress) throw Error('这次安排有进度，需用户确认移除后再传 discardProgress=true。');
-    const next = !source && oldProgress ? replaceTask(plan,{...t,progress:undefined}) : plan;
+    const next = (!source || isPlainDay) && oldProgress ? replaceTask(plan,{...t,progress:undefined}) : plan;
     return P.cancelPlacement(next,source,t.id);
   }
   if (!when && !selected) {
@@ -468,12 +477,12 @@ function changePlacement(plan, t, name, a) {
   }
   const target = when || timingOf(selected);
   const progress = a.progress ?? oldProgress ?? '';
-  if (a.extendable === false && progress.trim())
+  if (a.extendable === false && a.progress?.trim())
     throw Error('记录进度时需要可延长安排。');
   const wasExtendable = P.isExtendable(t,sessions);
   const extend = a.extendable !== undefined
     ? a.extendable
-    : !!(wasExtendable || progress.trim());
+    : !!(wasExtendable || a.progress?.trim());
   const taskForArrange = !extend && sourceItem?.incomplete && !t.done
     ? P.withOutcome(t,'incomplete')
     : t;
