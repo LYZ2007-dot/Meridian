@@ -62,6 +62,12 @@ ShiyuPlanner/
 *.sqlite3
 *.sqlite-shm
 *.sqlite-wal
+/sync-server/wrangler.toml
+/.wrangler/
+/sync-server/.wrangler/
+/sync-server/.dev.vars*
+/sync-server/node_modules/
+/sync-server/data/
 
 # --- Sensitive Info, Secrets & Credentials ---
 .env

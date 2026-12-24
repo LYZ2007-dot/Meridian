@@ -1,0 +1,346 @@
+'use strict';
+
+const {test} = require('node:test');
+const assert = require('node:assert/strict');
+const {once} = require('node:events');
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+const vm = require('node:vm');
+const {timingSafeEqual} = require('node:crypto');
+const Planner = require('../src/model');
+const DesktopSync = require('../src/desktop-sync');
+const CloudSync = require('../src/cloud-sync');
+const {createServer} = require('../sync-server/node-server.cjs');
+
+const token = 'temporary-integration-test-token';
+const auth = {Authorization:`Bearer ${token}`};
+const task = (id,fields)=>({...Planner.blank(),id,title:id,...fields});
+const marker = (id,fields)=>({id,title:id,at:'2026-12-20T10:00',color:'#7d4ec2',...fields});
+const initial = (...tasks)=>({...Planner.initial(),tasks});
+const edit = (rows,id,fields)=>rows.map(row=>row.id===id?{...row,...fields}:row);
+const put = (request,plan,rev)=>request('/api/plan',{
+  method:'PUT',headers:{...auth,...(rev?{'If-Match':rev}:{'If-None-Match':'*'})},body:JSON.stringify(plan)
+});
+
+async function fixture(t) {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(),'meridian-sync-'));
+  const assetsDir = path.join(root,'public');
+  const dataDir = path.join(root,'data');
+  await fs.mkdir(assetsDir);
+  await fs.writeFile(path.join(assetsDir,'index.html'),'<title>Meridian test</title>');
+  let server;
+  async function stop(){
+    const closed = once(server,'close');
+    server.close();
+    server.closeAllConnections();
+    await closed;
+  }
+  t.after(async()=>{
+    if(server?.listening)await stop();
+    await fs.rm(root,{recursive:true,force:true});
+  });
+  async function start(){
+    server = await createServer({token,dataDir,assetsDir});
+    server.listen(0,'127.0.0.1');
+    await once(server,'listening');
+    const baseUrl = `http://127.0.0.1:${server.address().port}`;
+    return {
+      request:(url,options)=>fetch(baseUrl+url,options),
+      client:(fetchImpl)=>CloudSync.createClient({baseUrl,token,fetchImpl})
+    };
+  }
+  return {...await start(),stop,start,dataDir};
+}
+
+async function readEvent(response) {
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let event;
+  const parser = CloudSync.createEventParser({onEvent:value=>{event=value;}});
+  try{
+    const connected=await reader.read();
+    assert.match(decoder.decode(connected.value,{stream:true}),/: connected/);
+    // Signal to the caller that the stream is subscribed before issuing a PUT.
+    return {async next(){
+      try{
+        while(!event){
+          const {done,value}=await reader.read();
+          assert.equal(done,false);
+          parser.push(decoder.decode(value,{stream:true}));
+        }
+        return event;
+      }finally{await reader.cancel();}
+    }};
+  }catch(error){
+    await reader.cancel();
+    throw error;
+  }
+}
+
+test('Node serves the static PWA, protects API routes and rejects invalid or oversized UTF-8 input',async t=>{
+  const {request}=await fixture(t);
+  let res = await request('/api/health');
+  assert.deepEqual(await res.json(),{ok:true,service:'meridian-sync'});
+  assert.equal(res.headers.get('cache-control'),'no-store');
+  assert.match(await (await request('/')).text(),/Meridian test/);
+  assert.equal((await request('/plan.json')).status,404);
+  for(const url of ['/api/plan','/api/events','/api/events?ticket='+token]){
+    res = await request(url);
+    assert.equal(res.status,401);
+    assert.equal(res.headers.get('cache-control'),'no-store');
+  }
+  assert.equal((await request('/api/plan',{headers:{Authorization:'Bearer wrong'}})).status,401);
+  assert.equal((await request('/api/unknown')).status,404);
+  res = await request('/api/plan',{method:'PUT',headers:auth,body:'{}'});
+  assert.equal(res.status,428);
+  assert.equal(res.headers.get('cache-control'),'no-store');
+  const create = {...auth,'If-None-Match':'*'};
+  for(const body of ['{','[]','{}',Buffer.from([0xff])]){
+    res = await request('/api/plan',{method:'PUT',headers:create,body});
+    assert.equal(res.status,400);
+  }
+  assert.equal((await request('/api/plan',{
+    method:'PUT',headers:{...auth,'If-Match':'*'},body:JSON.stringify(initial())
+  })).status,400);
+  const over = Buffer.alloc(2*1024*1024+1,0x20);
+  assert.equal((await request('/api/plan',{method:'PUT',headers:create,body:over})).status,413);
+  const chunked = new ReadableStream({start(controller){
+    controller.enqueue(over.subarray(0,1024*1024));
+    controller.enqueue(over.subarray(1024*1024));
+    controller.close();
+  }});
+  assert.equal((await request('/api/plan',{method:'PUT',headers:create,body:chunked,duplex:'half'})).status,413);
+  assert.equal((await request('/api/plan',{headers:auth})).status,404);
+});
+
+test('first binding is explicit and Node persists snapshots, revisions and zero-body 304 across restarts',async t=>{
+  const fixtureResult = await fixture(t);
+  const {client,request,stop,start}=fixtureResult;
+  assert.deepEqual(await client().sync(),{ok:true,plan:null,rev:null,status:'empty'});
+  const local = initial(task('a',{title:'私人日程'}));
+  const pushed = await client().sync({local});
+  assert.equal(pushed.status,'pushed');
+  const clash = await client().sync({local:initial(task('other'))});
+  assert.equal(clash.code,'Conflict');
+  assert.equal(clash.local.tasks[0].id,'other');
+  assert.deepEqual(clash.remote,local);
+  assert.equal(clash.base,null);
+  assert.equal(clash.remoteRev,pushed.rev);
+  assert.deepEqual(await client().sync({local:initial()}),{...pushed,status:'pulled'});
+  const stale = await put(request,initial(),null);
+  assert.equal(stale.status,409);
+  assert.equal(stale.headers.get('etag'),pushed.rev);
+  assert.deepEqual(await stale.json(),local);
+  await stop();
+  const restarted = await start();
+  const response = await restarted.request('/api/plan',{headers:{...auth,'If-None-Match':pushed.rev}});
+  assert.equal(response.status,304);
+  assert.equal(response.headers.get('etag'),pushed.rev);
+  assert.equal(response.headers.get('cache-control'),'no-store, no-transform');
+  assert.equal((await response.arrayBuffer()).byteLength,0);
+  assert.equal((await restarted.client().sync({base:local,baseRev:pushed.rev})).status,'unchanged');
+  const updated = await put(restarted.request,initial(task('updated')),pushed.rev);
+  assert.equal(updated.status,200);
+  assert.notEqual(updated.headers.get('etag'),pushed.rev);
+});
+
+test('two offline clients merge different tasks, markers, group names, session items and settings after a 409',async t=>{
+  const {client}=await fixture(t);
+  const a = client(), b = client();
+  const base = {...initial(task('a'),task('b')),markers:[marker('m'),marker('n')],
+    sessions:[{id:'s',title:'',day:'2026-12-20',items:[{taskId:'a'},{taskId:'b'}]}]};
+  const {rev:baseRev} = await a.sync({local:base});
+  const localA = {...base,tasks:edit(base.tasks,'a',{title:'A on desktop'}),markers:edit(base.markers,'m',{title:'M on desktop'}),
+    groups:edit(base.groups,0,{name:'Group desktop'}),doneStyle:'slash',
+    sessions:[{...base.sessions[0],day:'2026-12-21',items:[{taskId:'a',incomplete:true},{taskId:'b'}]}]};
+  const localB = {...base,tasks:edit(base.tasks,'b',{title:'B on phone'}),markers:edit(base.markers,'n',{title:'N on phone'}),
+    groups:edit(base.groups,1,{name:'Group phone'}),academicCalendar:{enabled:false,terms:[]},
+    sessions:[{...base.sessions[0],items:[{taskId:'a'},{taskId:'b',progress:'page 8'}]}]};
+  const first = await a.sync({base,baseRev,local:localA});
+  assert.equal(first.status,'pushed');
+  const result = await b.sync({base,baseRev,local:localB});
+  assert.equal(result.status,'merged');
+  assert.deepEqual(result.plan.tasks.map(row=>row.title),['A on desktop','B on phone']);
+  assert.deepEqual(result.plan.markers.map(row=>row.title),['M on desktop','N on phone']);
+  assert.deepEqual(result.plan.groups.slice(0,2).map(row=>row.name),['Group desktop','Group phone']);
+  assert.equal(result.plan.doneStyle,'slash');
+  assert.deepEqual(result.plan.academicCalendar,localB.academicCalendar);
+  assert.deepEqual(result.plan.sessions,[{...localA.sessions[0],items:[{taskId:'a',incomplete:true},{taskId:'b',progress:'page 8'}]}]);
+  assert.deepEqual(await a.sync({base:first.plan,baseRev:first.rev}),{...result,status:'pulled'});
+});
+
+test('conflicting drafts, deletions and unknown data survive intact with all three snapshots',async t=>{
+  const {client,request}=await fixture(t);
+  const a = client(), b = client();
+  const base = initial(task('a'));
+  const {rev:baseRev} = await a.sync({local:base});
+  const remote = initial(task('a',{title:'remote'}));
+  const {rev:remoteRev} = await a.sync({base,baseRev,local:remote});
+  for(const local of [initial(task('a',{title:'local'})),initial()]){
+    const result = await b.sync({base,baseRev,local});
+    assert.equal(result.code,'Conflict');
+    assert.equal(result.local,local);
+    assert.equal(result.base,base);
+    assert.deepEqual(result.remote,remote);
+    assert.equal(result.remoteRev,remoteRev);
+  }
+  const newer = {...remote,version:2,future:{sample:true}};
+  let rev = (await put(request,newer,remoteRev)).headers.get('etag');
+  const local = initial(task('a',{notes:'keep my draft'}));
+  for(const future of [newer,{...remote,tasks:[{...remote.tasks[0],futureField:true}]}]){
+    if(future!==newer)rev = (await put(request,future,rev)).headers.get('etag');
+    for(const draft of [local,null]){
+      const result = await b.sync({base,baseRev,local:draft});
+      assert.equal(result.code,'Incompatible');
+      assert.equal(result.local,draft);
+      assert.deepEqual(result.remote,future);
+      assert.equal(result.remoteRev,rev);
+    }
+    assert.deepEqual(await (await request('/api/plan',{headers:auth})).json(),future);
+  }
+});
+
+test('racing CAS writes produce one winner and the client caps retries at three',async t=>{
+  const {request,client}=await fixture(t);
+  const base = initial(task('a'));
+  const {rev:baseRev} = await client().sync({local:base});
+  const results = await Promise.all(['x','y'].map(id=>put(request,initial(task('a'),task(id)),baseRev)));
+  assert.deepEqual(results.map(res=>res.status).sort(),[200,409]);
+  const winner = results.find(res=>res.status===200).headers.get('etag');
+  assert.equal(results.find(res=>res.status===409).headers.get('etag'),winner);
+  const newest = await request('/api/plan',{headers:auth});
+  let rev = newest.headers.get('etag'), calls = 0;
+  const local = initial(task('a',{notes:'keep this change'}));
+  const impatient = client(async(url,options)=>{
+    calls++;
+    const update = await put(request,initial(task('a'),task(`competing-${calls}`)),rev);
+    assert.equal(update.status,200);
+    rev = update.headers.get('etag');
+    return fetch(url,options);
+  });
+  const result = await impatient.sync({base,baseRev,local});
+  assert.equal(calls,4);
+  assert.equal(result.code,'RetryLimit');
+  assert.equal(result.remoteRev,rev);
+  assert.equal(result.local,local);
+  assert.equal(result.remote.tasks[1].id,'competing-4');
+
+  calls = 0;
+  const rebase = client(async(url,options)=>{
+    if(++calls===2)await put(request,initial(task('a'),task('newest')),rev);
+    return fetch(url,options);
+  });
+  const merged = await rebase.sync({base,baseRev,local});
+  assert.equal(merged.status,'merged');
+  assert.equal(calls,3);
+  assert.deepEqual(merged.plan,initial(task('a',{notes:'keep this change'}),task('newest')));
+});
+
+test('Node broadcasts the ETag via Bearer and EventSource ticket, with no private plan in the event',{timeout:5000},async t=>{
+  const {request,client}=await fixture(t);
+  const abort = new AbortController();
+  t.after(()=>abort.abort());
+  const url = new URL(await client().eventSourceUrl());
+  assert.equal(url.pathname,'/api/events');
+  const ticket = url.searchParams.get('ticket');
+  assert.notEqual(ticket,token);
+  assert.equal((await request(`/api/events?ticket=invalid${ticket}`)).status,401);
+  assert.equal((await request(url.pathname+url.search,{headers:{Accept:'application/json'}})).status,401);
+  assert.equal((await request(`/api/plan?ticket=${ticket}`)).status,401);
+  const ticketResponse = await fetch(url,{signal:abort.signal});
+  assert.match(ticketResponse.headers.get('cache-control'),/\bno-store\b/);
+  const bearerResponse = await client().openEvents({signal:abort.signal});
+  const streams = await Promise.all([bearerResponse,ticketResponse].map(readEvent));
+  const sent = performance.now();
+  const response = await put(request,initial(task('a',{title:'private title'})),null);
+  for(const stream of streams){
+    const event = await stream.next();
+    assert.equal(event.type,'plan_updated');
+    const data = JSON.parse(event.data);
+    assert.deepEqual(Object.keys(data),['rev','updatedAt']);
+    assert.equal(data.rev,response.headers.get('etag'));
+    assert.ok(Number.isFinite(Date.parse(data.updatedAt)));
+    assert.doesNotMatch(event.data,/private title/);
+  }
+  assert.ok(performance.now()-sent<1000,'local SSE should arrive immediately');
+});
+
+test('Worker routes assets and authorized API to a SQLite Durable Object with CAS and SSE',{timeout:5000},async t=>{
+  const {default:worker,PlanSync} = await import('../sync-server/src/worker.js');
+  const {DatabaseSync} = require('node:sqlite');
+  const database = new DatabaseSync(':memory:');
+  t.after(()=>database.close());
+  const comparisons=[];
+  Object.defineProperty(crypto.subtle,'timingSafeEqual',{configurable:true,value:(a,b)=>{
+    comparisons.push([a.byteLength,b.byteLength]);
+    return timingSafeEqual(a,b);
+  }});
+  t.after(()=>delete crypto.subtle.timingSafeEqual);
+  const storage = {sql:{exec(query,...params){
+    const statement = database.prepare(query);
+    if(query.startsWith('SELECT'))return {toArray:()=>statement.all(...params)};
+    statement.run(...params);
+  }},async sync(){}};
+  let object = new PlanSync({storage}), dispatched = 0;
+  const env = {SYNC_TOKEN:token,ASSETS:{fetch:()=>new Response('PWA')},PLANS:{
+    idFromName:name=>name,get(id){
+      assert.equal(id,'personal-plan');
+      dispatched++;
+      return object;
+    }
+  }};
+  const request = (url,options)=>worker.fetch(new Request('https://plan.example.com'+url,options),env);
+  assert.equal(await (await request('/')).text(),'PWA');
+  assert.deepEqual(await (await request('/api/health')).json(),{ok:true,service:'meridian-sync'});
+  assert.equal((await request('/api/plan')).status,401);
+  for(const suffix of ['short',token+'long'])assert.equal((await request('/api/plan',{headers:{Authorization:`Bearer ${suffix}`}})).status,401);
+  assert.deepEqual(comparisons,[[32,32],[32,32]]);
+  assert.equal(dispatched,0);
+  const abort = new AbortController();
+  t.after(()=>abort.abort());
+  const stream = await readEvent(await request('/api/events',{headers:auth,signal:abort.signal}));
+  const seeded = await put(request,initial(task('start')),null);
+  const baseRev = seeded.headers.get('etag');
+  assert.equal(seeded.status,200);
+  assert.equal(seeded.headers.get('cache-control'),'no-store, no-transform');
+  assert.equal(JSON.parse((await stream.next()).data).rev,baseRev);
+  const results = await Promise.all(['a','b'].map(id=>put(request,initial(task(id)),baseRev)));
+  assert.deepEqual(results.map(res=>res.status).sort(),[200,409]);
+  const winner = results.find(res=>res.status===200).headers.get('etag');
+  const conflict = results.find(res=>res.status===409);
+  assert.equal(conflict.headers.get('etag'),winner);
+  object = new PlanSync({storage});
+  const latest = await request('/api/plan',{headers:auth});
+  assert.equal(latest.headers.get('etag'),winner);
+  assert.deepEqual(await latest.json(),await conflict.json());
+  assert.equal((await request('/api/plan',{headers:{...auth,'If-None-Match':winner}})).status,304);
+});
+
+test('public merge preserves group ordering and catches incompatible snapshots and dangling group references',()=>{
+  const base = initial(task('a'));
+  const local = {...base,groups:[base.groups[1],base.groups[0],base.groups[2]]};
+  const remote = {...base,groups:edit(base.groups,2,{name:'Remote group'})};
+  const next = DesktopSync.merge(base,local,remote);
+  assert.deepEqual(next.groups.map(group=>group.id),[1,0,2]);
+  assert.equal(next.groups[2].name,'Remote group');
+  assert.throws(()=>DesktopSync.merge(base,local,{...remote,futureKey:true}),DesktopSync.Incompatible);
+  assert.throws(()=>DesktopSync.merge(base,local,{...remote,groups:[remote.groups[0],remote.groups[2],remote.groups[1]]}),DesktopSync.Conflict);
+  const removed = Planner.removeGroup(base,0,1);
+  assert.throws(()=>DesktopSync.merge(base,removed,{...base,tasks:[...base.tasks,task('b')]}),DesktopSync.Conflict);
+});
+
+test('browser globals load without Node and SSE parser handles split lines and bounded jitter',async()=>{
+  const scripts = ['academic-weeks','model','desktop-sync','cloud-sync'];
+  const browser = vm.createContext({});
+  for(const script of scripts)vm.runInContext(await fs.readFile(path.join(__dirname,`../src/${script}.js`),'utf8'),browser);
+  assert.equal(vm.runInContext('typeof CloudSync.createClient',browser),'function');
+  const events=[], retry=[];
+  const parser=CloudSync.createEventParser({onEvent:event=>events.push(event),onRetry:ms=>retry.push(ms)});
+  for(const chunk of ['\uFEFF: comment\r','\nid: 1\rretry: 2000\r\nevent: plan_',
+    'updated\r\ndata: line one\r\ndata: line two\r','\n\r','\ndata: skipped until blank line'])parser.push(chunk);
+  assert.deepEqual(events,[{type:'plan_updated',data:'line one\nline two',id:'1'}]);
+  assert.deepEqual(retry,[2000]);
+  assert.equal(CloudSync.reconnectDelay(2,{random:()=>0.5}),3000);
+  assert.equal(CloudSync.reconnectDelay(200,{random:()=>1}),30_000);
+});

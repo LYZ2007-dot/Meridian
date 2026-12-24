@@ -1,0 +1,21 @@
+name = "meridian-sync"
+main = "src/worker.js"
+compatibility_date = "2025-04-07"
+workers_dev = false
+preview_urls = false
+
+# Replace with your own hostname in a zone managed by Cloudflare.
+routes = [{ pattern = "plan.wenjiu.casa", custom_domain = true }]
+
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+run_worker_first = ["/api", "/api/*"]
+
+[[durable_objects.bindings]]
+name = "PLANS"
+class_name = "PlanSync"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["PlanSync"]

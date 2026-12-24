@@ -1,0 +1,12 @@
+{
+  "name": "meridian-sync-server",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "start": "npm run build:pwa && node node-server.cjs",
+    "build:pwa": "node ../build-ios.js dist",
+    "deploy": "npm run build:pwa && wrangler deploy"
+  },
+  "devDependencies": { "wrangler": "^4.0.0" }
+}

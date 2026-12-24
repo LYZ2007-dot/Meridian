@@ -52,7 +52,7 @@ const DesktopSync = (model=>{
     return result;
   }
   function rows(base=[],local=[],disk=[],kind='session'){
-    const index=list=>new Map(list.map(row=>[row.id,row]));
+    const index=list=>new Map(list.map(row=>[kind==='item'?row.taskId:row.id,row]));
     const a=index(base), b=index(local), c=index(disk);
     // Desktop creates tasks at the top and appends new sessions/markers at the end.
     const first=kind==='task'?[...b.keys()].filter(id=>!a.has(id)):[];
@@ -65,16 +65,33 @@ const DesktopSync = (model=>{
       const before=a.get(id), mine=b.get(id), theirs=c.get(id);
       // An edit vs. a deletion must never resurrect a deleted item, nor delete
       // someone else's edits. A range and an outcome each change as one unit.
-      const row=before&&mine&&theirs
-        ?fields(before,mine,theirs,bundles)
-        :choose(before,mine,theirs);
+      let row;
+      if(before&&mine&&theirs&&kind==='session'){
+        const {items:original,...beforeSlot}=before, {items:localItems,...localSlot}=mine,
+          {items:diskItems,...diskSlot}=theirs;
+        row=fields(beforeSlot,localSlot,diskSlot,bundles);
+        row.items=rows(original,localItems,diskItems,'item');
+      }else{
+        row=before&&mine&&theirs?fields(before,mine,theirs,bundles):choose(before,mine,theirs);
+      }
       if(row)result.push(row);
+    }
+    if(kind==='group'||kind==='item'){
+      const surviving=id=>a.has(id)&&b.has(id)&&c.has(id);
+      const order=map=>[...map.keys()].filter(surviving);
+      const selected=choose(order(a),order(b),order(c));
+      const diskUnchanged=same([...a.keys()],[...c.keys()]);
+      const ordered=diskUnchanged||!same(selected,order(c))?b:c;
+      const merged=index(result);
+      return [...new Set([...ordered.keys(),...merged.keys()])].filter(id=>merged.has(id)).map(id=>merged.get(id));
     }
     return result;
   }
-  function merge(base,local,disk){
-    const settings=({tasks,sessions,markers,...rest})=>rest;
+  function mergePlans(base,local,disk){
+    const settings=({tasks,sessions,markers,groups,...rest})=>rest;
     const next=fields(settings(base),settings(local),settings(disk));
+    const groups=plan=>plan.groups===undefined?model.initial().groups:plan.groups;
+    next.groups=rows(groups(base),groups(local),groups(disk),'group');
     next.tasks=rows(base.tasks,local.tasks,disk.tasks,'task');
     next.sessions=rows(base.sessions,local.sessions,disk.sessions,'session');
     next.markers=rows(base.markers,local.markers,disk.markers,'marker');
@@ -82,6 +99,10 @@ const DesktopSync = (model=>{
     // when no single field conflicted.
     try{return model.validate(next);}
     catch{throw new Conflict('分组、事项、共用时段或时间点有冲突，无法自动合并。');}
+  }
+  function merge(base,local,remote){
+    // Public callers may supply legacy snapshots or plans from a newer client.
+    return mergePlans(...[base,local,remote].map(plan=>parse(JSON.stringify(plan))));
   }
   function commit(store,raw,local,replace=false){
     let expected=raw, next=local, disk;
@@ -92,10 +113,10 @@ const DesktopSync = (model=>{
       expected=store.Read();
       disk=parse(expected);
       // Rebase the original edit, never the output of a previous attempt.
-      next=merge(raw?parse(raw):model.initial(),local,disk);
+      next=mergePlans(raw?parse(raw):model.initial(),local,disk);
     }
     throw new Conflict('其他应用正在连续更新，请稍后重试。');
   }
-  return {commit,parse,Conflict,Incompatible,same};
+  return {commit,parse,Conflict,Incompatible,same,merge};
 })(typeof module==='object'?require('./model'):Planner);
 if(typeof module==='object')module.exports=DesktopSync;

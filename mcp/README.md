@@ -79,7 +79,9 @@ muse mcp add zhaomu --user -- (Get-Command node.exe).Source (Resolve-Path .\mcp\
 
 ## 后续开发与回归
 
-`src/model.js` 是 Windows、MCP 和手机端共同的日程规则。`tools.cjs` 实现业务操作，`server.cjs` 负责 MCP 参数和确认流程。`src/PlanFiles.cs` 同时编译进 Meridian 与 `PlanWriter.exe`，以文件锁、版本比较和原子替换保护并发写入。`src/desktop-sync.js` 仅供桌面数据同步。锁、历史和摘要均在日程格式之外。
+`src/model.js` 是 Windows、MCP 和手机端共同的日程规则。`tools.cjs` 实现业务操作，`server.cjs` 负责 MCP 参数和确认流程。`src/PlanFiles.cs` 同时编译进 Meridian 与 `PlanWriter.exe`，以文件锁、版本比较和原子替换保护并发写入。`src/desktop-sync.js` 提供桌面文件同步和共享三方合并。锁、历史和摘要均在日程格式之外。
+
+云同步 Phase 1 提供共享的 `src/cloud-sync.js` 和[部署及协议说明](../sync-server/README.md)。Muse 的云端接入留待下一阶段，当前 MCP 工具通过本地计划文件工作。
 
 添加持久字段时同步更新模型、校验和备份往返测试。不兼容的结构需升级版本并提供迁移。桌面和 MCP 会保护未知字段，避免自动覆盖。iOS 构建使用自己的 `build-ios.js`，无需引入 Node 服务或 Windows 程序。
 
