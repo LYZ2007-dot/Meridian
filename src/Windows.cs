@@ -181,21 +181,24 @@ namespace Shiyu {
         }
         case "test":
           var url=PlanFiles.Endpoint(cmd.url);
-          var credentials=files.State();
           string token=cmd.token;
           if(String.IsNullOrEmpty(token)){
+            var credentials=files.State();
             if(credentials.serverUrl!=url)throw new InvalidDataException();
             token=credentials.Secret();
           }
           using(var req=Request(url,"plan",token))
           using(var response=await http.SendAsync(req,session.Token))return (int)response.StatusCode;
         case "plan":
+          var stop=session.Token;
           var state=files.State();
           if(!state.enabled||cmd.generation!=state.generation)throw new InvalidOperationException();
           using(var req=Request(state.serverUrl,"plan",state.Secret(),cmd.body)){
             if(cmd.match!=null)req.Headers.IfMatch.Add(EntityTagHeaderValue.Parse(cmd.match));
             if(cmd.none!=null)req.Headers.IfNoneMatch.Add(cmd.none=="*"?EntityTagHeaderValue.Any:EntityTagHeaderValue.Parse(cmd.none));
-            using(var response=await http.SendAsync(req,session.Token)){
+            using(var response=await http.SendAsync(req,stop)){
+              stop.ThrowIfCancellationRequested();
+              if(Rejected(response,stop))return new {status=(int)response.StatusCode};
               return new {status=(int)response.StatusCode,rev=response.Headers.ETag==null?null:response.Headers.ETag.ToString(),
                 text=PlanFiles.Utf8.GetString(await response.Content.ReadAsByteArrayAsync())};
             }
@@ -218,6 +221,7 @@ namespace Shiyu {
       if(stop.IsCancellationRequested)return true;
       if(response.StatusCode!=HttpStatusCode.Unauthorized&&response.StatusCode!=HttpStatusCode.Forbidden)return false;
       authFailed=true;
+      StopEvents();
       post(new {cloudUnauthorized=true});
       return true;
     }
@@ -283,9 +287,9 @@ namespace Shiyu {
     readonly FileSystemWatcher watcher=new FileSystemWatcher(Program.Folder,"plan.json");
     readonly System.Windows.Forms.Timer syncTimer=new System.Windows.Forms.Timer{Interval=180};
     readonly System.Windows.Forms.Timer minimizeTimer=new System.Windows.Forms.Timer{Interval=60000};
-    int dirty=1, idleTicks;
+    int dirty, idleTicks;
     DateTime lastWrite;
-    bool loaded, closing;
+    bool loaded, closing, checkingClose;
     // Keep the native sizing frame, taskbar commands and maximize bounds.
     // WebView2 supplies the caption inside the calendar toolbar.
     protected override CreateParams CreateParams {
@@ -327,6 +331,11 @@ namespace Shiyu {
       watcher.Renamed+=PlanChanged;
       watcher.Error+=delegate{Interlocked.Exchange(ref dirty,1);};
       watcher.EnableRaisingEvents=true;
+      // Establish the baseline before navigation. Keep notifications that
+      // arrive while WebView is loading, even after its initial plan read.
+      try{lastWrite=File.GetLastWriteTimeUtc(Path.Combine(Program.Folder,"plan.json"));}
+      catch(IOException){Interlocked.Exchange(ref dirty,1);}
+      catch(UnauthorizedAccessException){Interlocked.Exchange(ref dirty,1);}
       syncTimer.Tick+=CheckPlan;
       FormClosed+=delegate{cloud.Dispose();syncTimer.Dispose();minimizeTimer.Dispose();watcher.Dispose();};
       minimizeTimer.Tick+=delegate{
@@ -434,19 +443,29 @@ namespace Shiyu {
 #endif
       }catch(Exception ex){Program.Fail(ex); closing=true;Close();}
     }
-    async void BeforeClose(object sender,FormClosingEventArgs args){
-      if(!loaded||closing||web.CoreWebView2==null)return;
+    internal bool BeginCloseCheck(FormClosingEventArgs args){
+      if(args.CloseReason==CloseReason.WindowsShutDown||args.CloseReason==CloseReason.TaskManagerClosing)return false;
+      if(!loaded||closing||web.CoreWebView2==null)return false;
       args.Cancel=true;
+      if(checkingClose)return false;
+      checkingClose=true;
+      return true;
+    }
+    async void BeforeClose(object sender,FormClosingEventArgs args){
+      if(!BeginCloseCheck(args))return;
       try {
         var state=await web.ExecuteScriptAsync(@"(()=>{const q=document.querySelector('#quickForm input');
           if(q && q.value.trim())q.form.requestSubmit();
           const drafting=editor.open||manager.open||document.querySelector('#quickForm input')?.value.trim();
           return saveFailure?'error':drafting?'editing':'ok';})()");
+        if(IsDisposed||Disposing)return;
         if(state!="\"ok\"") {
           string message=state=="\"editing\""?"有正在编辑的事项。确定要放弃这次编辑并退出吗？":"可能有数据未能保存。建议先在设置中导出备份。仍要退出吗？";
           if(MessageBox.Show(this,message,"Meridian",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
         }
       }catch{ }
+      finally{checkingClose=false;}
+      if(IsDisposed||Disposing)return;
       closing=true;
       BeginInvoke((Action)Close);
     }

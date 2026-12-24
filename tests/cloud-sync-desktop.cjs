@@ -17,8 +17,12 @@ async function run(){
   const assetsDir=file('public'),dataDir=file('remote');
   fs.mkdirSync(assetsDir,{recursive:true});
   let app,server,port,streamCount=0,requests=0,puts=0,tickets=0,gets=0,streams=0;
+  let rejectPlan=false;
   async function start(onPort=port){
     server=await createServer({token,dataDir,assetsDir});
+    server.prependListener('request',req=>{
+      if(rejectPlan&&req.url==='/api/plan')delete req.headers.authorization;
+    });
     server.on('request',(req,res)=>{
       requests++;
       if(req.url==='/api/events')tickets++;
@@ -42,10 +46,10 @@ async function run(){
   }
   async function wait(name,condition=()=>fs.existsSync(file(name))){
     for(let n=0;n<480;n++){
-      // A raw filesystem probe can race Windows ReplaceFile. Retry only
-      // transient sharing violations, retaining the same overall deadline.
+      // Windows ReplaceFile can briefly hide the target or deny sharing.
+      // Keep the same deadline so a missing file still fails the test.
       try{if(condition())return;}
-      catch(error){if(error.code!=='EBUSY')throw error;}
+      catch(error){if(!['EBUSY','ENOENT'].includes(error.code))throw error;}
       if(app.exitCode!==null)break;
       await delay(25);
     }
@@ -83,7 +87,12 @@ async function run(){
     fs.writeFileSync(file('sync-base.json'),'stale');
     app=spawn(path.join(cache,'verify.exe'),[id,'cloud',String(port)],{windowsHide:true,stdio:'ignore'});
     await wait('disabled');
+    await delay(3200); // Cover both the first watcher tick and the missed-event timestamp check.
     assert.equal(requests,0);
+    signal('test');
+    await wait('tested');
+    assert.equal(requests,1);
+    assert.equal(gets,1);
     assert.equal(read('sync-state.json').encryptedToken,null);
     assert.equal(fs.existsSync(file('sync-base.json')),false);
     signal('enable');
@@ -92,7 +101,7 @@ async function run(){
     assert.equal(tickets,1);
     assert.equal(streamCount,0);
     signal('retry');
-    console.log('PASS damaged state clear, 401 stops reconnects and wakeups until manual retry');
+    console.log('PASS damaged state allows explicit connection test and clear, 401 stops reconnects and wakeups until manual retry');
     await wait('desktop push',()=>streamCount&&puts>=2&&tasks()[0].title==='桌面自动推送'&&read('sync-state.json').remoteRev===remote().rev);
     assert.ok(read('sync-state.json').encryptedToken);
     assert.ok(!JSON.stringify(read('sync-state.json')).includes(token));
@@ -106,6 +115,20 @@ async function run(){
     assert.equal(gets-beforePull,1,'Watcher echoed a cloud write');
     assert.ok(elapsed<1000,'SSE took '+elapsed+'ms');
     console.log('PASS disabled zero requests, DPAPI, automatic push, ticket SSE to DOM in '+elapsed+' ms');
+    assert.equal(streams,1);
+    const beforeRotation=requests;
+    rejectPlan=true;
+    signal('rotate');
+    await wait('paused');
+    await wait('revoked stream closed',()=>streams===0);
+    await delay(1250);
+    assert.equal(requests,beforeRotation+1,'Unexpected automatic retry after plan rejection');
+    assert.equal(read('sync-state.json').lastError,'Unauthorized');
+    rejectPlan=false;
+    signal('reauth');
+    await wait('resumed');
+    await wait('renewed SSE',()=>streams===1);
+    console.log('PASS plan rejection closes active SSE, ignores wakeups and permits manual retry');
     signal('minimize');
     await wait('idle SSE suspension',()=>streams===0);
     const beforeRestore=gets;

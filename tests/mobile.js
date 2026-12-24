@@ -439,6 +439,14 @@ async function run(){
     await tap('#confirmOK');
     assert.deepEqual(await page.evaluate(()=>JSON.parse(sessionStorage.getItem('plan'))),backup);
     console.log('PASS 模拟 iOS 读写、失败重试、重启、导出、取消与确认导入，独立于浏览器存储');
+    const newer=JSON.stringify({...backup,futureFlag:true});
+    await page.evaluate(text=>sessionStorage.setItem('plan',text),newer);
+    await page.reload();
+    await $('#readError').filter({hasText:/请更新 Meridian/}).waitFor();
+    assert.equal(await page.evaluate(()=>Mobile.locked),true);
+    assert.equal(await page.evaluate(()=>Mobile.change(Planner.initial())),false);
+    assert.equal(await page.evaluate(()=>sessionStorage.getItem('plan')),newer);
+    console.log('PASS 原生 iOS 启动发现 v1 未知字段时提示升级并拒绝写入');
     if(engine!=='webkit'){
       await open();
       await offline(page);

@@ -33,8 +33,11 @@ window.Mobile = (() => {
     if(missingBridge){protectedRead=true;index();return;}
     try{
       saved=native?await native.postMessage({action:'read'}):localStorage.getItem(key);
-      if(saved!==null&&!(native&&saved===''))data=native?P.validate(JSON.parse(saved)):DesktopSync.parse(saved);
-    }catch{protectedRead=true;}
+      if(saved!==null&&!(native&&saved===''))data=DesktopSync.parse(saved);
+    }catch(error){
+      protectedRead=true;
+      if(error instanceof DesktopSync.Incompatible)$('#readError').textContent=error.message;
+    }
     index();
   }
   async function change(plan,message,{restore=false,undo=false,fromCloud=false}={}){

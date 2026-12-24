@@ -25,8 +25,13 @@ namespace Shiyu {
     internal static async Task Cloud(WebView2 web){
       int port=Int32.Parse(Environment.GetCommandLineArgs()[3]);
       if(System.Net.ServicePointManager.DefaultConnectionLimit<16)throw new Exception("Connection limit too low");
-      await web.ExecuteScriptAsync("openSettings()");
+      await web.ExecuteScriptAsync("window.startupChanges=0;chrome.webview.addEventListener('message',e=>{if(e.data.planChanged)startupChanges++});openSettings()");
       await Expect(web,"cloudState.lastError==='InvalidState' && !$('#cloudClear').hidden","Damaged settings cannot be cleared");
+      Signal("disabled");
+      await WaitSignal("test");
+      await Expect(web,"startupChanges===0","Unchanged plan incorrectly triggered a startup refresh");
+      await web.ExecuteScriptAsync("$('#cloudUrl').value='http://127.0.0.1:"+port+"';$('#cloudToken').value='desktop-fixture-key';$('#cloudTest').click()");
+      await Expect(web,"$('#cloudHint').textContent.includes('连接成功') && cloudState.lastError==='InvalidState'","Explicit credentials required a readable saved state");
       await web.ExecuteScriptAsync("$('#cloudClear').click()");
       await Expect(web,"!cloudState.enabled && !cloudState.lastError && $('#cloudClear').hidden","Damaged settings not cleared");
       // Simulate a short-lived external reader that did not share delete.
@@ -39,7 +44,7 @@ namespace Shiyu {
       if(files.State().enabled)throw new Exception("State replacement failed");
       await web.ExecuteScriptAsync("window.wakes=0;chrome.webview.addEventListener('message',e=>{if(e.data.cloudWake)wakes++});$('#cloudUrl').value='http://127.0.0.1:"+port+"';$('#cloudToken').value='incorrect-key'");
       await Task.Delay(650);
-      Signal("disabled");
+      Signal("tested");
       await WaitSignal("enable");
       await web.ExecuteScriptAsync("$('#cloudEnabled').click()");
       await Expect(web,"cloudState.authFailed && cloudStatus==='密钥无效'","Unauthorized stream did not stop");
@@ -51,6 +56,16 @@ namespace Shiyu {
       await web.ExecuteScriptAsync("$('#settings').close();updateTask({...data.tasks[0],title:'桌面自动推送'},'')");
       await Expect(web,"$('#inbox').innerText.includes('手机实时更新')","SSE did not refresh DOM");
       Signal("refreshed");
+      await WaitSignal("rotate");
+      await web.ExecuteScriptAsync("scheduleCloud(0)");
+      await Expect(web,"cloudState.authFailed && !cloudBusy && cloudStatus==='密钥无效'","Plan rejection did not pause sync");
+      await web.ExecuteScriptAsync("cloudMessage({cloudWake:true})");
+      Signal("paused");
+      await WaitSignal("reauth");
+      await web.ExecuteScriptAsync("openSettings();$('#cloudNow').click()");
+      await Expect(web,"!cloudState.authFailed && cloudStatus==='已同步'","Manual retry failed");
+      await web.ExecuteScriptAsync("$('#settings').close()");
+      Signal("resumed");
       await WaitSignal("minimize");
       var form=web.FindForm();
       form.WindowState=System.Windows.Forms.FormWindowState.Minimized;
