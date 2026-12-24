@@ -23,12 +23,22 @@
 - 窗口关闭时 MCP 直接通过同一个 Windows 写入模块提交。窗口打开时自动刷新。正在编辑或拖动时先保留草稿。两边修改独立字段时自动合并，同一字段发生冲突时会提示，放弃草稿前请复制需要的内容。
 - Ctrl + Z 可以撤销窗口中的修改。撤销外部更新会先提示，一次可能包含连续同步的多笔变化。关闭窗口后，Muse 仍可依据 `mcp-history.log` 撤销最近一笔 MCP 写入，前提是当前版本和备份均吻合。无法连续撤销，也不会用旧备份覆盖后续手动修改。
 - `plan.lock` 是锁文件，正常关闭后仍会存在。无需删除。旧版 Meridian（或朝暮）运行时 MCP 会拒绝写入。
-- 备用 HTML、iPhone 网页和原生 iOS 仍独立保存。通过原有导入导出交换数据。导入前先备份目标端，导入会替换原内容。
+- 备用 HTML 独立保存。手动导入会替换原内容，已开启同步的设备也会同步这次变更，请先备份目标端。
 
-## 工具与时间（v1.8.2，共 18 个工具）
+## 可选云同步
+
+默认关闭。按[部署说明](../sync-server/README.md)准备个人服务器，在 Meridian.exe 的「设置与备份」中填入 HTTPS 源地址（例如 `https://plan.wenjiu.casa`）和同步密钥。只在本机回环测试时允许 HTTP。点击「测试连接」会主动读取服务器验证密钥，不会修改计划。打开「启用云同步」后会同步全部计划和外观设置。修改地址或密钥后点「立即同步」保存，换地址时必须重新输入密钥。
+
+- 关闭开关后停用自动联网，保留配置。清除密钥会同时解除绑定，保留两端日程。同步配置位于 `sync-state.json`，密钥用当前 Windows 用户的 DPAPI 加密。上次同步的日程快照位于 `sync-base.json`。不要分享这两个文件。计划与导出备份不含同步配置。
+- 桌面打开时由宿主监听文件变化并处理上传，使用短期票据订阅 SSE。关闭时，Muse 查询日程前会尝试同步，成功后冷却 3 秒。写入先保存至本机，再尝试同步。每轮联网限时 2.5 秒。离线时保留本机读写，后续调用或重开桌面会重试。
+- 云同步已开启时，写入结果中的 `syncStatus` 可为 `desktop`（由桌面接手）、`synced`、`pending_offline`、`pending_retry`、`conflict`、`incompatible`、`unauthorized`、`too_large` 或 `invalid_state`。若 `changed` 为真，本机写入已完成，请勿重复创建。出现错误请检查连接、密钥、2 MiB 容量限制或版本。
+- 首次绑定两份不同的计划，或同一字段无法自动合并时，打开桌面处理冲突。建议先导出本机备份，再选择保留本机或采用云端。若暂缓处理，可在设置中点「立即同步」重新查看。遇到不支持的版本请先升级。
+
+## 工具与时间（共 19 个工具）
 
 | 工具 | 用途 |
 | --- | --- |
+| `get_sync_status` | 只读本机状态，不触发同步。返回 `enabled`、`desktopRunning`、`serverOrigin`、`lastSyncedAt`、`pendingOffline` 和 `lastError`，不含密钥、路径和票据 |
 | `list_groups`、`list_tasks` | 查分组、待办、可延长状态、进度、单次红叉、逾期和重点。指定 `taskId` 可取完整备注 |
 | `get_schedule`、`find_free_time`、`check_conflicts` | 查日期范围（`get_schedule` 一并返回区间内 `markers` 及 `academicWeek`/`academicWeeks`）、最短空档和重叠区间。共用时段只占用一次，只定日期、截止时间和独立时间点均不占时间 |
 | `list_markers`、`create_marker`、`update_marker`、`delete_marker` | 查、增、改、删独立时间点标记（支持 `at` 或 `date`+`time`，默认紫色 `#7d4ec2` 及 6 预设色/自定义 `#rrggbb`）。删除需预览确认，所有改动支持 `undo_last_change` 与桌面实时同步 |
@@ -81,7 +91,7 @@ muse mcp add zhaomu --user -- (Get-Command node.exe).Source (Resolve-Path .\mcp\
 
 `src/model.js` 是 Windows、MCP 和手机端共同的日程规则。`tools.cjs` 实现业务操作，`server.cjs` 负责 MCP 参数和确认流程。`src/PlanFiles.cs` 同时编译进 Meridian 与 `PlanWriter.exe`，以文件锁、版本比较和原子替换保护并发写入。`src/desktop-sync.js` 提供桌面文件同步和共享三方合并。锁、历史和摘要均在日程格式之外。
 
-云同步 Phase 1 提供共享的 `src/cloud-sync.js` 和[部署及协议说明](../sync-server/README.md)。Muse 的云端接入留待下一阶段，当前 MCP 工具通过本地计划文件工作。
+桌面与 MCP 共用 `src/cloud-sync.js` 的条件请求和冲突处理。桌面只通过宿主访问网络。MCP 仅在桌面关闭且已启用同步时通过 PlanWriter 子进程管道读取凭据，用 Node fetch 访问同一协议。不得将管道内容、请求或原始错误写入日志或工具返回。
 
 添加持久字段时同步更新模型、校验和备份往返测试。不兼容的结构需升级版本并提供迁移。桌面和 MCP 会保护未知字段，避免自动覆盖。iOS 构建使用自己的 `build-ios.js`，无需引入 Node 服务或 Windows 程序。
 
@@ -90,6 +100,8 @@ muse mcp add zhaomu --user -- (Get-Command node.exe).Source (Resolve-Path .\mcp\
 ```powershell
 .\build.ps1 -Verify
 node tests/mcp-desktop.cjs
+node tests/cloud-sync-desktop.cjs
+node --test tests/cloud-sync.test.cjs
 node --test tests/model.test.js tests/desktop-sync.test.cjs tests/mcp-tools.test.cjs tests/mcp-server.test.cjs tests/festivals.test.js tests/academic-weeks.test.js tests/muse-probe.cjs
 ```
 

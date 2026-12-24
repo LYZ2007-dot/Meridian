@@ -45,7 +45,8 @@ if(window.__SHIYU_DESKTOP__){
   controls.hidden=false;
   for(const btn of $$('[data-window]'))btn.onclick=()=>window.chrome.webview.postMessage(btn.dataset.window);
   window.chrome.webview.addEventListener('message',({data:state})=>{
-    if(state?.planChanged){syncDesktop();return;}
+    if(state?.planChanged){syncDesktop();scheduleCloud(160);return;}
+    if(cloudMessage(state))return;
     if(typeof state?.maximized!=='boolean')return;
     controls.classList.toggle('maximized',state.maximized);
     maximize.title=state.maximized?'还原':'最大化';
@@ -61,6 +62,119 @@ try {
   saveFailure=nativeStore&&e instanceof DesktopSync.Incompatible?e.message:'读取失败，已保护原数据。可从备份恢复。';
 }
 if(!data) data=initial();
+// The host owns credentials. Only forward CAS headers and the plan body
+// from CloudSync's fetch adapter. No browser requests or persisted secrets.
+let cloudState={enabled:false},cloudStatus='未开启',cloudConflict=null;
+let cloudId=0,cloudEpoch=0,cloudTimer,cloudBusy=false,cloudPending=false;
+const cloudReplies=new Map();
+function cloudCall(action,options={}){
+  return new Promise((resolve,reject)=>{
+    const id=++cloudId;
+    const timer=setTimeout(()=>{
+      cloudReplies.delete(id);
+      reject(Error('同步请求超时'));
+    },20000);
+    cloudReplies.set(id,{resolve,reject,timer});
+    window.chrome.webview.postMessage('cloud:'+JSON.stringify({id,action,...options}));
+  });
+}
+function cloudMessage(state){
+  if(state?.cloudReply){
+    const pending=cloudReplies.get(state.cloudReply);
+    clearTimeout(pending?.timer);
+    cloudReplies.delete(state.cloudReply);
+    if(state.error)pending?.reject(Error('同步请求失败'));
+    else pending?.resolve(state.value);
+  }else if(state?.cloudState){
+    cloudEpoch++;
+    cloudState=state.cloudState;
+    cloudConflict=null;
+    $('#cloudConflict')?.close();
+    clearTimeout(cloudTimer);
+    showCloudStatus(cloudState.enabled?'同步中':cloudState.lastError?'配置读取失败':'未开启',true);
+    scheduleCloud(0);
+  }else if(state?.cloudWake)scheduleCloud(0);
+  else return false;
+  return true;
+}
+function scheduleCloud(ms){
+  if(!cloudState.enabled||cloudConflict)return;
+  clearTimeout(cloudTimer);
+  cloudTimer=setTimeout(()=>syncCloud(),ms);
+}
+async function cloudRequest(generation,{body,headers={}}){
+  const response=await cloudCall('plan',{generation,body,match:headers['If-Match'],none:headers['If-None-Match']});
+  return {status:response.status,headers:{get:()=>response.rev},text:async()=>response.text};
+}
+async function chooseCloud(snapshot,choice,conflict){
+  if(snapshot.revision!==conflict.revision)return null;
+  const mine=choice==='local';
+  // An explicit overwrite applies to exactly the version the user saw.
+  // A newer edit on either side must go through conflict detection again.
+  const response=await cloudRequest(snapshot.generation,mine?{
+    body:JSON.stringify(DesktopSync.parse(snapshot.local)),
+    headers:conflict.remoteRev?{'If-Match':conflict.remoteRev}:{'If-None-Match':'*'}
+  }:{});
+  if([409,404].includes(response.status))return null;
+  if(response.status!==200)return {code:'HTTP',httpStatus:response.status};
+  const rev=response.headers.get('ETag');
+  if(!rev||!mine&&rev!==conflict.remoteRev)return null;
+  return {ok:true,rev,plan:DesktopSync.parse(mine?snapshot.local:await response.text())};
+}
+async function syncCloud(choice){
+  if(!cloudState.enabled)return;
+  if(cloudBusy){cloudPending=true;return;}
+  clearTimeout(cloudTimer);
+  cloudBusy=true;
+  const epoch=cloudEpoch,conflict=cloudConflict;
+  cloudConflict=null;
+  showCloudStatus('同步中');
+  let readingSnapshot=true;
+  try{
+    const snapshot=await cloudCall('snapshot');
+    readingSnapshot=false;
+    if(epoch!==cloudEpoch||!snapshot)return;
+    const {generation,revision,local,baseline,remoteRev}=snapshot;
+    const client=CloudSync.createClient({token:'native',fetchImpl:(_,options)=>cloudRequest(generation,options)});
+    let result;
+    try{
+      result=choice?await chooseCloud(snapshot,choice,conflict):await client.sync({
+        base:baseline?JSON.parse(baseline):null,baseRev:remoteRev,local:local?JSON.parse(local):initial()
+      });
+    }catch(e){
+      if(!(e instanceof SyntaxError||e instanceof DesktopSync.Incompatible))throw e;
+      result={code:'Incompatible'};
+    }
+    if(epoch!==cloudEpoch)return;
+    if(!result){cloudPending=true;return;}
+    const error=result.ok?null:['Conflict','Incompatible','InvalidState'].includes(result.code)?result.code:
+      result.httpStatus===401?'Unauthorized':result.httpStatus===413?'TooLarge':'Offline';
+    const reply=await cloudCall('finish',{result:{generation,revision,error,rev:result.rev,
+      plan:result.ok&&result.rev?JSON.stringify(result.plan):null}});
+    if(epoch!==cloudEpoch)return;
+    if(!reply.saved){cloudPending=true;return;}
+    if(!error){
+      cloudState.lastSyncedAt=new Date().toISOString();
+      showCloudStatus('已同步');
+      syncDesktop();
+    }else if(error==='Conflict'||error==='Incompatible'){
+      cloudConflict={code:reply.error,revision:reply.revision,remoteRev:result.remoteRev};
+      showCloudStatus(error==='Conflict'?'有冲突需处理':'版本不兼容');
+      promptCloudConflict();
+    }else{
+      showCloudStatus(({Unauthorized:'密钥无效',TooLarge:'日程超过 2 MiB',InvalidState:'同步基准异常'})[error]||'离线待同步');
+      if(error==='Offline')scheduleCloud(10000);
+    }
+  }catch{
+    if(epoch===cloudEpoch){
+      showCloudStatus(readingSnapshot?'同步基准读取失败':'离线待同步');
+      scheduleCloud(10000);
+    }
+  }finally{
+    cloudBusy=false;
+    if(cloudPending){cloudPending=false;scheduleCloud(100);}
+  }
+}
 function saveState() {
   const el=$('#saveInfo');
   el.classList.toggle('danger',!!saveFailure);

@@ -15,6 +15,53 @@ namespace Shiyu {
       }
       throw new Exception(message);
     }
+    static async Task WaitSignal(string name){
+      for(int i=0;i<240;i++){
+        if(File.Exists(Path.Combine(Program.Folder,name)))return;
+        await Task.Delay(50);
+      }
+      throw new Exception("Missing test signal "+name);
+    }
+    internal static async Task Cloud(WebView2 web){
+      int port=Int32.Parse(Environment.GetCommandLineArgs()[3]);
+      await web.ExecuteScriptAsync("openSettings();$('#cloudUrl').value='http://127.0.0.1:"+port+"';$('#cloudToken').value='desktop-fixture-key'");
+      await Task.Delay(650);
+      Signal("disabled");
+      await WaitSignal("enable");
+      await web.ExecuteScriptAsync("$('#cloudEnabled').click()");
+      await Expect(web,"cloudStatus==='已同步' && $('#cloudToken').value==='' && cloudState.hasToken","Failed to bind");
+      await web.ExecuteScriptAsync("$('#settings').close();updateTask({...data.tasks[0],title:'桌面自动推送'},'')");
+      await Expect(web,"$('#inbox').innerText.includes('手机实时更新')","SSE did not refresh DOM");
+      Signal("refreshed");
+      await Expect(web,"$('#inbox').innerText.includes('MCP 联动')","MCP refresh failed");
+      await Expect(web,"data.tasks.some(t=>t.title==='本机断网修改') && data.tasks.some(t=>t.title==='手机断网修改')","Offline merge failed");
+      Signal("merged");
+      await WaitSignal("draft");
+      await web.ExecuteScriptAsync("openEditor(data.tasks[0]);$('#notes').value='未保存的草稿'");
+      Signal("editing");
+      await Expect(web,"cloudConflict?.code==='Conflict' && editor.open && $('#notes').value==='未保存的草稿' && !$('#cloudConflict')","Draft or conflict lost");
+      await web.ExecuteScriptAsync("editor.close()");
+      await Expect(web,"$('#cloudConflict')?.open && !!$('#cloudRemote')","Conflict choice missing");
+      await web.ExecuteScriptAsync("$('#cloudBackup').click()");
+      await WaitSignal("export.json");
+      Signal("protected");
+      await WaitSignal("resolve");
+      await web.ExecuteScriptAsync("$('#cloudRemote').click()");
+      await Expect(web,"cloudStatus==='已同步' && data.tasks.some(t=>t.title==='冲突云端')","Choose remote failed");
+      await web.ExecuteScriptAsync("openSettings();$('#cloudClear').click()");
+      await Expect(web,"!cloudState.enabled && !cloudState.hasToken","Credential clear failed");
+      Signal("cleared");
+      await WaitSignal("rebind");
+      await web.ExecuteScriptAsync("$('#cloudUrl').value='http://127.0.0.1:"+port+"';$('#cloudToken').value='desktop-fixture-key';$('#cloudTest').click()");
+      await Expect(web,"$('#cloudHint').textContent.includes('连接成功') && !cloudState.enabled","Connection test failed");
+      await web.ExecuteScriptAsync("$('#cloudEnabled').click()");
+      await Expect(web,"$('#cloudConflict')?.open && !!$('#cloudLocal')","First binding silently replaced a plan");
+      await web.ExecuteScriptAsync("$('#cloudLocal').click()");
+      await Expect(web,"cloudStatus==='已同步' && data.tasks.some(t=>t.title==='冲突云端')","Choose local failed");
+      Signal("rebound");
+      await Expect(web,"cloudConflict?.code==='Incompatible' && $('#cloudConflict')?.open && !$('#cloudLocal') && !$('#cloudRemote')","Unknown version not protected");
+      Signal("passed");
+    }
     internal static async Task Run(WebView2 web) {
       await Expect(web,"!saveFailure && data.tasks.length===1 && $('#inbox').innerText.includes('关闭时新增')","Offline task missing");
       Signal("ready");

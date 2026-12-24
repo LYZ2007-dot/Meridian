@@ -2,10 +2,14 @@ using System;
 using System.IO;
 using System.Text.RegularExpressions;
 using System.Threading;
+using System.Runtime.InteropServices;
 
 namespace Shiyu {
   // stdin: action LF previous revision LF UTF-8 JSON. No caller-supplied file paths.
   internal static class PlanWriter {
+    [DllImport("kernel32.dll")] static extern IntPtr GetStdHandle(int handle);
+    [DllImport("kernel32.dll")] static extern uint GetFileType(IntPtr handle);
+    const uint Pipe=3;
     static int Main(string[] args) {
       try {
         bool test=args.Length>0&&args[0]=="--verify";
@@ -13,6 +17,25 @@ namespace Shiyu {
         string folder=test?PlanFiles.TestFolder(args[1]):PlanFiles.ProductionFolder;
         if(args.Length==index+1&&args[index]=="--folder") {
           using(var writer=new StreamWriter(Console.OpenStandardOutput(),PlanFiles.Utf8))writer.Write(folder);
+          return 0;
+        }
+        if(args.Length==index+1){
+          var files=new PlanFiles(folder);
+          string cmd=args[index];
+          object result;
+          if(cmd=="--desktop")result=files.DesktopRunning();
+          else if(cmd=="--sync-snapshot"&&GetFileType(GetStdHandle(-11))==Pipe&&GetFileType(GetStdHandle(-10))==Pipe){
+            // Private parent/child pipe only. Never include this payload in MCP output.
+            if(Console.ReadLine()!="snapshot")return 2;
+            result=files.Snapshot(true);
+          }else if(cmd=="--sync-finish"){
+            using(var input=new StreamReader(Console.OpenStandardInput(),PlanFiles.Utf8))
+              result=files.Finish(PlanFiles.Json().Deserialize<PlanFiles.SyncResult>(input.ReadToEnd()),true);
+          }else if(test&&cmd=="--sync-test-setup"){
+            using(var input=new StreamReader(Console.OpenStandardInput(),PlanFiles.Utf8))
+              result=files.Configure(true,input.ReadLine(),input.ReadLine(),false).PublicInfo();
+          }else return 2;
+          using(var output=new StreamWriter(Console.OpenStandardOutput(),PlanFiles.Utf8))output.Write(PlanFiles.Json().Serialize(result));
           return 0;
         }
         if(args.Length!=index)return 2;

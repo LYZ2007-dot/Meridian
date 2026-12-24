@@ -177,6 +177,14 @@ dialog p{font-size:14px;line-height:1.8;color:#52676e;overflow-wrap:anywhere}
 .academic-hint{margin-top:8px;font-size:12px!important;line-height:1.5!important;color:var(--ink-soft,var(--muted))}
 .data-box{padding:17px 0 0;border-top:1px solid var(--line);margin-top:15px}
 .data-box p{font-size:13px;margin:7px 0 13px}
+#cloudStatus{color:var(--accent);font-size:13px}
+#cloudStatus:before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:currentColor;margin:0 6px 1px 0}
+.cloud-entry{display:grid;grid-template-columns:90px 1fr;align-items:center;font-size:14px;margin:9px 0}
+.cloud-entry input{min-width:0;border:1px solid var(--line);background:var(--page,white);color:var(--ink);padding:9px 10px;border-radius:8px}
+#cloudSection .backup{flex-wrap:wrap}
+#cloudClear{margin-left:auto;font-size:13px}
+.cloud-actions{display:grid;gap:10px}
+.cloud-actions button{min-height:38px}
 .backup button{font-size:13px;flex:1}
 @media (max-height:850px){
   :root{--bar:66px}
