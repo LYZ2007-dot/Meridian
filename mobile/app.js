@@ -23,7 +23,20 @@
   function openNew(schedule){
     editTask({day:S.day,start:schedule?M.defaultTime():undefined});
   }
-  Object.assign(M,{render,goDay,locate});
+  function renderSynced(){
+    const search=$('#search');
+    const selection=search===document.activeElement&&[search.selectionStart,search.selectionEnd];
+    const scroller=$('#timeScroll');
+    const left=scroller?.scrollLeft||0;
+    render();
+    if(scroller&&$('#timeScroll'))$('#timeScroll').scrollLeft=left;
+    if(selection){
+      $('#search').focus({preventScroll:true});
+      $('#search').setSelectionRange(...selection);
+    }
+    M.refreshSettingsPlan();
+  }
+  Object.assign(M,{render,renderSynced,goDay,locate});
   for(const [name,glyph] of Object.entries({agenda:'CalendarDays',tasks:'ListTodo',all:'NotebookTabs'})){
     const b=$('[data-tab="'+name+'"]');
     b.innerHTML=icon(glyph,23)+b.textContent;
@@ -214,6 +227,7 @@
     setInterval(tick,15000);
     document.addEventListener('visibilitychange',tick);
     if(!M.native&&!M.missingBridge&&/^https?:$/.test(location.protocol))setupWebApp();
+    M.sync?.start();
   }
   start();
 })(Mobile,Planner);

@@ -4,16 +4,84 @@
   const option=(key,value,name)=>`<option value="${key}" ${key===value?'selected':''}>${esc(name)}</option>`;
   const row=(action,label,glyph,disabled=false)=>`<button type="button" data-action="${action}" ${disabled?'disabled':''}>${icon(glyph)}<span>${label}</span>${icon('ChevronRight',17)}</button>`;
   const pref=(title,key,dict)=>`<label><span>${title}</span><select aria-label="${title}" data-pref="${key}">${Object.entries(dict).map(([k,v])=>option(k,String(key==='doneStyle'?P.doneStyle(M.data):M.data[key]),v)).join('')}</select></label>`;
+  const localCount=()=>`本机数据 · ${M.data.tasks.length} 件事项${M.data.markers?.length?' · '+M.data.markers.length+' 个时间点':''}`;
 
+  function cloudSettings(){
+    return `<section class="cloud-settings" aria-labelledby="cloudHeading">
+      <h2 id="cloudHeading">${icon('CloudCheck',21)}云同步</h2>
+      <label class="cloud-toggle"><span>启用云同步</span><input id="cloudEnabled" type="checkbox"></label>
+      <label class="cloud-field">服务器地址<input id="cloudServer" type="url" inputmode="url" autocapitalize="off" spellcheck="false"></label>
+      <label class="cloud-field">同步密钥<input id="cloudToken" type="password" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+      <p class="cloud-note">同步密钥仅存于此设备。跨域 HTTPS 服务器需允许此页面访问，并公开 ETag 响应头。</p>
+      <p id="cloudConfigError" class="cloud-note" role="status" hidden></p>
+      <div class="cloud-footer">
+        <p id="cloudStatus" role="status"></p>
+        <button id="cloudNow" type="button">立即同步</button>
+        <button id="cloudReview" type="button" hidden>查看冲突</button>
+      </div>
+    </section>`;
+  }
+  function updateCloudSettings(){
+    const status=$('#cloudStatus');
+    const sync=M.sync?.status;
+    $('#settings').classList.toggle('has-cloud-conflict',sync?.kind==='conflict');
+    if(!status||!sync)return;
+    status.dataset.kind=sync.kind;
+    if(status.textContent!==sync.text)status.textContent=sync.text;
+    $('#cloudReview').hidden=sync.kind!=='conflict';
+    $('#cloudNow').hidden=sync.kind==='conflict';
+    $('#cloudNow').disabled=!M.sync.settings.enabled||M.locked||sync.kind==='working';
+    $('#cloudEnabled').disabled=M.locked;
+  }
+  function wireCloudSettings(){
+    const toggle=$('#cloudEnabled'),server=$('#cloudServer'),token=$('#cloudToken');
+    const saved=M.sync.settings, error=$('#cloudConfigError');
+    server.value=saved.serverUrl;
+    token.value=saved.token;
+    toggle.checked=saved.enabled;
+    function save(){
+      const message=M.sync.configure({enabled:toggle.checked,serverUrl:server.value,token:token.value});
+      error.textContent=message;
+      error.hidden=!message;
+      toggle.checked=M.sync.settings.enabled;
+      if(!message)server.value=M.sync.settings.serverUrl;
+      updateCloudSettings();
+      return !message;
+    }
+    const applyFields=()=>{
+      if(M.sync.settings.enabled){
+        // Keep active credentials stable until the user requests a sync.
+        error.textContent='点「立即同步」应用新的服务器地址或密钥。';
+        error.hidden=false;
+      }else save();
+    };
+    toggle.onchange=save;
+    server.onchange=token.onchange=applyFields;
+    $('#cloudNow').onclick=()=>{if(save())M.sync.resume();};
+    $('#cloudReview').onclick=()=>M.sync.showConflict();
+    updateCloudSettings();
+  }
+  function refreshSettingsPlan(){
+    if(!$('#settingsPlanCount'))return;
+    for(const field of document.querySelectorAll('#sheetBody [data-pref]'))
+      field.value=field.dataset.pref==='doneStyle'?P.doneStyle(M.data):M.data[field.dataset.pref];
+    const calendar=AcademicWeeks.resolveCalendar(M.data);
+    $('#showOverdue').checked=M.data.showOverdue;
+    $('#academicEnabled').checked=calendar.enabled;
+    $('[data-action="academic"] span').textContent='校历学期设置（'+calendar.terms.length+'）';
+    $('[data-action="undo"]').disabled=!M.canUndo;
+    $('#settingsPlanCount').textContent=localCount();
+  }
   function settings(){
     const cal=AcademicWeeks.resolveCalendar(M.data);
-    const form=sheet({title:'设置与备份',action:'',html:`
+    const form=sheet({title:'设置与备份',action:'',allowSync:true,html:`
       ${M.webApp ? `<section class="web-settings">
         <p class="web-status" id="webStatus" role="status"></p>
-        ${M.webApp.standalone ? '' : `<p>${M.webApp.steps}。若提示登录，请使用同一 ChatGPT 账号。</p>
-          <p>Safari 与主屏幕可能分开存储。请联网从主屏幕打开「Meridian」，确认离线就绪后再记录事项或导入备份。</p>`}
+        ${M.webApp.standalone ? '' : `<p>${M.webApp.steps}。</p>
+          <p>Safari 与主屏幕的 Meridian 可能各自保存日程。请从常用入口打开，并在联网时确认离线已就绪。</p>`}
         <button type="button" data-action="retryOffline" hidden>重新检查离线状态</button>
       </section>` : ''}
+      ${M.sync?cloudSettings():''}
       <p class="menu-label">我的手帐</p>
       <div class="menu">
         ${row('groups','编辑分组','NotebookTabs',M.locked)}
@@ -28,16 +96,17 @@
         <label><span>显示校历周数</span><input type="checkbox" id="academicEnabled" ${cal.enabled?'checked':''}></label>
         ${row('academic','校历学期设置（'+cal.terms.length+'）','CalendarRange',M.locked)}
       </div>
-      <p class="menu-label">本机数据 · ${M.data.tasks.length} 件事项${M.data.markers?.length?' · '+M.data.markers.length+' 个时间点':''}</p>
+      <p id="settingsPlanCount" class="menu-label">${localCount()}</p>
       <div class="menu">
         ${row('export','导出 JSON 备份','Download',M.locked)}
         ${row('import','导入备份','Upload')}
         ${row('previous','恢复上一次保存','History')}
       </div>
       <p class="menu-note">${M.locked?'读取失败，已停止自动保存。请恢复上一版或导入备份。':
-        '数据仅保存在'+(native?'这台 iPhone 的应用中':M.webApp?.standalone?'当前主屏幕 App 中':'当前浏览器中')+'。可通过 JSON 备份和电脑版互相转移，导入将替换现有数据。'}</p>
+        '日程会自动保存到'+(native?'这台 iPhone 的应用中':M.webApp?.standalone?'当前主屏幕 App':'当前浏览器')+'。可通过 JSON 备份和电脑版互相转移，导入将替换现有数据。'}</p>
       <p class="menu-note">每天从 06:00 开始，到次日 06:00 结束。时间到了，未标记的事项仍会保留。</p>`});
     M.webApp?.refresh();
+    if(M.sync)wireCloudSettings();
     for(const field of form.querySelectorAll('[data-pref],#showOverdue')){
       field.disabled=M.locked;
       field.onchange=async()=>{
@@ -247,5 +316,5 @@
       if(await M.change({...M.data,academicCalendar:next},'已删除校历区间'))back();
     };
   }
-  Object.assign(M,{settings,manageGroups,manageAcademic});
+  Object.assign(M,{settings,manageGroups,manageAcademic,updateCloudSettings,refreshSettingsPlan,exportFile});
 })(Mobile,Planner);

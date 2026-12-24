@@ -49,6 +49,7 @@ self.addEventListener('activate',event=>event.waitUntil((async()=>{
 self.addEventListener('fetch',event=>{
   if(event.request.method!=='GET')return;
   const address=new URL(event.request.url);
+  if(address.pathname==='/api'||address.pathname.startsWith('/api/'))return;
   address.search='';
   const url=address.href===new URL('index.html',scope).href?scope:address.href;
   if(assets.includes(url))event.respondWith(caches.open(name).then(async cache=>

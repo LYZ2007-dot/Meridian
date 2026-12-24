@@ -33,11 +33,11 @@ window.Mobile = (() => {
     if(missingBridge){protectedRead=true;index();return;}
     try{
       saved=native?await native.postMessage({action:'read'}):localStorage.getItem(key);
-      if(saved!==null&&!(native&&saved===''))data=P.validate(JSON.parse(saved));
+      if(saved!==null&&!(native&&saved===''))data=native?P.validate(JSON.parse(saved)):DesktopSync.parse(saved);
     }catch{protectedRead=true;}
     index();
   }
-  async function change(plan,message,{restore=false,undo=false}={}){
+  async function change(plan,message,{restore=false,undo=false,fromCloud=false}={}){
     if(writing){toast('正在保存，请稍后再试');return false;}
     if(missingBridge){toast('无法连接本机存储，请重新载入');return false;}
     if(protectedRead&&!restore){toast('无法读取原数据，请先在设置中恢复备份');return false;}
@@ -61,13 +61,19 @@ window.Mobile = (() => {
       toast('未保存，请检查本机空间或存储权限后重试');
       return false;
     }finally{writing=false;}
-    if(undo)undoLog.pop();
+    if(fromCloud){
+      undoLog.length=0;
+      notice.querySelector('button')?.remove();
+    }else if(undo)undoLog.pop();
     else if(!protectedRead){
       undoLog.push(data);
       if(undoLog.length>30)undoLog.shift();
     }
     saved=value;data=next;protectedRead=false;
-    index();Mobile.render();
+    if(!fromCloud)Mobile.sync?.localChange();
+    index();
+    if(fromCloud)Mobile.renderSynced();
+    else Mobile.render();
     if(message)toast(message,!undo&&undoLog.length>0);
     return true;
   }
@@ -102,10 +108,10 @@ window.Mobile = (() => {
     if(canUndo)notice.querySelector('button').onclick=undo;
     noticeTimer=setTimeout(()=>notice.hidden=true,canUndo?4000:3100);
   }
-  function sheet({title,html,action='保存',onSubmit,onCancel}){
+  function sheet({title,html,action='保存',onSubmit,onCancel,allowSync=false}){
     if(sheetBox.hidden)returnFocus=document.activeElement;
     notice.hidden=true;
-    activeSheet={onSubmit,onCancel};
+    activeSheet={onSubmit,onCancel,allowSync};
     $('#sheetTitle').textContent=title;
     $('#sheetCancel').textContent=action?'取消':'完成';
     $('#sheetSave').hidden=!action;
@@ -125,6 +131,7 @@ window.Mobile = (() => {
     $('#sheetBody').replaceChildren();
     returnFocus?.focus({preventScroll:true});
     returnFocus=null;
+    queueMicrotask(()=>Mobile.sync?.settle());
   }
   async function cancel(){
     const original=activeSheet;
@@ -161,6 +168,7 @@ window.Mobile = (() => {
       $('#app').inert=!sheetBox.hidden;
       focus?.focus({preventScroll:true});
       resolve(ok);
+      queueMicrotask(()=>Mobile.sync?.settle());
     });
   }
   $('#confirmOK').onclick=()=>reply?.(true);
@@ -173,5 +181,7 @@ window.Mobile = (() => {
   return {$,esc,icon,pretty,short,rangeText,native,missingBridge,state,tasks,groups,history,
     get data(){return data;},get canUndo(){return !!undoLog.length;},
     get locked(){return protectedRead;},get busy(){return writing;},
+    get blocksSyncUpdate(){return writing||!prompt.hidden||(activeSheet&&!activeSheet.allowSync);},
+    currentOnDisk:()=>localStorage.getItem(key)===saved,
     load,change,previous,undo,toggle,defaultTime,toast,sheet,close,confirm};
 })();

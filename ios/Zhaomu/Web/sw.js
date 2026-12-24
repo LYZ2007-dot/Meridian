@@ -2,7 +2,7 @@
 // Only cache this app's assets. Personal plans never enter the HTTP cache.
 const scope = self.registration.scope;
 const prefix = 'zhaomu:' + scope + ':';
-const name = prefix + 'e6b01a4fc28acfa6';
+const name = prefix + '95ccfa70439b52a0';
 const assets = ['./','manifest.webmanifest','icon-180.png','icon-192.png','icon-512.png']
   .map(path => new URL(path, scope).href);
 // A login page, including a 200 response from an access gateway, must never
@@ -49,6 +49,7 @@ self.addEventListener('activate',event=>event.waitUntil((async()=>{
 self.addEventListener('fetch',event=>{
   if(event.request.method!=='GET')return;
   const address=new URL(event.request.url);
+  if(address.pathname==='/api'||address.pathname.startsWith('/api/'))return;
   address.search='';
   const url=address.href===new URL('index.html',scope).href?scope:address.href;
   if(assets.includes(url))event.respondWith(caches.open(name).then(async cache=>

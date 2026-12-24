@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; manifest-src 'self'; worker-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; manifest-src 'self'; worker-src 'self'; connect-src 'self' https:; base-uri 'none'; form-action 'none'">
 <meta name="theme-color" content="#faf7ef">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -538,6 +538,59 @@ h1,h2,h3,.brand{font-family:var(--serif)}
   .task-editor .te-dates input{padding-inline:2px}
   .te-tools{font-size:12px}
 }
+
+.cloud-settings{
+  margin-bottom:16px;padding:14px;background:var(--surface);
+  border:1px solid var(--line);border-radius:16px;display:grid;gap:10px
+}
+.cloud-settings h2{display:flex;align-items:center;gap:8px;font-size:19px}
+.cloud-settings h2 svg{color:var(--accent)}
+.cloud-toggle{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  min-height:36px;border-bottom:1px solid var(--line)
+}
+.cloud-toggle input{width:20px;height:20px;accent-color:var(--accent)}
+.cloud-field{display:grid;gap:4px;font-size:13px;color:var(--muted);min-width:0}
+.cloud-field input{
+  width:100%;padding:8px 10px;min-height:42px;border:1px solid var(--line);
+  border-radius:9px;background:var(--paper);color:var(--ink)
+}
+.cloud-field input:focus{outline:2px solid var(--accent);outline-offset:-1px}
+.cloud-note{font-size:12px;color:var(--muted);line-height:1.55}
+#cloudConfigError,#cloudConflictError{color:var(--danger)}
+.cloud-footer{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
+#cloudStatus{font-size:13px;color:var(--muted);overflow-wrap:anywhere}
+#cloudStatus[data-kind=ready]{color:var(--green)}
+#cloudStatus[data-kind=conflict],#cloudStatus[data-kind=error]{color:var(--danger)}
+.cloud-footer button{
+  min-height:44px;padding:0 11px;background:var(--tint);border-radius:9px;
+  color:var(--accent);font-size:14px;font-weight:600;flex:none
+}
+#settings.has-cloud-conflict{position:relative;color:var(--danger)}
+#settings.has-cloud-conflict::after{
+  content:'';position:absolute;top:8px;right:9px;width:7px;height:7px;
+  background:var(--danger);border-radius:50%
+}
+#cloudConflict{
+  position:fixed;inset:auto 0 0;width:min(100vw,660px);max-width:100%;
+  max-height:calc(100% - var(--top));overflow:auto;overscroll-behavior:contain;
+  padding:16px max(18px,env(safe-area-inset-right)) calc(18px + var(--bottom)) max(18px,env(safe-area-inset-left));
+  border:0;border-radius:23px 23px 0 0;background:var(--paper);color:var(--ink)
+}
+#cloudConflict::backdrop{background:#2d241f65}
+.cloud-conflict-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.cloud-conflict-head h2{font-size:23px}
+.cloud-conflict-head button{color:var(--muted);min-height:44px;padding-inline:4px;flex:none}
+#cloudConflict p{margin-top:5px;font-size:14px;color:var(--muted);line-height:1.65}
+#cloudConflict #cloudConflictError{color:var(--danger)}
+.cloud-choices{
+  display:grid;overflow:hidden;margin-top:14px;background:var(--surface);
+  border:1px solid var(--line);border-radius:12px
+}
+.cloud-choices button{min-height:46px;padding:8px 12px;text-align:left;font-weight:560}
+.cloud-choices button+button{border-top:1px solid var(--line)}
+#cloudExport{color:var(--accent)}
+#cloudKeepLocal{color:var(--danger)}
 </style>
 </head>
 <body>
@@ -584,6 +637,19 @@ h1,h2,h3,.brand{font-family:var(--serif)}
       <div><button id="confirmCancel">取消</button><button id="confirmOK">确定</button></div>
     </section>
   </div>
+  <dialog id="cloudConflict" aria-labelledby="cloudConflictTitle" aria-describedby="cloudConflictNote">
+    <header class="cloud-conflict-head">
+      <h2 id="cloudConflictTitle">云同步冲突</h2>
+      <button id="cloudLater" type="button" autofocus>稍后处理</button>
+    </header>
+    <p id="cloudConflictNote"></p>
+    <p id="cloudConflictError" role="status" hidden></p>
+    <div class="cloud-choices">
+      <button type="button" id="cloudExport">先导出手机备份</button>
+      <button type="button" id="cloudUseRemote">采用云端最新</button>
+      <button type="button" id="cloudKeepLocal">保留手机并覆盖云端</button>
+    </div>
+  </dialog>
   <div id="toast" role="status" hidden></div>
   <input id="importFile" type="file" hidden accept=".json,application/json">
 </div>
@@ -1260,6 +1326,262 @@ const Planner = (() => {
 if (typeof module==='object') module.exports=Planner;
 
 'use strict';
+// A desktop edit is based on the exact file the editor saw. Never write a
+// merged plan unless that version of the external changes is still current.
+const DesktopSync = (model=>{
+  const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+  class Conflict extends Error {}
+  class Incompatible extends Error {
+    constructor(){super('日程含有当前版本不支持的数据，已保护原文件。请更新 Meridian。');}
+  }
+  function parse(text){
+    const input=JSON.parse(text);
+    if(input?.version>model.initial().version)throw new Incompatible();
+    if(input?.doneStyle!==undefined&&!['check','slash'].includes(input.doneStyle))throw new Incompatible();
+    if(input?.academicCalendar!==undefined&&Array.isArray(input.academicCalendar?.terms)&&
+      input.academicCalendar.terms.some(t=>typeof t?.type==='string'&&!['term','break'].includes(t.type)))
+      throw new Incompatible();
+    const plan=model.validate(input);
+    // Keep the existing v1 migrations (including removal of old "sample"
+    // flags), but don't normalize away fields added by a newer application.
+    function check(row,normalized,optional=[]){
+      if(Object.keys(row).some(key=>!Object.hasOwn(normalized,key)&&!optional.includes(key)))
+        throw new Incompatible();
+    }
+    check(input,plan,['sessions','markers','doneStyle','academicCalendar']);
+    if(input.academicCalendar!==undefined){
+      check(input.academicCalendar,{enabled:true,terms:[]});
+      input.academicCalendar.terms.forEach(t=>check(t,{name:'',startDate:'',weeks:1,type:'term'}));
+    }
+    input.groups?.forEach((g,i)=>check(g,plan.groups[i]));
+    input.tasks.forEach((t,i)=>check(t,plan.tasks[i],['sample','incomplete','starred','extendable','progress','deadline']));
+    input.sessions?.forEach((s,i)=>{
+      check(s,plan.sessions[i],['start','end']);
+      s.items.forEach((item,j)=>check(item,plan.sessions[i].items[j],['progress','incomplete']));
+    });
+    input.markers?.forEach((m,i)=>check(m,plan.markers[i]));
+    return plan;
+  }
+  function choose(base,local,disk){
+    if(same(local,base))return disk;
+    if(same(disk,base)||same(local,disk))return local;
+    throw new Conflict('同一处内容已在其他应用中修改。');
+  }
+  function fields(base,local,disk,bundles=[]){
+    const keys=new Set([...Object.keys(base),...Object.keys(local),...Object.keys(disk)]);
+    const result={};
+    for(const group of bundles){
+      const pick=row=>group.map(key=>row[key]);
+      const values=choose(pick(base),pick(local),pick(disk));
+      group.forEach((key,i)=>{keys.delete(key);result[key]=values[i];});
+    }
+    for(const key of keys)result[key]=choose(base[key],local[key],disk[key]);
+    return result;
+  }
+  function rows(base=[],local=[],disk=[],kind='session'){
+    const index=list=>new Map(list.map(row=>[kind==='item'?row.taskId:row.id,row]));
+    const a=index(base), b=index(local), c=index(disk);
+    // Desktop creates tasks at the top and appends new sessions/markers at the end.
+    const first=kind==='task'?[...b.keys()].filter(id=>!a.has(id)):[];
+    const ids=new Set([...first,...c.keys(),...b.keys()]);
+    const bundles=kind==='task'
+      ?[['done','incomplete'],['start','end','duration','extendable','progress']]
+      :kind==='session'?[['day','start','end']]:[];
+    const result=[];
+    for(const id of ids){
+      const before=a.get(id), mine=b.get(id), theirs=c.get(id);
+      // An edit vs. a deletion must never resurrect a deleted item, nor delete
+      // someone else's edits. A range and an outcome each change as one unit.
+      let row;
+      if(before&&mine&&theirs&&kind==='session'){
+        const {items:original,...beforeSlot}=before, {items:localItems,...localSlot}=mine,
+          {items:diskItems,...diskSlot}=theirs;
+        row=fields(beforeSlot,localSlot,diskSlot,bundles);
+        row.items=rows(original,localItems,diskItems,'item');
+      }else{
+        row=before&&mine&&theirs?fields(before,mine,theirs,bundles):choose(before,mine,theirs);
+      }
+      if(row)result.push(row);
+    }
+    if(kind==='group'||kind==='item'){
+      const surviving=id=>a.has(id)&&b.has(id)&&c.has(id);
+      const order=map=>[...map.keys()].filter(surviving);
+      const selected=choose(order(a),order(b),order(c));
+      const diskUnchanged=same([...a.keys()],[...c.keys()]);
+      const ordered=diskUnchanged||!same(selected,order(c))?b:c;
+      const merged=index(result);
+      return [...new Set([...ordered.keys(),...merged.keys()])].filter(id=>merged.has(id)).map(id=>merged.get(id));
+    }
+    return result;
+  }
+  function mergePlans(base,local,disk){
+    const settings=({tasks,sessions,markers,groups,...rest})=>rest;
+    const next=fields(settings(base),settings(local),settings(disk));
+    const groups=plan=>plan.groups===undefined?model.initial().groups:plan.groups;
+    next.groups=rows(groups(base),groups(local),groups(disk),'group');
+    next.tasks=rows(base.tasks,local.tasks,disk.tasks,'task');
+    next.sessions=rows(base.sessions,local.sessions,disk.sessions,'session');
+    next.markers=rows(base.markers,local.markers,disk.markers,'marker');
+    // A concurrent group removal or session edit can break a reference even
+    // when no single field conflicted.
+    try{return model.validate(next);}
+    catch{throw new Conflict('分组、事项、共用时段或时间点有冲突，无法自动合并。');}
+  }
+  function merge(base,local,remote){
+    // Public callers may supply legacy snapshots or plans from a newer client.
+    return mergePlans(...[base,local,remote].map(plan=>parse(JSON.stringify(plan))));
+  }
+  function commit(store,raw,local,replace=false){
+    let expected=raw, next=local, disk;
+    for(let attempt=0;attempt<3;attempt++){
+      const text=JSON.stringify(next);
+      if(store.CompareWrite(expected,text))return {text,next,disk};
+      if(replace)throw new Conflict('确认恢复期间日程有更新，请检查最新内容后再导入。');
+      expected=store.Read();
+      disk=parse(expected);
+      // Rebase the original edit, never the output of a previous attempt.
+      next=mergePlans(raw?parse(raw):model.initial(),local,disk);
+    }
+    throw new Conflict('其他应用正在连续更新，请稍后重试。');
+  }
+  return {commit,parse,Conflict,Incompatible,same,merge};
+})(typeof module==='object'?require('./model'):Planner);
+if(typeof module==='object')module.exports=DesktopSync;
+
+'use strict';
+
+const CloudSync = ((desktop,model)=>{
+  const validRev=rev=>typeof rev==='string'&&/^"[\x21\x23-\x7e]+"$/.test(rev);
+  const normalize=plan=>desktop.parse(JSON.stringify(plan));
+  const failure=(code,message,context)=>({ok:false,code,message,...context});
+
+  function createClient({baseUrl='',token,fetchImpl=globalThis.fetch}={}){
+    if(typeof token!=='string'||!token)throw new TypeError('A sync token is required.');
+    const root=baseUrl.replace(/\/$/,'');
+    const request=(path,{headers,...options}={})=>fetchImpl(`${root}/api/${path}`,{
+      ...options, headers:{...headers,Authorization:`Bearer ${token}`},
+      cache:'no-store',credentials:'omit',redirect:'error'
+    });
+
+    // The caller owns the snapshots. Advance its base only after a successful result.
+    async function sync({base=null,baseRev=null,local=null,signal}={}){
+      const context={base,baseRev,local,remote:null,remoteRev:null};
+      const fail=(code,message,extra)=>failure(code,message,{...context,...extra});
+      const success=(plan,rev,status)=>({ok:true,plan,rev,status});
+      const httpError=response=>fail('HTTP',`Sync server returned HTTP ${response.status}.`,{httpStatus:response.status});
+      async function readRemote(response){
+        context.remoteRev=response.headers.get('ETag');
+        const raw=await response.text();
+        context.remote=null;
+        context.remoteText=raw;
+        context.remote=JSON.parse(raw);
+        if(!validRev(context.remoteRev))throw new Error('The sync server omitted a valid ETag.');
+        return desktop.parse(raw);
+      }
+      try{
+        if((base===null)!==(baseRev===null)||(baseRev!==null&&!validRev(baseRev)))
+          return fail('InvalidState','Pass the last synced plan and its exact ETag together.');
+        const ancestor=base===null?null:normalize(base);
+        const draft=local===null?ancestor:normalize(local);
+        const unbound=ancestor===null;
+        const emptyLocal=draft===null||desktop.same(draft,model.initial());
+        const dirty=!desktop.same(draft,ancestor);
+        let next=draft, expected=baseRev;
+
+        // A bound dirty client can try CAS immediately. Other clients pull first.
+        if(unbound||!dirty){
+          const response=await request('plan',{signal,headers:baseRev===null?{}:{'If-None-Match':baseRev}});
+          if(response.status===304&&baseRev!==null)return success(ancestor,baseRev,'unchanged');
+          if(response.status===200){
+            const remote=await readRemote(response);
+            if(unbound&&!emptyLocal&&!desktop.same(draft,remote))
+              return fail('Conflict','Both devices have plans but there is no shared baseline. Choose a plan before syncing.');
+            return success(remote,context.remoteRev,'pulled');
+          }
+          if(response.status!==404)return httpError(response);
+          if(!unbound)return fail('Conflict','The previously synced cloud plan is missing.');
+          if(emptyLocal)return success(draft,null,'empty');
+        }
+
+        // One initial write plus up to three CAS retries. Rebase the original draft
+        // each time so old remote changes cannot reappear after a newer write.
+        for(let attempt=0;attempt<=3;attempt++){
+          const response=await request('plan',{method:'PUT',signal,body:JSON.stringify(next),headers:{
+            'Content-Type':'application/json',...(expected===null?{'If-None-Match':'*'}:{'If-Match':expected})
+          }});
+          if(response.status===200){
+            const rev=response.headers.get('ETag');
+            if(!validRev(rev))return fail('InvalidResponse','The sync server omitted a valid ETag.');
+            return success(next,rev,attempt?'merged':'pushed');
+          }
+          if(response.status===404&&!unbound)
+            return fail('Conflict','The previously synced cloud plan is missing.',{remote:null,remoteRev:null,remoteText:undefined});
+          if(response.status!==409)return httpError(response);
+          const remote=await readRemote(response);
+          if(desktop.same(draft,remote))return success(remote,context.remoteRev,'pulled');
+          if(unbound)return fail('Conflict','Another device initialized the cloud plan. Choose a plan before syncing.');
+          next=desktop.merge(ancestor,draft,remote);
+          if(desktop.same(next,remote))return success(remote,context.remoteRev,'pulled');
+          expected=context.remoteRev;
+        }
+        return fail('RetryLimit','The cloud plan kept changing. Try again with the original draft.');
+      }catch(error){
+        if(error instanceof desktop.Conflict)return fail('Conflict',error.message);
+        if(error instanceof desktop.Incompatible)return fail('Incompatible',error.message);
+        return fail(signal?.aborted?'Aborted':'SyncError',error.message);
+      }
+    }
+
+    const openEvents=({signal}={})=>request('events',{signal,headers:{Accept:'text/event-stream'}});
+    async function eventSourceUrl({signal}={}){
+      const response=await request('events',{signal,headers:{Accept:'application/json'}});
+      if(!response.ok)throw new Error(`Sync server returned HTTP ${response.status}.`);
+      const {ticket}=await response.json();
+      if(typeof ticket!=='string'||!ticket)throw new Error('The sync server omitted the SSE ticket.');
+      return `${root}/api/events?ticket=${encodeURIComponent(ticket)}`;
+    }
+    return {sync,openEvents,eventSourceUrl};
+  }
+
+  // Feed decoded UTF-8 chunks. Handle comments, split CRLF and multiline data.
+  function createEventParser({onEvent,onRetry=()=>{}}){
+    let first=true, afterCR=false, line='', type='', id='', data=[];
+    function finishLine(){
+      if(!line){
+        if(data.length)onEvent({type:type||'message',data:data.join('\n'),id});
+        type=''; data=[];
+        return;
+      }
+      const colon=line.indexOf(':');
+      const name=colon<0?line:line.slice(0,colon);
+      const value=colon<0?'':line.slice(colon+1).replace(/^ /,'');
+      if(name==='data')data.push(value);
+      if(name==='event')type=value;
+      if(name==='id'&&!value.includes('\0'))id=value;
+      if(name==='retry'&&/^\d+$/.test(value)&&Number.isSafeInteger(Number(value)))onRetry(Number(value));
+      line='';
+    }
+    return {push(chunk){
+      for(const char of chunk){
+        if(first){first=false;if(char==='\uFEFF')continue;}
+        if(afterCR&&char==='\n'){afterCR=false;continue;}
+        afterCR=char==='\r';
+        if(afterCR||char==='\n')finishLine();
+        else line+=char;
+      }
+    }};
+  }
+
+  function reconnectDelay(attempt,{initialMs=1000,maxMs=30_000,random=Math.random}={}){
+    const ceiling=Math.min(maxMs,initialMs*2**Math.max(0,attempt));
+    return Math.round(ceiling*(0.5+0.5*random()));
+  }
+  return {createClient,createEventParser,reconnectDelay};
+})(typeof module==='object'?require('./desktop-sync'):DesktopSync,
+   typeof module==='object'?require('./model'):Planner);
+if(typeof module==='object')module.exports=CloudSync;
+
+'use strict';
 // Offline Chinese festivals (Gregorian + Lunar via GB/T 33661-2017) and 24 solar terms (UTC+8).
 const Festivals = (() => {
   const RAD = Math.PI / 180;
@@ -1613,11 +1935,11 @@ window.Mobile = (() => {
     if(missingBridge){protectedRead=true;index();return;}
     try{
       saved=native?await native.postMessage({action:'read'}):localStorage.getItem(key);
-      if(saved!==null&&!(native&&saved===''))data=P.validate(JSON.parse(saved));
+      if(saved!==null&&!(native&&saved===''))data=native?P.validate(JSON.parse(saved)):DesktopSync.parse(saved);
     }catch{protectedRead=true;}
     index();
   }
-  async function change(plan,message,{restore=false,undo=false}={}){
+  async function change(plan,message,{restore=false,undo=false,fromCloud=false}={}){
     if(writing){toast('正在保存，请稍后再试');return false;}
     if(missingBridge){toast('无法连接本机存储，请重新载入');return false;}
     if(protectedRead&&!restore){toast('无法读取原数据，请先在设置中恢复备份');return false;}
@@ -1641,13 +1963,19 @@ window.Mobile = (() => {
       toast('未保存，请检查本机空间或存储权限后重试');
       return false;
     }finally{writing=false;}
-    if(undo)undoLog.pop();
+    if(fromCloud){
+      undoLog.length=0;
+      notice.querySelector('button')?.remove();
+    }else if(undo)undoLog.pop();
     else if(!protectedRead){
       undoLog.push(data);
       if(undoLog.length>30)undoLog.shift();
     }
     saved=value;data=next;protectedRead=false;
-    index();Mobile.render();
+    if(!fromCloud)Mobile.sync?.localChange();
+    index();
+    if(fromCloud)Mobile.renderSynced();
+    else Mobile.render();
     if(message)toast(message,!undo&&undoLog.length>0);
     return true;
   }
@@ -1682,10 +2010,10 @@ window.Mobile = (() => {
     if(canUndo)notice.querySelector('button').onclick=undo;
     noticeTimer=setTimeout(()=>notice.hidden=true,canUndo?4000:3100);
   }
-  function sheet({title,html,action='保存',onSubmit,onCancel}){
+  function sheet({title,html,action='保存',onSubmit,onCancel,allowSync=false}){
     if(sheetBox.hidden)returnFocus=document.activeElement;
     notice.hidden=true;
-    activeSheet={onSubmit,onCancel};
+    activeSheet={onSubmit,onCancel,allowSync};
     $('#sheetTitle').textContent=title;
     $('#sheetCancel').textContent=action?'取消':'完成';
     $('#sheetSave').hidden=!action;
@@ -1705,6 +2033,7 @@ window.Mobile = (() => {
     $('#sheetBody').replaceChildren();
     returnFocus?.focus({preventScroll:true});
     returnFocus=null;
+    queueMicrotask(()=>Mobile.sync?.settle());
   }
   async function cancel(){
     const original=activeSheet;
@@ -1741,6 +2070,7 @@ window.Mobile = (() => {
       $('#app').inert=!sheetBox.hidden;
       focus?.focus({preventScroll:true});
       resolve(ok);
+      queueMicrotask(()=>Mobile.sync?.settle());
     });
   }
   $('#confirmOK').onclick=()=>reply?.(true);
@@ -1753,8 +2083,383 @@ window.Mobile = (() => {
   return {$,esc,icon,pretty,short,rangeText,native,missingBridge,state,tasks,groups,history,
     get data(){return data;},get canUndo(){return !!undoLog.length;},
     get locked(){return protectedRead;},get busy(){return writing;},
+    get blocksSyncUpdate(){return writing||!prompt.hidden||(activeSheet&&!activeSheet.allowSync);},
+    currentOnDisk:()=>localStorage.getItem(key)===saved,
     load,change,previous,undo,toggle,defaultTime,toast,sheet,close,confirm};
 })();
+
+'use strict';
+((M,P)=> {
+  if(M.native||M.missingBridge||!/^https?:$/.test(location.protocol))return;
+  const {$}=M;
+  const key='shiyu.planner.v1.cloud';
+  const defaults={enabled:false,serverUrl:'',token:'',syncBase:null,remoteRev:null,
+    dirty:false,lastSyncedAt:null,lastError:'',conflict:null};
+  let state={...defaults};
+  try{state={...defaults,...JSON.parse(localStorage.getItem(key))};}catch{}
+
+  let active=true,operation,pending,timer=null,refreshQueued=false,settingsChanged=false;
+  let stream,ticket,retryTimer,attempt=0;
+  let announced=false,storageError='';
+
+  function serverOrigin(value){
+    const server=new URL(value.trim()||location.origin);
+    if(server.username||server.password||server.pathname!=='/'||server.search||server.hash||
+       (server.origin!==location.origin&&server.protocol!=='https:'))
+      throw new Error('请输入服务器的同源地址或 HTTPS 根地址。');
+    return server.origin;
+  }
+  function available(){
+    return active&&!document.hidden&&navigator.onLine!==false&&state.enabled&&!M.locked&&!settingsChanged;
+  }
+  function update(){
+    M.updateCloudSettings?.();
+  }
+  function save(changes){
+    const next={...state,...changes};
+    try{
+      localStorage.setItem(key,JSON.stringify(next));
+      state=next;
+      storageError='';
+      return true;
+    }catch{
+      storageError='无法保存云同步设置或基准，请检查本机存储空间。';
+      return false;
+    }finally{update();}
+  }
+  function stopEvents(){
+    clearTimeout(retryTimer);
+    retryTimer=null;
+    ticket?.abort();
+    ticket=null;
+    stream?.close();
+    stream=null;
+  }
+  function configure({enabled,serverUrl,token}){
+    if(settingsChanged)return '另一窗口已修改云同步设置，请重新载入此页面。';
+    let origin;
+    try{origin=serverOrigin(serverUrl);}
+    catch(error){return error.message;}
+    token=token.trim();
+    if((enabled&&!token)||/[^\x21-\x7e]|,/.test(token))
+      return '请输入服务器配置的同步密钥（不含空格或逗号）。';
+    if(enabled===state.enabled&&origin===(state.serverUrl||location.origin)&&token===state.token)return '';
+    const reset=origin!==(state.serverUrl||location.origin);
+    const metadata=reset?{...defaults,dirty:!DesktopSync.same(M.data,P.initial())}:{};
+    if(!save({...metadata,enabled,serverUrl:origin,token,lastError:''}))return storageError;
+    operation?.abort();
+    operation=null;
+    pending=null;
+    announced=false;
+    clearTimeout(timer);
+    timer=null;
+    refreshQueued=false;
+    stopEvents();
+    attempt=0;
+    resume();
+    return '';
+  }
+  function errorText(result){
+    if(result.code==='HTTP'){
+      if(result.httpStatus===401||result.httpStatus===403)return '同步密钥未通过验证，请检查后重试。';
+      if(result.httpStatus===413)return '日程超过同步服务器的大小限制。';
+      return '服务器返回错误（HTTP '+result.httpStatus+'）。';
+    }
+    if(result.code==='RetryLimit')return '云端正在连续更新，请稍后重试。';
+    if(result.code==='InvalidState'||result.code==='InvalidResponse')return '同步版本信息无效，请检查服务器。';
+    if(navigator.onLine===false)return '';
+    return '无法连接同步服务器，请检查网络和服务器地址。';
+  }
+  function record(result){
+    if(result.code==='Conflict'||result.code==='Incompatible'){
+      announced=false;
+      save({lastError:'',conflict:{code:result.code,rev:result.remoteRev??null}});
+    }else save({lastError:errorText(result)});
+    update();
+  }
+  function schedule(delay=0,refresh=false){
+    refreshQueued ||= refresh;
+    clearTimeout(timer);
+    if(available()&&!state.conflict)timer=setTimeout(run,delay);
+    update();
+  }
+  function localChange(){
+    if(settingsChanged)return;
+    save({dirty:true});
+    if(state.enabled)schedule(300);
+  }
+  function createClient(){
+    return CloudSync.createClient({baseUrl:state.serverUrl||location.origin,token:state.token});
+  }
+  function currentOnDisk(){
+    if(M.currentOnDisk())return true;
+    save({lastError:'另一窗口已保存日程，请重新载入此页面再同步。'});
+    return false;
+  }
+  // Keep the checked plan and its ETag together. Rebase edits made while the
+  // request was in flight, including the contents of a sheet saved afterwards.
+  async function apply({draft,result},controller){
+    const latest=M.data;
+    let next=result.plan;
+    if(DesktopSync.same(draft,result.plan))next=latest;
+    else if(result.plan&&latest!==draft){
+      try{next=DesktopSync.merge(draft,latest,result.plan);}
+      catch(error){
+        record({code:error instanceof DesktopSync.Incompatible?'Incompatible':'Conflict',remoteRev:result.rev});
+        return;
+      }
+    }
+    if(next&&!DesktopSync.same(latest,next)){
+      if(!await M.change(next,'',{fromCloud:true})){
+        save({lastError:'云端日程尚未保存到手机，请检查本机存储后重试。'});
+        return;
+      }
+    }
+    if(controller.signal.aborted)return;
+    const base=result.rev===null?null:result.plan;
+    const dirty=!DesktopSync.same(M.data,base??P.initial());
+    save({syncBase:base,remoteRev:result.rev,dirty,lastSyncedAt:new Date().toISOString(),
+      lastError:'',conflict:null});
+    if(dirty)schedule(300);
+  }
+  async function run(){
+    timer=null;
+    if(operation||pending||!available()||state.conflict||!currentOnDisk())return;
+    const refresh=refreshQueued;
+    refreshQueued=false;
+    const draft=M.data;
+    await withOperation(async(controller,signal)=>{
+      const client=createClient();
+      const {syncBase:base,remoteRev:baseRev}=state;
+      // Phase 1 normally sends a dirty draft straight to CAS. A foreground
+      // refresh also checks the exact cached ETag before sending edits.
+      if(refresh&&base&&!DesktopSync.same(draft,base)){
+        const checked=await client.sync({base,baseRev,signal});
+        if(controller.signal.aborted)return;
+        if(!checked.ok){record(checked);return;}
+      }
+      const result=await client.sync({base,baseRev,local:draft,signal});
+      if(controller.signal.aborted)return;
+      if(!result.ok){record(result);return;}
+      if(M.blocksSyncUpdate&&!DesktopSync.same(draft,result.plan))pending={draft,result};
+      else if(currentOnDisk())await apply({draft,result},controller);
+    });
+  }
+  async function withOperation(work){
+    const controller=new AbortController();
+    operation=controller;
+    const timeout=setTimeout(()=>controller.abort('timeout'),12000);
+    update();
+    try{await work(controller,controller.signal);}
+    catch(error){
+      if(!controller.signal.aborted)
+        record(error instanceof DesktopSync.Incompatible?{code:'Incompatible',remoteRev:state.conflict?.rev}:{code:'SyncError'});
+    }finally{
+      clearTimeout(timeout);
+      if(operation===controller){
+        operation=null;
+        if(controller.signal.reason==='timeout')save({lastError:'连接超时，请稍后重试。'});
+        settle();
+      }
+    }
+  }
+  function settle(){
+    update();
+    if(settingsChanged||operation||document.hidden||M.blocksSyncUpdate)return;
+    if(state.conflict){
+      if(state.enabled&&!announced)showConflict();
+      return;
+    }
+    if(pending){
+      const outcome=pending;
+      pending=null;
+      if(currentOnDisk())void withOperation(controller=>apply(outcome,controller));
+      return;
+    }
+    if(refreshQueued&&timer===null)schedule();
+  }
+  function reconnect(){
+    if(available())retryTimer=setTimeout(()=>{
+      retryTimer=null;
+      void connect();
+    },CloudSync.reconnectDelay(attempt++));
+  }
+  async function connect(){
+    if(!available()||stream||ticket||retryTimer)return;
+    const controller=new AbortController();
+    ticket=controller;
+    const timeout=setTimeout(()=>{
+      controller.abort();
+      if(ticket===controller){ticket=null;reconnect();}
+    },12000);
+    try{
+      const url=await createClient().eventSourceUrl({signal:controller.signal});
+      if(controller.signal.aborted||!available())return;
+      const source=new EventSource(url);
+      stream=source;
+      let openedAt;
+      source.onopen=()=>{
+        openedAt=Date.now();
+        // Catch writes between the foreground GET and stream registration.
+        schedule(0,true);
+      };
+      source.addEventListener('plan_updated',event=>{
+        let rev;
+        try{({rev}=JSON.parse(event.data));}catch{return;}
+        attempt=0;
+        if(typeof rev==='string'&&rev!==state.remoteRev)schedule(100);
+      });
+      source.onerror=()=>{
+        source.close();
+        if(stream!==source)return;
+        stream=null;
+        if(Date.now()-openedAt>=15000)attempt=0;
+        reconnect();
+      };
+    }catch{
+      if(!controller.signal.aborted)reconnect();
+    }finally{
+      clearTimeout(timeout);
+      if(ticket===controller)ticket=null;
+    }
+  }
+  function resume(){
+    if(available()){
+      // Give a new stream a short head start so the first pull also covers
+      // its registration window. The check still runs if the stream is slow.
+      schedule(stream?.readyState===EventSource.OPEN?0:200,true);
+      void connect();
+    }
+    settle();
+  }
+  function pause(){
+    stopEvents();
+    clearTimeout(timer);
+    timer=null;
+    update();
+  }
+  function start(){
+    // The plan is saved before its dirty bit. A reload after a partial save can
+    // recover the pending edit by comparing the plan with the last synced base.
+    if(state.enabled&&!M.locked){
+      const dirty=!DesktopSync.same(M.data,state.syncBase??P.initial());
+      if(dirty!==state.dirty)save({dirty});
+    }
+    window.addEventListener('online',resume);
+    window.addEventListener('offline',pause);
+    window.addEventListener('pageshow',()=>{active=true;resume();});
+    window.addEventListener('pagehide',()=>{active=false;pause();});
+    window.addEventListener('storage',event=>{
+      if(event.key!==key&&event.key!==null)return;
+      let current;
+      try{current=JSON.parse(event.newValue);}catch{}
+      if(['enabled','serverUrl','token'].every(field=>(current??defaults)[field]===state[field]))return;
+      settingsChanged=true;
+      operation?.abort();
+      operation=null;
+      pending=null;
+      if(dialog.open)dialog.close();
+      pause();
+    });
+    document.addEventListener('visibilitychange',()=>document.hidden?pause():resume());
+    resume();
+  }
+  const dialog=$('#cloudConflict');
+  function showConflict(){
+    if(settingsChanged||!state.enabled||!state.conflict||M.blocksSyncUpdate||dialog.open)return;
+    announced=true;
+    $('#cloudConflictNote').textContent=state.conflict.code==='Incompatible'
+      ?'云端日程含有此版本无法读取的数据。请更新 Meridian 后再尝试采用云端，或选择用手机日程替换云端。'
+      :'手机与云端的修改无法自动合并。请选择要保留的日程。备份会导出当前手机上的内容。';
+    $('#cloudConflictError').hidden=true;
+    dialog.showModal();
+  }
+  async function resolveConflict(useRemote){
+    if(!available()||!state.conflict||operation||!currentOnDisk()){
+      showResolutionError(state.lastError||'请联网后再处理云同步冲突。');
+      return;
+    }
+    const draft=M.data;
+    const conflict=state.conflict;
+    const buttons=dialog.querySelectorAll('button');
+    buttons.forEach(button=>button.disabled=true);
+    $('#cloudConflictError').hidden=true;
+    await withOperation(async(controller,signal)=>{
+      let result;
+      if(useRemote){
+        result=await createClient().sync({signal});
+        if(result.ok&&!result.plan){
+          showResolutionError('云端暂无日程。可以保留手机日程并上传。');
+          return;
+        }
+      }else{
+        // An explicit replacement still uses CAS, even if this client cannot
+        // parse the cloud plan. A new revision requires a new confirmation.
+        const match=conflict.rev;
+        const response=await fetch((state.serverUrl||location.origin)+'/api/plan',{
+          method:'PUT',signal,cache:'no-store',credentials:'omit',redirect:'error',
+          headers:{Authorization:'Bearer '+state.token,'Content-Type':'application/json',
+            ...(match===null?{'If-None-Match':'*'}:{'If-Match':match})},
+          body:JSON.stringify(draft)
+        });
+        const rev=response.headers.get('ETag');
+        const validRev=/^"[\x21\x23-\x7e]+"$/.test(rev||'');
+        if(response.status===404||(response.status===409&&validRev)){
+          save({conflict:{code:conflict.code,rev:response.status===404?null:rev}});
+          showResolutionError('云端日程在处理期间有更新，请重新选择。');
+          return;
+        }
+        result=response.status===200
+          ?(validRev?{ok:true,plan:draft,rev}:{code:'InvalidResponse'})
+          :{code:'HTTP',httpStatus:response.status};
+      }
+      if(controller.signal.aborted)return;
+      if(!result.ok){
+        if(result.code==='Incompatible'){
+          record(result);
+          showResolutionError('请更新 Meridian 后再采用这份云端日程。');
+        }else showResolutionError(errorText(result));
+        return;
+      }
+      if(currentOnDisk())await apply({draft,result},controller);
+      if(!state.conflict){
+        dialog.close();
+        resume();
+      }else showResolutionError(storageError||state.lastError);
+    });
+    buttons.forEach(button=>button.disabled=false);
+    if(state.lastError&&dialog.open&&$('#cloudConflictError').hidden)showResolutionError(state.lastError);
+  }
+  function showResolutionError(message){
+    const element=$('#cloudConflictError');
+    element.textContent=message;
+    element.hidden=false;
+  }
+  $('#cloudLater').onclick=()=>dialog.close();
+  $('#cloudExport').onclick=()=>M.exportFile();
+  $('#cloudUseRemote').onclick=()=>resolveConflict(true);
+  $('#cloudKeepLocal').onclick=()=>resolveConflict(false);
+  dialog.addEventListener('keydown',event=>{if(event.key==='Escape')event.stopPropagation();});
+  dialog.addEventListener('cancel',event=>{if(operation)event.preventDefault();});
+  dialog.addEventListener('close',()=>{announced=true;});
+
+  M.sync={start,configure,localChange,settle,resume,showConflict,
+    get settings(){return {enabled:state.enabled,serverUrl:state.serverUrl||location.origin,token:state.token};},
+    get status(){
+      if(storageError)return {kind:'error',text:storageError};
+      if(settingsChanged)return {kind:'error',text:'另一窗口已修改云同步设置，请重新载入此页面。'};
+      if(!state.enabled)return {kind:'off',text:'云同步未启用'};
+      if(M.locked)return {kind:'error',text:'手机日程读取失败，请恢复备份后再同步。'};
+      if(state.conflict)return {kind:'conflict',text:'冲突待处理'};
+      if(navigator.onLine===false)return {kind:'offline',text:state.dirty?'离线待同步':'当前离线'};
+      if(operation)return {kind:'working',text:'同步中…'};
+      if(state.lastError)return {kind:'error',text:state.lastError};
+      if(pending)return {kind:'pending',text:'云端有更新，关闭当前编辑后应用。'};
+      if(state.dirty||!state.lastSyncedAt)return {kind:'pending',text:'待同步'};
+      return {kind:'ready',text:'已同步 · '+new Date(state.lastSyncedAt).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'})};
+    }
+  };
+})(Mobile,Planner);
 
 'use strict';
 ((M,P)=>{
@@ -2181,16 +2886,84 @@ window.Mobile = (() => {
   const option=(key,value,name)=>`<option value="${key}" ${key===value?'selected':''}>${esc(name)}</option>`;
   const row=(action,label,glyph,disabled=false)=>`<button type="button" data-action="${action}" ${disabled?'disabled':''}>${icon(glyph)}<span>${label}</span>${icon('ChevronRight',17)}</button>`;
   const pref=(title,key,dict)=>`<label><span>${title}</span><select aria-label="${title}" data-pref="${key}">${Object.entries(dict).map(([k,v])=>option(k,String(key==='doneStyle'?P.doneStyle(M.data):M.data[key]),v)).join('')}</select></label>`;
+  const localCount=()=>`本机数据 · ${M.data.tasks.length} 件事项${M.data.markers?.length?' · '+M.data.markers.length+' 个时间点':''}`;
 
+  function cloudSettings(){
+    return `<section class="cloud-settings" aria-labelledby="cloudHeading">
+      <h2 id="cloudHeading">${icon('CloudCheck',21)}云同步</h2>
+      <label class="cloud-toggle"><span>启用云同步</span><input id="cloudEnabled" type="checkbox"></label>
+      <label class="cloud-field">服务器地址<input id="cloudServer" type="url" inputmode="url" autocapitalize="off" spellcheck="false"></label>
+      <label class="cloud-field">同步密钥<input id="cloudToken" type="password" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+      <p class="cloud-note">同步密钥仅存于此设备。跨域 HTTPS 服务器需允许此页面访问，并公开 ETag 响应头。</p>
+      <p id="cloudConfigError" class="cloud-note" role="status" hidden></p>
+      <div class="cloud-footer">
+        <p id="cloudStatus" role="status"></p>
+        <button id="cloudNow" type="button">立即同步</button>
+        <button id="cloudReview" type="button" hidden>查看冲突</button>
+      </div>
+    </section>`;
+  }
+  function updateCloudSettings(){
+    const status=$('#cloudStatus');
+    const sync=M.sync?.status;
+    $('#settings').classList.toggle('has-cloud-conflict',sync?.kind==='conflict');
+    if(!status||!sync)return;
+    status.dataset.kind=sync.kind;
+    if(status.textContent!==sync.text)status.textContent=sync.text;
+    $('#cloudReview').hidden=sync.kind!=='conflict';
+    $('#cloudNow').hidden=sync.kind==='conflict';
+    $('#cloudNow').disabled=!M.sync.settings.enabled||M.locked||sync.kind==='working';
+    $('#cloudEnabled').disabled=M.locked;
+  }
+  function wireCloudSettings(){
+    const toggle=$('#cloudEnabled'),server=$('#cloudServer'),token=$('#cloudToken');
+    const saved=M.sync.settings, error=$('#cloudConfigError');
+    server.value=saved.serverUrl;
+    token.value=saved.token;
+    toggle.checked=saved.enabled;
+    function save(){
+      const message=M.sync.configure({enabled:toggle.checked,serverUrl:server.value,token:token.value});
+      error.textContent=message;
+      error.hidden=!message;
+      toggle.checked=M.sync.settings.enabled;
+      if(!message)server.value=M.sync.settings.serverUrl;
+      updateCloudSettings();
+      return !message;
+    }
+    const applyFields=()=>{
+      if(M.sync.settings.enabled){
+        // Keep active credentials stable until the user requests a sync.
+        error.textContent='点「立即同步」应用新的服务器地址或密钥。';
+        error.hidden=false;
+      }else save();
+    };
+    toggle.onchange=save;
+    server.onchange=token.onchange=applyFields;
+    $('#cloudNow').onclick=()=>{if(save())M.sync.resume();};
+    $('#cloudReview').onclick=()=>M.sync.showConflict();
+    updateCloudSettings();
+  }
+  function refreshSettingsPlan(){
+    if(!$('#settingsPlanCount'))return;
+    for(const field of document.querySelectorAll('#sheetBody [data-pref]'))
+      field.value=field.dataset.pref==='doneStyle'?P.doneStyle(M.data):M.data[field.dataset.pref];
+    const calendar=AcademicWeeks.resolveCalendar(M.data);
+    $('#showOverdue').checked=M.data.showOverdue;
+    $('#academicEnabled').checked=calendar.enabled;
+    $('[data-action="academic"] span').textContent='校历学期设置（'+calendar.terms.length+'）';
+    $('[data-action="undo"]').disabled=!M.canUndo;
+    $('#settingsPlanCount').textContent=localCount();
+  }
   function settings(){
     const cal=AcademicWeeks.resolveCalendar(M.data);
-    const form=sheet({title:'设置与备份',action:'',html:`
+    const form=sheet({title:'设置与备份',action:'',allowSync:true,html:`
       ${M.webApp ? `<section class="web-settings">
         <p class="web-status" id="webStatus" role="status"></p>
-        ${M.webApp.standalone ? '' : `<p>${M.webApp.steps}。若提示登录，请使用同一 ChatGPT 账号。</p>
-          <p>Safari 与主屏幕可能分开存储。请联网从主屏幕打开「Meridian」，确认离线就绪后再记录事项或导入备份。</p>`}
+        ${M.webApp.standalone ? '' : `<p>${M.webApp.steps}。</p>
+          <p>Safari 与主屏幕的 Meridian 可能各自保存日程。请从常用入口打开，并在联网时确认离线已就绪。</p>`}
         <button type="button" data-action="retryOffline" hidden>重新检查离线状态</button>
       </section>` : ''}
+      ${M.sync?cloudSettings():''}
       <p class="menu-label">我的手帐</p>
       <div class="menu">
         ${row('groups','编辑分组','NotebookTabs',M.locked)}
@@ -2205,16 +2978,17 @@ window.Mobile = (() => {
         <label><span>显示校历周数</span><input type="checkbox" id="academicEnabled" ${cal.enabled?'checked':''}></label>
         ${row('academic','校历学期设置（'+cal.terms.length+'）','CalendarRange',M.locked)}
       </div>
-      <p class="menu-label">本机数据 · ${M.data.tasks.length} 件事项${M.data.markers?.length?' · '+M.data.markers.length+' 个时间点':''}</p>
+      <p id="settingsPlanCount" class="menu-label">${localCount()}</p>
       <div class="menu">
         ${row('export','导出 JSON 备份','Download',M.locked)}
         ${row('import','导入备份','Upload')}
         ${row('previous','恢复上一次保存','History')}
       </div>
       <p class="menu-note">${M.locked?'读取失败，已停止自动保存。请恢复上一版或导入备份。':
-        '数据仅保存在'+(native?'这台 iPhone 的应用中':M.webApp?.standalone?'当前主屏幕 App 中':'当前浏览器中')+'。可通过 JSON 备份和电脑版互相转移，导入将替换现有数据。'}</p>
+        '日程会自动保存到'+(native?'这台 iPhone 的应用中':M.webApp?.standalone?'当前主屏幕 App':'当前浏览器')+'。可通过 JSON 备份和电脑版互相转移，导入将替换现有数据。'}</p>
       <p class="menu-note">每天从 06:00 开始，到次日 06:00 结束。时间到了，未标记的事项仍会保留。</p>`});
     M.webApp?.refresh();
+    if(M.sync)wireCloudSettings();
     for(const field of form.querySelectorAll('[data-pref],#showOverdue')){
       field.disabled=M.locked;
       field.onchange=async()=>{
@@ -2424,7 +3198,7 @@ window.Mobile = (() => {
       if(await M.change({...M.data,academicCalendar:next},'已删除校历区间'))back();
     };
   }
-  Object.assign(M,{settings,manageGroups,manageAcademic});
+  Object.assign(M,{settings,manageGroups,manageAcademic,updateCloudSettings,refreshSettingsPlan,exportFile});
 })(Mobile,Planner);
 
 // Task and shared-session editing for the phone. Drafts stay in the sheet until Save.
@@ -3025,7 +3799,20 @@ window.Mobile = (() => {
   function openNew(schedule){
     editTask({day:S.day,start:schedule?M.defaultTime():undefined});
   }
-  Object.assign(M,{render,goDay,locate});
+  function renderSynced(){
+    const search=$('#search');
+    const selection=search===document.activeElement&&[search.selectionStart,search.selectionEnd];
+    const scroller=$('#timeScroll');
+    const left=scroller?.scrollLeft||0;
+    render();
+    if(scroller&&$('#timeScroll'))$('#timeScroll').scrollLeft=left;
+    if(selection){
+      $('#search').focus({preventScroll:true});
+      $('#search').setSelectionRange(...selection);
+    }
+    M.refreshSettingsPlan();
+  }
+  Object.assign(M,{render,renderSynced,goDay,locate});
   for(const [name,glyph] of Object.entries({agenda:'CalendarDays',tasks:'ListTodo',all:'NotebookTabs'})){
     const b=$('[data-tab="'+name+'"]');
     b.innerHTML=icon(glyph,23)+b.textContent;
@@ -3216,6 +4003,7 @@ window.Mobile = (() => {
     setInterval(tick,15000);
     document.addEventListener('visibilitychange',tick);
     if(!M.native&&!M.missingBridge&&/^https?:$/.test(location.protocol))setupWebApp();
+    M.sync?.start();
   }
   start();
 })(Mobile,Planner);

@@ -1,0 +1,52 @@
+.cloud-settings{
+  margin-bottom:16px;padding:14px;background:var(--surface);
+  border:1px solid var(--line);border-radius:16px;display:grid;gap:10px
+}
+.cloud-settings h2{display:flex;align-items:center;gap:8px;font-size:19px}
+.cloud-settings h2 svg{color:var(--accent)}
+.cloud-toggle{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  min-height:36px;border-bottom:1px solid var(--line)
+}
+.cloud-toggle input{width:20px;height:20px;accent-color:var(--accent)}
+.cloud-field{display:grid;gap:4px;font-size:13px;color:var(--muted);min-width:0}
+.cloud-field input{
+  width:100%;padding:8px 10px;min-height:42px;border:1px solid var(--line);
+  border-radius:9px;background:var(--paper);color:var(--ink)
+}
+.cloud-field input:focus{outline:2px solid var(--accent);outline-offset:-1px}
+.cloud-note{font-size:12px;color:var(--muted);line-height:1.55}
+#cloudConfigError,#cloudConflictError{color:var(--danger)}
+.cloud-footer{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
+#cloudStatus{font-size:13px;color:var(--muted);overflow-wrap:anywhere}
+#cloudStatus[data-kind=ready]{color:var(--green)}
+#cloudStatus[data-kind=conflict],#cloudStatus[data-kind=error]{color:var(--danger)}
+.cloud-footer button{
+  min-height:44px;padding:0 11px;background:var(--tint);border-radius:9px;
+  color:var(--accent);font-size:14px;font-weight:600;flex:none
+}
+#settings.has-cloud-conflict{position:relative;color:var(--danger)}
+#settings.has-cloud-conflict::after{
+  content:'';position:absolute;top:8px;right:9px;width:7px;height:7px;
+  background:var(--danger);border-radius:50%
+}
+#cloudConflict{
+  position:fixed;inset:auto 0 0;width:min(100vw,660px);max-width:100%;
+  max-height:calc(100% - var(--top));overflow:auto;overscroll-behavior:contain;
+  padding:16px max(18px,env(safe-area-inset-right)) calc(18px + var(--bottom)) max(18px,env(safe-area-inset-left));
+  border:0;border-radius:23px 23px 0 0;background:var(--paper);color:var(--ink)
+}
+#cloudConflict::backdrop{background:#2d241f65}
+.cloud-conflict-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.cloud-conflict-head h2{font-size:23px}
+.cloud-conflict-head button{color:var(--muted);min-height:44px;padding-inline:4px;flex:none}
+#cloudConflict p{margin-top:5px;font-size:14px;color:var(--muted);line-height:1.65}
+#cloudConflict #cloudConflictError{color:var(--danger)}
+.cloud-choices{
+  display:grid;overflow:hidden;margin-top:14px;background:var(--surface);
+  border:1px solid var(--line);border-radius:12px
+}
+.cloud-choices button{min-height:46px;padding:8px 12px;text-align:left;font-weight:560}
+.cloud-choices button+button{border-top:1px solid var(--line)}
+#cloudExport{color:var(--accent)}
+#cloudKeepLocal{color:var(--danger)}
