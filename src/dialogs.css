@@ -146,6 +146,7 @@ dialog p{font-size:14px;line-height:1.8;color:#52676e;overflow-wrap:anywhere}
 .done-swatch path{fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
 .done-swatch.slash{border-radius:3px;border:1px solid #12895744;background:repeating-linear-gradient(45deg,#12895773 0 2.5px,transparent 2.5px 6px)}
 #settings{width:524px}
+#settings .settings-version{margin:14px 0 0;color:var(--ink-soft,var(--muted));font-size:12px;line-height:1.5;text-align:center}
 .academic-field{border-top:1px solid var(--line);margin-top:10px;padding-top:6px}
 .academic-head{padding:7px 0}
 .academic-switch-label{cursor:pointer}

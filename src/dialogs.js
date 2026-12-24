@@ -531,6 +531,7 @@ function promptCloudConflict(){
 }
 function openSettings(options){
   const el=$('#settings');
+  const version=$('meta[name="meridian-version"]')?.content;
   const style=doneStyle(data);
   let editorOpen=options?.expandAcademic===true;
   const cal=AcademicWeeks.resolveCalendar(data);
@@ -573,7 +574,8 @@ function openSettings(options){
     ${saveFailure?'<p class="danger">'+esc(saveFailure)+'</p>':''}
     <div class="backup"><button class="secondary" id="export">${icon('Download',16)}导出备份</button>
     <button class="secondary" id="import">${icon('Upload',16)}导入备份</button></div></div>
-    <div class="actions"><button class="primary" data-close>完成</button></div>`;
+    <div class="actions"><button class="primary" data-close>完成</button></div>
+    <p class="settings-version">Meridian${version?' v'+esc(version):''}</p>`;
   function renderAcademic(){
     const current=AcademicWeeks.resolveCalendar(data);
     $('#academicEnabled',el).checked=current.enabled;

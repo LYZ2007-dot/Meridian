@@ -81,6 +81,7 @@
   }
   function settings(){
     const cal=AcademicWeeks.resolveCalendar(M.data);
+    const version=$('meta[name="meridian-version"]')?.content;
     const form=sheet({title:'设置与备份',action:'',allowSync:true,html:`
       ${M.webApp ? `<section class="web-settings">
         <p class="web-status" id="webStatus" role="status"></p>
@@ -111,7 +112,8 @@
       </div>
       <p class="menu-note">${M.locked?'读取失败，已停止自动保存。请恢复上一版或导入备份。':
         '日程会自动保存到'+(native?'这台 iPhone 的应用中':M.webApp?.standalone?'当前主屏幕 App':'当前浏览器')+'。可通过 JSON 备份和电脑版互相转移，导入将替换现有数据。'}</p>
-      <p class="menu-note">每天从 06:00 开始，到次日 06:00 结束。时间到了，未标记的事项仍会保留。</p>`});
+      <p class="menu-note">每天从 06:00 开始，到次日 06:00 结束。时间到了，未标记的事项仍会保留。</p>
+      <p class="settings-version">Meridian${version?' v'+esc(version):''}</p>`});
     M.webApp?.refresh();
     if(M.sync)wireCloudSettings();
     for(const field of form.querySelectorAll('[data-pref],#showOverdue')){

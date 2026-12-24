@@ -47,6 +47,7 @@
 .filters [aria-pressed=true]{background:var(--tint);color:var(--accent);font-weight:600}
 /* Preferences */
 .menu-label,.menu-note{margin:5px 10px 10px;color:var(--muted);font-size:13px;line-height:1.65}
+.settings-version{margin:16px 0 0;color:var(--muted);font-size:12px;line-height:1.5;text-align:center;overflow-wrap:anywhere}
 .menu{background:var(--surface);border-radius:16px;padding:0 14px;margin-bottom:18px}
 .menu>*{display:flex;align-items:center;gap:10px;min-height:51px;width:100%;text-align:left}
 .menu>*+*{border-top:1px solid var(--line)}

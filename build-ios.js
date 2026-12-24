@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const {version} = require('./mcp/package.json');
 const iosWeb = path.join(__dirname,'ios/Zhaomu/Web');
 const dir = process.argv[2]?path.resolve(process.argv[2]):iosWeb;
 const read = name => fs.readFileSync(path.join(__dirname,name),'utf8');
@@ -14,6 +15,7 @@ const js = join(['src/icons.js','src/academic-weeks.js','src/model.js','src/desk
 const html = read('mobile/index.html')
   .replace('/*STYLES*/',()=>css)
   .replace('/*SCRIPTS*/',()=>js)
+  .replace('<!--APP_VERSION-->',()=>`<meta name="meridian-version" content="${version}">`)
   .replace('</html>',()=> '\n<!--\n'+read('src/LICENSE-lucide.txt').replaceAll('--','==')+'\n-->\n</html>');
 fs.mkdirSync(dir,{recursive:true});
 const icons=['icon-180.png','icon-192.png','icon-512.png'];
@@ -21,8 +23,8 @@ if(dir!==iosWeb)for(const name of icons)fs.copyFileSync(path.join(iosWeb,name),p
 fs.writeFileSync(path.join(dir,'index.html'),html);
 fs.writeFileSync(path.join(dir,'manifest.webmanifest'),read('mobile/manifest.webmanifest'));
 const sw=read('mobile/sw.js');
-const version=crypto.createHash('sha256').update(sw);
+const cacheHash=crypto.createHash('sha256').update(sw);
 for(const name of ['index.html','manifest.webmanifest',...icons])
-  version.update(fs.readFileSync(path.join(dir,name)));
-fs.writeFileSync(path.join(dir,'sw.js'),sw.replace('BUILD_ID',version.digest('hex').slice(0,16)));
+  cacheHash.update(fs.readFileSync(path.join(dir,name)));
+fs.writeFileSync(path.join(dir,'sw.js'),sw.replace('BUILD_ID',cacheHash.digest('hex').slice(0,16)));
 console.log((dir===iosWeb?'Meridian iOS · ':'Meridian Web · ')+path.join(dir,'index.html'));
