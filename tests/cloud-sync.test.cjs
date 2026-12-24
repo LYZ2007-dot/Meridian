@@ -23,6 +23,66 @@ const put = (request,plan,rev)=>request('/api/plan',{
   method:'PUT',headers:{...auth,...(rev?{'If-Match':rev}:{'If-None-Match':'*'})},body:JSON.stringify(plan)
 });
 
+test('broken SSE controllers release slots on PUT and heartbeat without interrupting healthy streams',async t=>{
+  const {createPlanService}=await import('../sync-server/src/protocol.js');
+  let plan;
+  const service=createPlanService({read:()=>plan,write:value=>{plan=value;}});
+  const request=(url,init)=>service.fetch(new Request('https://fixture.invalid'+url,init));
+  const timers=new Set(),controllers=[];
+  t.mock.method(globalThis,'setInterval',(callback,ms)=>{
+    assert.equal(ms,15000);
+    timers.add(callback);
+    return callback;
+  });
+  t.mock.method(globalThis,'clearInterval',callback=>timers.delete(callback));
+  const enqueue=ReadableStreamDefaultController.prototype.enqueue;
+  t.mock.method(ReadableStreamDefaultController.prototype,'enqueue',function(value){
+    if(new TextDecoder().decode(value).startsWith(': connected'))controllers.push(this);
+    return enqueue.call(this,value);
+  });
+  for(let i=0;i<3;i++)await request('/api/events');
+  const healthy=(await request('/api/events')).body.getReader();
+  await healthy.read();
+  controllers[0].error();
+  controllers[1].enqueue=()=>{throw Error('peer reset');};
+  for(let i=0;i<2;i++){
+    const response=await put(request,initial(task('edit'+i)),plan?.rev);
+    assert.equal(response.status,200);
+    assert.ok(new TextDecoder().decode((await healthy.read()).value).includes(JSON.stringify(plan.rev)));
+  }
+  assert.equal(timers.size,2);
+  controllers[2].enqueue=()=>{throw Error('peer reset during heartbeat');};
+  for(const beat of [...timers])beat();
+  assert.equal(timers.size,1);
+  assert.match(new TextDecoder().decode((await healthy.read()).value),/: heartbeat/);
+  await healthy.cancel();
+  for(let i=0;i<32;i++)assert.equal((await request('/api/events')).status,200);
+  assert.equal((await request('/api/events')).status,503);
+  for(const controller of controllers.slice(4))controller.error();
+  for(const beat of [...timers])beat();
+  assert.equal(timers.size,0);
+});
+
+test('ticket validation allows five seconds of edge skew and still enforces expiration',async t=>{
+  const {route}=await import('../sync-server/src/protocol.js');
+  let clock=1700000000000;
+  t.mock.method(Date,'now',()=>clock);
+  const request=(path,headers)=>route(new Request('https://fixture.invalid/api/events'+path,{headers}),
+    {token,timingSafeEqual,dispatch:()=>new Response('ok')});
+  const {ticket}=await (await request('',{...auth,Accept:'application/json'})).json();
+  for(const [offset,status] of [[-3,200],[-5,200],[-6,401],[29,200],[30,401]]){
+    clock=1700000000000+offset*1000;
+    assert.equal((await request('?ticket='+ticket)).status,status);
+  }
+});
+
+test('malformed responses are distinct from future plans',async()=>{
+  for(const body of ['{',JSON.stringify({...initial(),version:2})]){
+    const client=CloudSync.createClient({token,fetchImpl:async()=>new Response(body,{headers:{ETag:'"r1"'}})});
+    assert.equal((await client.sync()).code,body==='{'?'InvalidResponse':'Incompatible');
+  }
+});
+
 async function fixture(t) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(),'meridian-sync-'));
   const assetsDir = path.join(root,'public');

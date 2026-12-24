@@ -1,5 +1,7 @@
 # Meridian 云同步服务
 
+Workers Free 的 [Durable Objects 运行时长额度](https://developers.cloudflare.com/durable-objects/platform/pricing/)为每个账号每日 **13,000 GB-s**，UTC 00:00 重置。SSE 长连接与定时心跳会让对象保持活跃。按每个对象 128 MiB 计算，一个对象全天活跃约消耗 10,800 GB-s。建议避免同一免费账号下同时运行其他高活跃对象，以免超额导致同步失败。Windows 窗口连续最小化 1 分钟后会暂停 SSE，恢复时立即检查更新并重连。
+
 每个部署保存一份个人计划，供 Windows 版、手机 PWA 和 [Muse MCP](../mcp/README.md) 共用。云同步默认关闭。部署后，在 Windows 版填入服务的 HTTPS 根地址，在同源 PWA 中保留默认地址。两端输入同一同步密钥并分别启用。首次同步前建议分别导出备份。
 
 ## 在 Cloudflare 上部署
@@ -75,9 +77,9 @@ docker run --rm -p 127.0.0.1:8787:8787 -e SYNC_TOKEN -e HOST=0.0.0.0 \
 | `PUT /api/plan` | 正常更新发送 `If-Match`，首次初始化发送 `If-None-Match: *`。写入成功返回无正文的 `200` 和新 `ETag`。旧修订或已有计划时再次初始化返回 `409`、当前 `ETag` 和当前计划 JSON。对空库提交旧修订返回 `404` |
 | `GET /api/events` | `200 text/event-stream`。初次连接和每 15 秒发送一条 SSE 注释。每次成功写入广播 `plan_updated`，事件 JSON 只含 `rev` 和 UTC `updatedAt` |
 
-计划读写和 SSE 默认用 `Authorization: Bearer <token>`。服务端将密钥散列成固定长度再做常量时间比较。JavaScript 和 C# 可使用带 Bearer 头的流式请求。原生 `EventSource` 可先用 Bearer 和 `Accept: application/json` 请求同一 `/api/events`，取得有效期 30 秒的签名票据，再打开 `/api/events?ticket=…`。票据仅用于建立事件流，在有效期内可重复使用。连接断开后由调用方申请新票据。服务端最多保留 32 个并发事件流。
+计划读写和 SSE 默认用 `Authorization: Bearer <token>`。服务端将密钥散列成固定长度再做常量时间比较。JavaScript 和 C# 可使用带 Bearer 头的流式请求。原生 `EventSource` 可先用 Bearer 和 `Accept: application/json` 请求同一 `/api/events`，取得有效期 30 秒的签名票据，再打开 `/api/events?ticket=…`。票据仅用于建立事件流，在有效期内可重复使用。验票时允许签发节点的时钟快 5 秒，过期时间不延长。连接断开后由调用方申请新票据。手机 PWA 与桌面端在申请票据或建立事件流时收到 `401` 或 `403` 会停止自动重连，可修改密钥或点击「立即同步」恢复。服务端最多保留 32 个并发事件流。
 
-修订号包含存储实例标识和单调递增序号。客户端把它当作不透明字符串，原样保留双引号。SSE 的 `rev` 值与 `ETag` 原文一致。事件流是变更通知，建立或重连后应发一次条件 GET 补齐断线间的变化。
+修订号包含存储实例标识和单调递增序号。客户端把它当作不透明字符串，原样保留双引号。SSE 的 `rev` 值与 `ETag` 原文一致。事件流是变更通知，建立或重连后通过条件 GET 补齐断线间的变化。如本机已有基线且存在未上传的修改，可直接发条件 PUT，在 `409` 时合并。
 
 服务端验证 UTF-8 和 JSON，保留计划原文，允许未来版本上传。请求体上限为 2 MiB，超限是 `413`。缺少写入前置条件是 `428`，JSON 或条件格式非法是 `400`，鉴权失败是 `401`。计划读取、写入、SSE 和错误响应都带 `Cache-Control: no-store`。含 ETag 的响应和事件流还带 `no-transform`，保护修订号与即时传输。Cloudflare 通过 SQLite 提交记录，Node 在私有目录先写临时文件，再原子替换持久快照。两种后端按到达存储队列的顺序执行比对和写入。 [Cloudflare 压缩说明](https://developers.cloudflare.com/speed/optimization/content/compression/)
 

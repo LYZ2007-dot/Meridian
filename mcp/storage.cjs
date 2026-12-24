@@ -1,7 +1,7 @@
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
+const { execFile, spawnSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const { isDeepStrictEqual } = require('node:util');
 const P = require('../src/model.js');
@@ -59,37 +59,52 @@ function storage(args) {
     try{return JSON.parse(child.stdout);}
     catch{throw Error('无法解析本机同步状态。');}
   }
-  function config(){
-    const text=readFile('sync-state.json',true);
-    return text?JSON.parse(text):{};
-  }
   function status(){
-    const desktopRunning=ipc('--desktop');
-    let state={},serverOrigin=null;
+    let desktopRunning,state,serverOrigin=null;
     try{
-      state=config();
+      ({desktopRunning,state}=ipc('--sync-info'));
       if(state.serverUrl)serverOrigin=new URL(state.serverUrl).origin;
-    }catch{state={lastError:'InvalidState'};}
+    }catch{desktopRunning=ipc('--desktop');state={lastError:'InvalidState'};}
     const lastError=['Conflict','Incompatible','Offline','Unauthorized','TooLarge','InvalidState'].includes(state.lastError)
       ?state.lastError:null;
     const lastSyncedAt=typeof state.lastSyncedAt==='string'&&/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+Z$/.test(state.lastSyncedAt)
       ?state.lastSyncedAt:null;
     return {enabled:state.enabled===true,desktopRunning,serverOrigin,lastSyncedAt,pendingOffline:lastError==='Offline',lastError};
   }
+  // Bound the whole child (including proxy discovery, DNS and body reads).
+  // The native transport only accepts CAS headers and a fixed plan operation.
+  function planRequest(generation,{body,headers,signal}){
+    return new Promise((resolve,reject)=>{
+      const failed=()=>reject(Error('同步请求失败。'));
+      const child=execFile(writer,[...args,'--sync-request'],{
+        windowsHide:true,encoding:'utf8',maxBuffer:16*1024*1024,timeout:4000,signal
+      },(error,stdout)=>{
+        if(error)return failed();
+        try{
+          const response=JSON.parse(stdout);
+          resolve({status:response.status,headers:{get:()=>response.rev},text:async()=>response.text});
+        }catch{failed();}
+      });
+      child.stdin.on('error',failed);
+      child.stdin.end(JSON.stringify({generation,body,match:headers['If-Match'],none:headers['If-None-Match']}));
+    });
+  }
   async function synchronize(force){
     try{
-      const state=config();
+      // Read settings under the same lock as atomic state/base replacements.
+      if(!fs.existsSync(path.join(folder,'sync-state.json')))return {};
+      const {desktopRunning,state}=ipc('--sync-info');
       if(!state.enabled)return {};
-      if(ipc('--desktop'))return {syncStatus:'desktop'};
+      if(desktopRunning)return {syncStatus:'desktop'};
       if(!force&&Date.now()-Date.parse(state.lastSyncedAt)<3000)return {};
       const snapshot=ipc('--sync-snapshot','snapshot\n');
       if(!snapshot)return {syncStatus:'desktop'};
-      const {generation,revision,local,baseline,serverUrl,remoteRev,token}=snapshot;
-      const client=CloudSync.createClient({baseUrl:serverUrl,token});
+      const {generation,revision,local,baseline,remoteRev}=snapshot;
+      const client=CloudSync.createClient({token:'native',fetchImpl:(_,options)=>planRequest(generation,options)});
       const result=await client.sync({base:baseline?JSON.parse(baseline):null,baseRev:remoteRev,
-        local:local?JSON.parse(local):P.initial(),signal:AbortSignal.timeout(2500)});
+        local:local?JSON.parse(local):P.initial(),signal:AbortSignal.timeout(8000)});
       const error=result.ok?null:['Conflict','Incompatible','InvalidState'].includes(result.code)?result.code:
-        result.httpStatus===401?'Unauthorized':result.httpStatus===413?'TooLarge':'Offline';
+        result.code==='InvalidResponse'?'InvalidState':[401,403].includes(result.httpStatus)?'Unauthorized':result.httpStatus===413?'TooLarge':'Offline';
       const plan=result.ok&&result.rev?JSON.stringify(result.plan):null;
       if(!ipc('--sync-finish',JSON.stringify({generation,revision,plan,rev:result.rev,error})))
         return {syncStatus:'pending_retry'};

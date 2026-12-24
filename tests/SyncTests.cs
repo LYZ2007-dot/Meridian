@@ -24,15 +24,40 @@ namespace Shiyu {
     }
     internal static async Task Cloud(WebView2 web){
       int port=Int32.Parse(Environment.GetCommandLineArgs()[3]);
-      await web.ExecuteScriptAsync("openSettings();$('#cloudUrl').value='http://127.0.0.1:"+port+"';$('#cloudToken').value='desktop-fixture-key'");
+      if(System.Net.ServicePointManager.DefaultConnectionLimit<16)throw new Exception("Connection limit too low");
+      await web.ExecuteScriptAsync("openSettings()");
+      await Expect(web,"cloudState.lastError==='InvalidState' && !$('#cloudClear').hidden","Damaged settings cannot be cleared");
+      await web.ExecuteScriptAsync("$('#cloudClear').click()");
+      await Expect(web,"!cloudState.enabled && !cloudState.lastError && $('#cloudClear').hidden","Damaged settings not cleared");
+      // Simulate a short-lived external reader that did not share delete.
+      var files=new PlanFiles(Program.Folder);
+      using(var reader=new FileStream(Path.Combine(Program.Folder,"sync-state.json"),FileMode.Open,FileAccess.Read,FileShare.ReadWrite)){
+        var release=Task.Run(()=>{System.Threading.Thread.Sleep(30);reader.Dispose();});
+        files.Configure(false,null,null,true);
+        await release;
+      }
+      if(files.State().enabled)throw new Exception("State replacement failed");
+      await web.ExecuteScriptAsync("window.wakes=0;chrome.webview.addEventListener('message',e=>{if(e.data.cloudWake)wakes++});$('#cloudUrl').value='http://127.0.0.1:"+port+"';$('#cloudToken').value='incorrect-key'");
       await Task.Delay(650);
       Signal("disabled");
       await WaitSignal("enable");
       await web.ExecuteScriptAsync("$('#cloudEnabled').click()");
+      await Expect(web,"cloudState.authFailed && cloudStatus==='密钥无效'","Unauthorized stream did not stop");
+      Signal("rejected");
+      await WaitSignal("retry");
+      await Expect(web,"wakes===0","Unauthorized connection woke desktop");
+      await web.ExecuteScriptAsync("$('#cloudToken').value='desktop-fixture-key';$('#cloudNow').click()");
       await Expect(web,"cloudStatus==='已同步' && $('#cloudToken').value==='' && cloudState.hasToken","Failed to bind");
       await web.ExecuteScriptAsync("$('#settings').close();updateTask({...data.tasks[0],title:'桌面自动推送'},'')");
       await Expect(web,"$('#inbox').innerText.includes('手机实时更新')","SSE did not refresh DOM");
       Signal("refreshed");
+      await WaitSignal("minimize");
+      var form=web.FindForm();
+      form.WindowState=System.Windows.Forms.FormWindowState.Minimized;
+      await WaitSignal("restore");
+      form.WindowState=System.Windows.Forms.FormWindowState.Normal;
+      await Expect(web,"data.tasks.some(t=>t.title==='最小化时更新')","Missed update across minimize");
+      Signal("restored");
       await Expect(web,"$('#inbox').innerText.includes('MCP 联动')","MCP refresh failed");
       await Expect(web,"data.tasks.some(t=>t.title==='本机断网修改') && data.tasks.some(t=>t.title==='手机断网修改')","Offline merge failed");
       Signal("merged");

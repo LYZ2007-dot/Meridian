@@ -174,9 +174,23 @@ async function run(){
       else delete document.hidden;
       document.dispatchEvent(new Event('visibilitychange'));
     },hidden);
+    // Simulate a WebKit request whose promise stays frozen after pagehide.
+    await page.evaluate(()=>{
+      const original=window.fetch;
+      window.fetch=(url,options)=>{
+        if(new URL(url,location.href).pathname!=='/api/plan')return original(url,options);
+        window.fetch=original;
+        window.frozenSignal=options.signal;
+        return new Promise(()=>{});
+      };
+      Mobile.sync.retry();
+    });
+    await page.waitForFunction(()=>window.frozenSignal);
     const hiddenStreamClosed=once([...streams][0],'close');
+    await closed();
     await visibility(true);
     await hiddenStreamClosed;
+    assert.equal(await page.evaluate(()=>window.frozenSignal.aborted),true);
     const background=await remote();
     rev2=await put({...background.plan,markers:[...background.plan.markers,
       {...P.blankMarker(day+'T15:00'),title:'后台新增时间点'}]},background.rev);
@@ -186,7 +200,44 @@ async function run(){
     await visibleStream;
     await waitRev(rev2);
     await page.getByText('后台新增时间点',{exact:true}).first().waitFor();
-    console.log('PASS visibilitychange pulls a background update and reopens SSE');
+    console.log('PASS pagehide aborts a frozen request and visibility alone restores sync and SSE');
+
+    await $('[data-edit="'+phoneTask.id+'"]').first().tap();
+    const firstUpdate=page.waitForResponse(res=>planPath(res.url())&&res.status()===200);
+    const beforePair=await remote();
+    const interim=replaceTitle(beforePair.plan,desktopTask.id,'连存第一版');
+    const firstRev=await put(interim,rev2);
+    await firstUpdate;
+    await page.waitForFunction(()=>Mobile.sync.status.kind==='pending');
+    rev2=await put(replaceTitle(interim,desktopTask.id,'连存第二版'),firstRev);
+    await page.waitForTimeout(350);
+    assert.equal(await $('#titleField').inputValue(),phoneTask.title);
+    await $('#sheetCancel').tap();
+    await waitRev(rev2);
+    await page.getByText('连存第二版',{exact:true}).first().waitFor();
+    console.log('PASS second SSE revision queued while first result waits for editor dismissal');
+
+    // Delay returning the first GET until the second SSE debounce fires.
+    await page.evaluate(()=>{
+      const original=window.fetch;
+      window.fetch=async(url,options)=>{
+        if(new URL(url,location.href).pathname!=='/api/plan')return original(url,options);
+        window.fetch=original;
+        const response=await original(url,options);
+        await new Promise(resolve=>{window.releasePull=resolve;});
+        return response;
+      };
+    });
+    const slow=await remote();
+    const editA=replaceTitle(slow.plan,desktopTask.id,'请求中第一版');
+    const revA=await put(editA,slow.rev);
+    await page.waitForFunction(()=>!!window.releasePull);
+    rev2=await put(replaceTitle(editA,desktopTask.id,'请求中第二版'),revA);
+    await page.waitForTimeout(350);
+    await page.evaluate(()=>window.releasePull());
+    await waitRev(rev2);
+    await page.getByText('请求中第二版',{exact:true}).first().waitFor();
+    console.log('PASS second SSE revision queued while the first GET is in flight');
 
     await context.setOffline(true);
     await edit(phoneTask.id,'手机离线修改');
@@ -200,7 +251,9 @@ async function run(){
     if(engine!=='webkit')await page.reload();
     const stalePut=page.waitForResponse(res=>planPath(res.url())&&res.request().method()==='PUT'&&res.status()===409);
     const mergedPut=page.waitForResponse(res=>planPath(res.url())&&res.request().method()==='PUT'&&res.status()===200);
+    const firstAfterOffline=page.waitForRequest(req=>planPath(req.url()));
     await context.setOffline(false);
+    assert.equal((await firstAfterOffline).method(),'PUT');
     assert.equal(await (await stalePut).request().headerValue('if-match'),rev2);
     assert.equal(await (await mergedPut).request().headerValue('if-match'),desktopRev);
     await page.getByText('电脑并行修改',{exact:true}).first().waitFor();
@@ -259,6 +312,38 @@ async function run(){
     await second.close();
     console.log('PASS first-bind divergence protects local data and overwrite requires the exact confirmed revision');
 
+    await $('#settings').tap();
+    await status('ready');
+    for(const code of [401,403]){
+      await closed();
+      await page.evaluate(code=>{
+        const original=window.fetch;
+        window.restoreFetch=()=>{window.fetch=original;};
+        window.denials=0;
+        window.fetch=(url,options)=>{
+          const parsed=new URL(url,location.href);
+          if(parsed.pathname==='/api/events'&&parsed.searchParams.has('ticket')===(code===403)){
+            window.denials++;
+            return Promise.resolve(new Response('',{status:code}));
+          }
+          return original(url,options);
+        };
+      },code);
+      await open();
+      await status('error');
+      await closed();
+      await open();
+      await page.waitForTimeout(1250);
+      assert.equal(await page.evaluate(()=>window.denials),1);
+      await page.evaluate(()=>window.restoreFetch());
+      const recovered=watchStream();
+      await $('#cloudNow').tap();
+      await recovered;
+      await status('ready');
+    }
+    await $('#sheetCancel').tap();
+    console.log('PASS ticket 401 and stream 403 stop reconnects until manual retry');
+
     const lastGood=await remote();
     await waitRev(lastGood.rev);
     const future={...lastGood.plan,version:2,futureField:'must survive'};
@@ -272,6 +357,10 @@ async function run(){
     await $('#cloudLater').tap();
     await $('#settings').tap();
     await status('conflict');
+    await $('#cloudToken').fill(token+'-changed');
+    await $('#cloudNow').waitFor();
+    assert.ok(await $('#cloudNow').isEnabled());
+    await $('#cloudToken').fill(token);
     await $('#cloudReview').tap();
     await conflict();
     console.log('PASS incompatible remote snapshot is protected and a dismissed conflict can be reopened');

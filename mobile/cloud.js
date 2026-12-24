@@ -9,7 +9,7 @@
   try{state={...defaults,...JSON.parse(localStorage.getItem(key))};}catch{}
 
   let active=true,operation,pending,timer=null,refreshQueued=false,settingsChanged=false;
-  let stream,ticket,retryTimer,attempt=0;
+  let stream,opened=false,authFailed=false,retryTimer,attempt=0;
   let announced=false,storageError='';
 
   function serverOrigin(value){
@@ -40,9 +40,8 @@
   function stopEvents(){
     clearTimeout(retryTimer);
     retryTimer=null;
-    ticket?.abort();
-    ticket=null;
-    stream?.close();
+    stream?.abort();
+    opened=false;
     stream=null;
   }
   function configure({enabled,serverUrl,token}){
@@ -66,6 +65,7 @@
     refreshQueued=false;
     stopEvents();
     attempt=0;
+    authFailed=false;
     resume();
     return '';
   }
@@ -90,7 +90,7 @@
   function schedule(delay=0,refresh=false){
     refreshQueued ||= refresh;
     clearTimeout(timer);
-    if(available()&&!state.conflict)timer=setTimeout(run,delay);
+    if(available()&&!authFailed&&!state.conflict)timer=setTimeout(run,delay);
     update();
   }
   function localChange(){
@@ -134,20 +134,13 @@
   }
   async function run(){
     timer=null;
-    if(operation||pending||!available()||state.conflict||!currentOnDisk())return;
-    const refresh=refreshQueued;
+    if(operation||pending){refreshQueued=true;return;}
+    if(!available()||authFailed||state.conflict||!currentOnDisk())return;
     refreshQueued=false;
     const draft=M.data;
     await withOperation(async(controller,signal)=>{
       const client=createClient();
       const {syncBase:base,remoteRev:baseRev}=state;
-      // Phase 1 normally sends a dirty draft straight to CAS. A foreground
-      // refresh also checks the exact cached ETag before sending edits.
-      if(refresh&&base&&!DesktopSync.same(draft,base)){
-        const checked=await client.sync({base,baseRev,signal});
-        if(controller.signal.aborted)return;
-        if(!checked.ok){record(checked);return;}
-      }
       const result=await client.sync({base,baseRev,local:draft,signal});
       if(controller.signal.aborted)return;
       if(!result.ok){record(result);return;}
@@ -175,7 +168,7 @@
   }
   function settle(){
     update();
-    if(settingsChanged||operation||document.hidden||M.blocksSyncUpdate)return;
+    if(settingsChanged||operation||!active||document.hidden||M.blocksSyncUpdate)return;
     if(state.conflict){
       if(state.enabled&&!announced)showConflict();
       return;
@@ -195,55 +188,71 @@
     },CloudSync.reconnectDelay(attempt++));
   }
   async function connect(){
-    if(!available()||stream||ticket||retryTimer)return;
+    if(!available()||authFailed||stream||retryTimer)return;
     const controller=new AbortController();
-    ticket=controller;
-    const timeout=setTimeout(()=>{
-      controller.abort();
-      if(ticket===controller){ticket=null;reconnect();}
-    },12000);
+    const {signal}=controller;
+    stream=controller;
+    let openedAt;
+    let timeout=setTimeout(()=>controller.abort(),12000);
     try{
-      const url=await createClient().eventSourceUrl({signal:controller.signal});
-      if(controller.signal.aborted||!available())return;
-      const source=new EventSource(url);
-      stream=source;
-      let openedAt;
-      source.onopen=()=>{
-        openedAt=Date.now();
-        // Catch writes between the foreground GET and stream registration.
-        schedule(0,true);
-      };
-      source.addEventListener('plan_updated',event=>{
+      const url=await createClient().eventSourceUrl({signal});
+      if(signal.aborted||!available())return;
+      // EventSource hides HTTP status. Read the ticketed stream with fetch so
+      // an authorization failure can stop retries at either stage.
+      const response=await fetch(url,{signal,headers:{Accept:'text/event-stream'},
+        cache:'no-store',credentials:'omit',redirect:'error'});
+      if(!response.ok)throw Object.assign(new Error(),{httpStatus:response.status});
+      if(signal.aborted||!response.headers.get('Content-Type')?.startsWith('text/event-stream'))return;
+      const reader=response.body.getReader(),decoder=new TextDecoder();
+      const parser=CloudSync.createEventParser({onEvent(event){
+        if(event.type!=='plan_updated'||signal.aborted)return;
         let rev;
         try{({rev}=JSON.parse(event.data));}catch{return;}
         attempt=0;
-        if(typeof rev==='string'&&rev!==state.remoteRev)schedule(100);
-      });
-      source.onerror=()=>{
-        source.close();
-        if(stream!==source)return;
-        stream=null;
-        if(Date.now()-openedAt>=15000)attempt=0;
-        reconnect();
-      };
-    }catch{
-      if(!controller.signal.aborted)reconnect();
+        if(typeof rev==='string'&&rev!==state.remoteRev)schedule(100,true);
+      }});
+      opened=true;
+      openedAt=Date.now();
+      schedule(0,true);
+      while(!signal.aborted){
+        clearTimeout(timeout);
+        timeout=setTimeout(()=>controller.abort(),45000);
+        const {done,value}=await reader.read();
+        if(done)break;
+        parser.push(decoder.decode(value,{stream:true}));
+      }
+    }catch(error){
+      if(!signal.aborted&&[401,403].includes(error.httpStatus)){
+        authFailed=true;
+        update();
+      }
     }finally{
       clearTimeout(timeout);
-      if(ticket===controller)ticket=null;
+      controller.abort();
+      if(stream===controller){
+        stream=null;
+        opened=false;
+        if(Date.now()-openedAt>=15000)attempt=0;
+        if(!authFailed)reconnect();
+      }
     }
   }
   function resume(){
     if(available()){
       // Give a new stream a short head start so the first pull also covers
       // its registration window. The check still runs if the stream is slow.
-      schedule(stream?.readyState===EventSource.OPEN?0:200,true);
+      schedule(opened?0:200,true);
       void connect();
     }
     settle();
   }
   function pause(){
     stopEvents();
+    if(operation){
+      operation.abort();
+      operation=null;
+      refreshQueued=true;
+    }
     clearTimeout(timer);
     timer=null;
     update();
@@ -271,7 +280,10 @@
       if(dialog.open)dialog.close();
       pause();
     });
-    document.addEventListener('visibilitychange',()=>document.hidden?pause():resume());
+    document.addEventListener('visibilitychange',()=>{
+      if(document.hidden)pause();
+      else{active=true;resume();}
+    });
     resume();
   }
   const dialog=$('#cloudConflict');
@@ -295,9 +307,11 @@
     buttons.forEach(button=>button.disabled=true);
     $('#cloudConflictError').hidden=true;
     await withOperation(async(controller,signal)=>{
+      signal.addEventListener('abort',()=>buttons.forEach(button=>button.disabled=false),{once:true});
       let result;
       if(useRemote){
         result=await createClient().sync({signal});
+        if(signal.aborted)return;
         if(result.ok&&!result.plan){
           showResolutionError('云端暂无日程。可以保留手机日程并上传。');
           return;
@@ -312,6 +326,7 @@
             ...(match===null?{'If-None-Match':'*'}:{'If-Match':match})},
           body:JSON.stringify(draft)
         });
+        if(signal.aborted)return;
         const rev=response.headers.get('ETag');
         const validRev=/^"[\x21\x23-\x7e]+"$/.test(rev||'');
         if(response.status===404||(response.status===409&&validRev)){
@@ -353,7 +368,8 @@
   dialog.addEventListener('cancel',event=>{if(operation)event.preventDefault();});
   dialog.addEventListener('close',()=>{announced=true;});
 
-  M.sync={start,configure,localChange,settle,resume,showConflict,
+  M.sync={start,configure,localChange,settle,showConflict,
+    retry(){authFailed=false;attempt=0;resume();},
     get settings(){return {enabled:state.enabled,serverUrl:state.serverUrl||location.origin,token:state.token};},
     get status(){
       if(storageError)return {kind:'error',text:storageError};
@@ -362,6 +378,7 @@
       if(M.locked)return {kind:'error',text:'手机日程读取失败，请恢复备份后再同步。'};
       if(state.conflict)return {kind:'conflict',text:'冲突待处理'};
       if(navigator.onLine===false)return {kind:'offline',text:state.dirty?'离线待同步':'当前离线'};
+      if(authFailed)return {kind:'error',text:'同步密钥未通过验证，请检查后重试。'};
       if(operation)return {kind:'working',text:'同步中…'};
       if(state.lastError)return {kind:'error',text:state.lastError};
       if(pending)return {kind:'pending',text:'云端有更新，关闭当前编辑后应用。'};

@@ -4,6 +4,8 @@
 #             SwiftUI/WKWebView Xcode (ios/), Node.js MCP Server (mcp/)
 # ==============================================================================
 
+sync-state.json
+sync-base.json
 # --- Dependencies ---
 node_modules/
 .venv/

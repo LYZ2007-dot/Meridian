@@ -1,6 +1,7 @@
 'use strict';
 
 const CloudSync = ((desktop,model)=>{
+  class InvalidResponse extends Error {}
   const validRev=rev=>typeof rev==='string'&&/^"[\x21\x23-\x7e]+"$/.test(rev);
   const normalize=plan=>desktop.parse(JSON.stringify(plan));
   const failure=(code,message,context)=>({ok:false,code,message,...context});
@@ -25,8 +26,12 @@ const CloudSync = ((desktop,model)=>{
         context.remote=null;
         context.remoteText=raw;
         context.remote=JSON.parse(raw);
-        if(!validRev(context.remoteRev))throw new Error('The sync server omitted a valid ETag.');
-        return desktop.parse(raw);
+        if(!validRev(context.remoteRev))throw new InvalidResponse();
+        try{return desktop.parse(raw);}
+        catch(error){
+          if(error instanceof desktop.Incompatible)throw error;
+          throw new InvalidResponse();
+        }
       }
       try{
         if((base===null)!==(baseRev===null)||(baseRev!==null&&!validRev(baseRev)))
@@ -76,6 +81,7 @@ const CloudSync = ((desktop,model)=>{
         }
         return fail('RetryLimit','The cloud plan kept changing. Try again with the original draft.');
       }catch(error){
+        if(error instanceof SyntaxError||error instanceof InvalidResponse)return fail('InvalidResponse','Invalid plan response.');
         if(error instanceof desktop.Conflict)return fail('Conflict',error.message);
         if(error instanceof desktop.Incompatible)return fail('Incompatible',error.message);
         return fail(signal?.aborted?'Aborted':'SyncError',error.message);
@@ -85,7 +91,7 @@ const CloudSync = ((desktop,model)=>{
     const openEvents=({signal}={})=>request('events',{signal,headers:{Accept:'text/event-stream'}});
     async function eventSourceUrl({signal}={}){
       const response=await request('events',{signal,headers:{Accept:'application/json'}});
-      if(!response.ok)throw new Error(`Sync server returned HTTP ${response.status}.`);
+      if(!response.ok)throw Object.assign(new Error(`Sync server returned HTTP ${response.status}.`),{httpStatus:response.status});
       const {ticket}=await response.json();
       if(typeof ticket!=='string'||!ticket)throw new Error('The sync server omitted the SSE ticket.');
       return `${root}/api/events?ticket=${encodeURIComponent(ticket)}`;

@@ -28,8 +28,10 @@
     if(!status||!sync)return;
     status.dataset.kind=sync.kind;
     if(status.textContent!==sync.text)status.textContent=sync.text;
-    $('#cloudReview').hidden=sync.kind!=='conflict';
-    $('#cloudNow').hidden=sync.kind==='conflict';
+    const saved=M.sync.settings;
+    const review=sync.kind==='conflict'&&$('#cloudServer').value===saved.serverUrl&&$('#cloudToken').value===saved.token;
+    $('#cloudReview').hidden=!review;
+    $('#cloudNow').hidden=review;
     $('#cloudNow').disabled=!M.sync.settings.enabled||M.locked||sync.kind==='working';
     $('#cloudEnabled').disabled=M.locked;
   }
@@ -50,14 +52,19 @@
     }
     const applyFields=()=>{
       if(M.sync.settings.enabled){
+        if(server.value===M.sync.settings.serverUrl&&token.value===M.sync.settings.token)return;
         // Keep active credentials stable until the user requests a sync.
         error.textContent='点「立即同步」应用新的服务器地址或密钥。';
         error.hidden=false;
       }else save();
     };
     toggle.onchange=save;
+    server.oninput=token.oninput=()=>{
+      updateCloudSettings();
+      error.hidden=true;
+    };
     server.onchange=token.onchange=applyFields;
-    $('#cloudNow').onclick=()=>{if(save())M.sync.resume();};
+    $('#cloudNow').onclick=()=>{if(save())M.sync.retry();};
     $('#cloudReview').onclick=()=>M.sync.showConflict();
     updateCloudSettings();
   }

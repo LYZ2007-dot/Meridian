@@ -44,7 +44,7 @@ async function issueTicket(token) {
 async function ticketMatches(ticket, token) {
   const parts = /^(\d{1,12})\.([0-9a-f-]{36})\.([0-9a-f]{64})$/.exec(ticket||'');
   const now = Math.floor(Date.now()/1000);
-  if(!token||!parts||Number(parts[1])<=now||Number(parts[1])>now+TICKET_SECONDS)return false;
+  if(!token||!parts||Number(parts[1])<=now||Number(parts[1])>now+TICKET_SECONDS+5)return false;
   const signature = Uint8Array.from(parts[3].match(/../g),hex=>parseInt(hex,16));
   return crypto.subtle.verify('HMAC',await ticketKey(token,['verify']),signature,ticketPayload(`${parts[1]}.${parts[2]}`));
 }
@@ -106,8 +106,8 @@ export function createPlanService({read,write}) {
     const body = new ReadableStream({
       start(controller){
         function send(frame){
-          if(controller.desiredSize<=-4){close();return;}
-          controller.enqueue(encoder.encode(frame));
+          if(controller.desiredSize===null||controller.desiredSize<=-4){close();return;}
+          try{controller.enqueue(encoder.encode(frame));}catch{close();}
         }
         const heartbeat = setInterval(()=>send(': heartbeat\n\n'),15_000);
         close = ()=>{
@@ -143,7 +143,7 @@ export function createPlanService({read,write}) {
       const rev = `"${epoch}:${BigInt(number)+1n}"`;
       await write({rev,body:input.body});
       const frame = `event: plan_updated\ndata: ${JSON.stringify({rev,updatedAt:new Date().toISOString()})}\n\n`;
-      for(const send of listeners)send(frame);
+      for(const send of [...listeners])send(frame);
       return response(null,200,headers({rev}));
     });
     pending = operation.catch(()=>{});

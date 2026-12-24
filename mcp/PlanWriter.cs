@@ -1,5 +1,8 @@
 using System;
 using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Runtime.InteropServices;
@@ -10,6 +13,57 @@ namespace Shiyu {
     [DllImport("kernel32.dll")] static extern IntPtr GetStdHandle(int handle);
     [DllImport("kernel32.dll")] static extern uint GetFileType(IntPtr handle);
     const uint Pipe=3;
+    sealed class PlanRequest {
+      public string generation {get;set;}
+      public string body {get;set;}
+      public string match {get;set;}
+      public string none {get;set;}
+    }
+    // Explicit environment settings take precedence over WinINet. Only the
+    // configured destination can be requested, and redirects stay disabled.
+    static WebProxy ExplicitProxy(string value) {
+      var address=new Uri(value.Contains("://")?value:"http://"+value);
+      if(address.Scheme!="http")throw new InvalidDataException();
+      var proxy=new WebProxy(new UriBuilder(address){UserName="",Password=""}.Uri);
+      if(address.UserInfo!=""){
+        string[] parts=address.UserInfo.Split(new[]{':'},2);
+        proxy.Credentials=new NetworkCredential(Uri.UnescapeDataString(parts[0]),parts.Length==2?Uri.UnescapeDataString(parts[1]):"");
+      }
+      return proxy;
+    }
+    static bool Bypass(Uri uri) {
+      foreach(string item in (Environment.GetEnvironmentVariable("NO_PROXY")??"").Split(',')){
+        string host=item.Trim().TrimStart('*','.');
+        if(item.Trim()=="*")return true;
+        if(host.EndsWith(":"+uri.Port))host=host.Substring(0,host.LastIndexOf(':'));
+        if(host!=""&&(uri.Host.Equals(host,StringComparison.OrdinalIgnoreCase)||
+            uri.Host.EndsWith("."+host,StringComparison.OrdinalIgnoreCase)))return true;
+      }
+      return false;
+    }
+    static object Request(PlanFiles files,PlanRequest input) {
+      var state=files.State();
+      if(files.DesktopRunning()||!state.enabled||state.generation!=input.generation)throw new InvalidOperationException();
+      var uri=new Uri(state.serverUrl+"/api/plan");
+      var proxy=uri.Scheme=="https"?Environment.GetEnvironmentVariable("HTTPS_PROXY"):null;
+      if(String.IsNullOrWhiteSpace(proxy))proxy=Environment.GetEnvironmentVariable("HTTP_PROXY");
+      var handler=new HttpClientHandler{AllowAutoRedirect=false,UseCookies=false};
+      if(uri.IsLoopback||Bypass(uri))handler.UseProxy=false;
+      else if(!String.IsNullOrWhiteSpace(proxy))handler.Proxy=ExplicitProxy(proxy.Trim());
+      // Otherwise HttpClientHandler uses the Windows system proxy.
+      try{ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12|(SecurityProtocolType)12288;}
+      catch(NotSupportedException){ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;}
+      using(var client=new HttpClient(handler){Timeout=TimeSpan.FromSeconds(4),MaxResponseContentBufferSize=2*1024*1024})
+      using(var req=new HttpRequestMessage(input.body==null?HttpMethod.Get:HttpMethod.Put,uri)){
+        req.Headers.Add("Authorization","Bearer "+state.Secret());
+        if(input.body!=null)req.Content=new StringContent(input.body,PlanFiles.Utf8,"application/json");
+        if(input.match!=null)req.Headers.IfMatch.Add(EntityTagHeaderValue.Parse(input.match));
+        if(input.none!=null)req.Headers.IfNoneMatch.Add(input.none=="*"?EntityTagHeaderValue.Any:EntityTagHeaderValue.Parse(input.none));
+        using(var res=client.SendAsync(req).GetAwaiter().GetResult())
+          return new {status=(int)res.StatusCode,rev=res.Headers.ETag==null?null:res.Headers.ETag.ToString(),
+            text=PlanFiles.Utf8.GetString(res.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult())};
+      }
+    }
     static int Main(string[] args) {
       try {
         bool test=args.Length>0&&args[0]=="--verify";
@@ -24,10 +78,17 @@ namespace Shiyu {
           string cmd=args[index];
           object result;
           if(cmd=="--desktop")result=files.DesktopRunning();
+          else if(cmd=="--sync-info"){
+            var state=Directory.Exists(folder)?files.State():new PlanFiles.SyncState();
+            result=new {desktopRunning=files.DesktopRunning(),state=state.PublicInfo()};
+          }
           else if(cmd=="--sync-snapshot"&&GetFileType(GetStdHandle(-11))==Pipe&&GetFileType(GetStdHandle(-10))==Pipe){
             // Private parent/child pipe only. Never include this payload in MCP output.
             if(Console.ReadLine()!="snapshot")return 2;
             result=files.Snapshot(true);
+          }else if(cmd=="--sync-request"&&GetFileType(GetStdHandle(-11))==Pipe&&GetFileType(GetStdHandle(-10))==Pipe){
+            using(var input=new StreamReader(Console.OpenStandardInput(),PlanFiles.Utf8))
+              result=Request(files,PlanFiles.Json().Deserialize<PlanRequest>(input.ReadToEnd()));
           }else if(cmd=="--sync-finish"){
             using(var input=new StreamReader(Console.OpenStandardInput(),PlanFiles.Utf8))
               result=files.Finish(PlanFiles.Json().Deserialize<PlanFiles.SyncResult>(input.ReadToEnd()),true);

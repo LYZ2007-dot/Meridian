@@ -6,9 +6,9 @@ const path = require('node:path');
 const {profile,connect} = require('./mcp-client.cjs');
 const P = require('../src/model.js');
 
-async function fixture(t) {
+async function fixture(t,env) {
   const {id,dir} = profile();
-  const peer = await connect(id);
+  const peer = await connect(id,env);
   t.after(async()=>{await peer.client.close();fs.rmSync(dir,{recursive:true,force:true});});
   return {...peer,id,dir,file:path.join(dir,'plan.json')};
 }
@@ -74,6 +74,60 @@ test('MCP syncs when desktop is closed, preserves offline writes and never retur
   assert.ok(JSON.parse(fs.readFileSync(file)).tasks.some(t=>t.title==='本机离线更改'));
   assert.deepEqual(await (await fetch(url,{headers})).json(),next);
 });
+test('MCP honors proxy settings, allows a slow CAS merge, and bounds stalled requests',async t=>{
+  const {once}=require('node:events');
+  const {spawnSync}=require('node:child_process');
+  const methods=[];
+  const base={...P.initial(),tasks:[{...P.blank(),title:'base'}]};
+  const remote={...base,tasks:[{...base.tasks[0],title:'remote edit'}]};
+  let merged,stall=false,connectCount=0;
+  const proxy=require('node:http').createServer((req,res)=>{
+    methods.push(req.method);
+    assert.equal(req.url,'/api/plan');
+    if(stall)return;
+    if(req.method==='GET')return res.writeHead(200,{ETag:'"r1"'}).end(JSON.stringify(base));
+    let body='';
+    req.setEncoding('utf8').on('data',chunk=>body+=chunk).on('end',()=>{
+      if(req.headers['if-match']==='"r1"'){
+        setTimeout(()=>res.writeHead(409,{ETag:'"r2"'}).end(JSON.stringify(remote)),1400);
+      }else{
+        assert.equal(req.headers['if-match'],'"r2"');
+        merged=JSON.parse(body);
+        setTimeout(()=>res.writeHead(200,{ETag:'"r3"'}).end(),1400);
+      }
+    });
+  });
+  proxy.on('connect',(req,socket)=>{
+    assert.equal(req.url,'fixture.invalid:443');
+    assert.ok(!req.headers.authorization);
+    socket.on('error',error=>assert.equal(error.code,'ECONNRESET'));
+    connectCount++;
+    socket.end('HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n');
+  });
+  proxy.listen(0,'127.0.0.1');
+  await once(proxy,'listening');
+  t.after(()=>{proxy.close();proxy.closeAllConnections();});
+  const address='http://127.0.0.1:'+proxy.address().port;
+  const {id,call}=await fixture(t,{HTTP_PROXY:'http://127.0.0.1:1',HTTPS_PROXY:address,NO_PROXY:'127.0.0.1'});
+  function setup(origin){
+    const child=spawnSync(path.resolve(__dirname,'../mcp/PlanWriter.exe'),['--verify',id,'--sync-test-setup'],
+      {input:origin+'\nproxy-fixture-key\n',windowsHide:true});
+    assert.equal(child.status,0);
+  }
+  setup(address);
+  assert.equal((await call('list_tasks')).total,1);
+  assert.equal((await call('create_task',{title:'local edit'})).syncStatus,'synced');
+  assert.deepEqual(methods,['GET','PUT','PUT']);
+  assert.deepEqual(merged.tasks.map(task=>task.title).sort(),['local edit','remote edit']);
+  stall=true;
+  const start=Date.now();
+  assert.equal((await call('create_task',{title:'keep offline'})).syncStatus,'pending_offline');
+  assert.ok(Date.now()-start<6000);
+  setup('https://fixture.invalid');
+  await call('list_tasks');
+  assert.equal(connectCount,1);
+});
+
 test('stdio discovery, offline persistence, preview, delete, exact undo and restart',async t=>{
   const {client,call,raw,id,dir,file} = await fixture(t);
   const {tools} = await client.listTools();

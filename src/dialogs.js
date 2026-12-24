@@ -453,7 +453,7 @@ function showCloudStatus(status,reset=false){
     $('#cloudUrl').value=cloudState.serverUrl||'';
     $('#cloudToken').value='';
     $('#cloudToken').placeholder=cloudState.hasToken?'已保存 · 留空沿用原密钥':'输入服务器密钥';
-    $('#cloudClear').hidden=!cloudState.hasToken;
+    $('#cloudClear').hidden=!cloudState.hasToken&&cloudState.lastError!=='InvalidState';
     $('#cloudHint').textContent=cloudState.enabled?'修改地址或密钥后点「立即同步」保存。关闭同步会保留密钥。':
       '填写地址和密钥后开启，同步全部日程和外观设置。密钥由 Windows 加密保存，不随备份导出。';
   }
@@ -471,7 +471,7 @@ function bindCloud(){
       if(action==='test'){
         hint.textContent='正在验证服务器和密钥…';
         const code=await cloudCall('test',options);
-        hint.textContent=[200,404].includes(code)?'连接成功，密钥有效。':code===401?'密钥无效，请重新输入。':'连接失败，请检查服务器。';
+        hint.textContent=[200,404].includes(code)?'连接成功，密钥有效。':[401,403].includes(code)?'密钥无效，请重新输入。':'连接失败，请检查服务器。';
       }else{
         if(action==='disable'||action==='clear')options.enabled=false;
         await cloudCall(action==='clear'?'clear':'configure',options);
@@ -484,7 +484,7 @@ function bindCloud(){
   enabled.onchange=()=>apply(enabled.checked?'configure':'disable');
   $('#cloudTest').onclick=()=>apply('test');
   $('#cloudNow').onclick=()=>{
-    if(cloudConflict&&!token.value&&url.value===cloudState.serverUrl){
+    if(cloudConflict&&!cloudState.authFailed&&!token.value&&url.value===cloudState.serverUrl){
       if(cloudConflict.code==='Incompatible')syncCloud();
       else promptCloudConflict();
     }else apply('configure');

@@ -16,14 +16,18 @@ async function run(){
   const signal=name=>fs.writeFileSync(file(name),'ok');
   const assetsDir=file('public'),dataDir=file('remote');
   fs.mkdirSync(assetsDir,{recursive:true});
-  let app,server,port,streamCount=0,requests=0,puts=0;
+  let app,server,port,streamCount=0,requests=0,puts=0,tickets=0,gets=0,streams=0;
   async function start(onPort=port){
     server=await createServer({token,dataDir,assetsDir});
-    server.on('request',req=>{
+    server.on('request',(req,res)=>{
       requests++;
+      if(req.url==='/api/events')tickets++;
+      if(req.url==='/api/plan'&&req.method==='GET')gets++;
       if(req.url.startsWith('/api/events?ticket=')){
         assert.ok(!req.headers.authorization&&!req.url.includes(token));
         streamCount++;
+        streams++;
+        res.on('close',()=>streams--);
       }
       if(req.method==='PUT')puts++;
     });
@@ -38,7 +42,10 @@ async function run(){
   }
   async function wait(name,condition=()=>fs.existsSync(file(name))){
     for(let n=0;n<480;n++){
-      if(condition())return;
+      // A raw filesystem probe can race Windows ReplaceFile. Retry only
+      // transient sharing violations, retaining the same overall deadline.
+      try{if(condition())return;}
+      catch(error){if(error.code!=='EBUSY')throw error;}
       if(app.exitCode!==null)break;
       await delay(25);
     }
@@ -72,20 +79,46 @@ async function run(){
   try{
     await start();
     await call('create_task',{title:'首次绑定'});
+    fs.writeFileSync(file('sync-state.json'),'{');
+    fs.writeFileSync(file('sync-base.json'),'stale');
     app=spawn(path.join(cache,'verify.exe'),[id,'cloud',String(port)],{windowsHide:true,stdio:'ignore'});
     await wait('disabled');
     assert.equal(requests,0);
+    assert.equal(read('sync-state.json').encryptedToken,null);
+    assert.equal(fs.existsSync(file('sync-base.json')),false);
     signal('enable');
+    await wait('rejected');
+    await delay(1350);
+    assert.equal(tickets,1);
+    assert.equal(streamCount,0);
+    signal('retry');
+    console.log('PASS damaged state clear, 401 stops reconnects and wakeups until manual retry');
     await wait('desktop push',()=>streamCount&&puts>=2&&tasks()[0].title==='桌面自动推送'&&read('sync-state.json').remoteRev===remote().rev);
     assert.ok(read('sync-state.json').encryptedToken);
     assert.ok(!JSON.stringify(read('sync-state.json')).includes(token));
     await delay(650); // Let all watcher notifications settle before measuring SSE.
+    const beforePull=gets;
     const startTime=Date.now();
     await phone(0,'手机实时更新');
     await wait('refreshed');
     const elapsed=Date.now()-startTime;
-    assert.ok(elapsed<2000,'SSE took '+elapsed+'ms');
+    await delay(600);
+    assert.equal(gets-beforePull,1,'Watcher echoed a cloud write');
+    assert.ok(elapsed<1000,'SSE took '+elapsed+'ms');
     console.log('PASS disabled zero requests, DPAPI, automatic push, ticket SSE to DOM in '+elapsed+' ms');
+    signal('minimize');
+    await wait('idle SSE suspension',()=>streams===0);
+    const beforeRestore=gets;
+    await phone(0,'最小化时更新');
+    await delay(650);
+    assert.equal(gets,beforeRestore);
+    assert.equal(streams,0);
+    const restoreTime=Date.now();
+    signal('restore');
+    await wait('restored');
+    await wait('restored SSE',()=>streams===1);
+    assert.ok(Date.now()-restoreTime<1000);
+    console.log('PASS minimized stream closes and restoration catches up in '+(Date.now()-restoreTime)+' ms');
     const created=await call('create_task',{title:'MCP 联动'});
     assert.equal(created.syncStatus,'desktop');
     await wait('watcher push',()=>tasks().length===2&&read('sync-state.json').remoteRev===remote().rev);

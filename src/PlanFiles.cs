@@ -23,16 +23,17 @@ namespace Shiyu {
       folder=root;
       file=Path.Combine(root,"plan.json");
     }
-    internal string Read() {
+    internal string Read() {return ReadShared(file,true);}
+    static string ReadShared(string path,bool optional=false) {
       try {
-        using(var stream=new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
+        using(var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
         using(var reader=new StreamReader(stream,Utf8)) {
           if(stream.Length>MaxChars*4L)throw new InvalidDataException();
           string value=reader.ReadToEnd();
           if(value.Length==0||value.Length>MaxChars)throw new InvalidDataException();
           return value;
         }
-      }catch(FileNotFoundException){return "";}
+      }catch(FileNotFoundException){if(optional)return "";throw;}
     }
     internal static string Revision(string text) {
       using(var sha=SHA256.Create())
@@ -82,8 +83,13 @@ namespace Shiyu {
     string StatePath {get{return Path.Combine(folder,"sync-state.json");}}
     string BasePath {get{return Path.Combine(folder,"sync-base.json");}}
     internal SyncState State() {
-      if(!File.Exists(StatePath))return new SyncState();
-      var state=Json().Deserialize<SyncState>(File.ReadAllText(StatePath,Utf8));
+      // External callers share the same lock as Snapshot, Finish and Configure.
+      using(Lock())return ReadState();
+    }
+    SyncState ReadState() {
+      string text=ReadShared(StatePath,true);
+      if(text=="")return new SyncState();
+      var state=Json().Deserialize<SyncState>(text);
       if(state==null||String.IsNullOrEmpty(state.generation))throw new InvalidDataException();
       return state;
     }
@@ -100,9 +106,8 @@ namespace Shiyu {
     internal SyncState Configure(bool enabled,string url,string token,bool clear) {
       Directory.CreateDirectory(folder);
       using(Lock()) {
-        var state=State();
-        if(clear)state=new SyncState();
-        else if(enabled) {
+        var state=clear?new SyncState():ReadState();
+        if(!clear&&enabled) {
           url=Endpoint(url);
           if(state.serverUrl!=url)state=new SyncState{serverUrl=url};
           if(!String.IsNullOrEmpty(token)){
@@ -121,16 +126,16 @@ namespace Shiyu {
     }
     internal object Snapshot(bool forMcp) {
       using(Lock()) {
-        var state=State();
+        var state=ReadState();
         if(!state.enabled||forMcp&&DesktopRunning())return null;
         string baseline=null;
         if(state.remoteRev!=null) {
-          baseline=File.ReadAllText(BasePath,Utf8);
+          baseline=ReadShared(BasePath);
           if(Revision(baseline)!=state.baseHash)throw new InvalidDataException();
         }
         var local=Read();
         return new {state.generation,state.remoteRev,state.lastSyncedAt,state.serverUrl,baseline,local,
-          revision=Revision(local),token=forMcp?state.Secret():null};
+          revision=Revision(local)};
       }
     }
     internal sealed class SyncResult {
@@ -144,7 +149,7 @@ namespace Shiyu {
     // before committing. A torn base/state pair fails closed via baseHash.
     internal bool Finish(SyncResult result,bool forMcp) {
       using(Lock()) {
-        var state=State();
+        var state=ReadState();
         string before=Read();
         if(!state.enabled||forMcp&&DesktopRunning()||state.generation!=result.generation||
            Revision(before)!=result.revision)return false;
@@ -173,8 +178,16 @@ namespace Shiyu {
         stream.Write(bytes,0,bytes.Length);
         stream.Flush(true);
       }
-      if(File.Exists(target))File.Replace(tmp,target,backup);
-      else File.Move(tmp,target);
+      if(!File.Exists(target)){File.Move(tmp,target);return;}
+      for(int attempt=0;;attempt++){
+        try{File.Replace(tmp,target,backup);return;}
+        catch(IOException ex){
+          // A reader outside plan.lock can briefly deny sharing or deletion.
+          int code=ex.HResult&0xffff;
+          if((code!=32&&code!=33)||attempt>=5||!File.Exists(tmp))throw;
+          Thread.Sleep(15);
+        }
+      }
     }
     internal bool Commit(string expected,string text,string operation,out bool logged) {
       logged=false;

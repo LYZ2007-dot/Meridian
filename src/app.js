@@ -45,7 +45,7 @@ if(window.__SHIYU_DESKTOP__){
   controls.hidden=false;
   for(const btn of $$('[data-window]'))btn.onclick=()=>window.chrome.webview.postMessage(btn.dataset.window);
   window.chrome.webview.addEventListener('message',({data:state})=>{
-    if(state?.planChanged){syncDesktop();scheduleCloud(160);return;}
+    if(state?.planChanged){syncDesktop();if(!state.cloudEcho)scheduleCloud(160);return;}
     if(cloudMessage(state))return;
     if(typeof state?.maximized!=='boolean')return;
     controls.classList.toggle('maximized',state.maximized);
@@ -93,14 +93,20 @@ function cloudMessage(state){
     clearTimeout(cloudTimer);
     showCloudStatus(cloudState.enabled?'同步中':cloudState.lastError?'配置读取失败':'未开启',true);
     scheduleCloud(0);
+  }else if(state?.cloudUnauthorized){
+    cloudState.authFailed=true;
+    clearTimeout(cloudTimer);
+    showCloudStatus('密钥无效');
   }else if(state?.cloudWake)scheduleCloud(0);
   else return false;
   return true;
 }
 function scheduleCloud(ms){
-  if(!cloudState.enabled||cloudConflict)return;
+  if(!cloudState.enabled||cloudState.authFailed||cloudConflict)return;
   clearTimeout(cloudTimer);
-  cloudTimer=setTimeout(()=>syncCloud(),ms);
+  // WebView timers may still be throttled just after restoring the window.
+  if(ms===0)void syncCloud();
+  else cloudTimer=setTimeout(()=>syncCloud(),ms);
 }
 async function cloudRequest(generation,{body,headers={}}){
   const response=await cloudCall('plan',{generation,body,match:headers['If-Match'],none:headers['If-None-Match']});
@@ -109,17 +115,19 @@ async function cloudRequest(generation,{body,headers={}}){
 async function chooseCloud(snapshot,choice,conflict){
   if(snapshot.revision!==conflict.revision)return null;
   const mine=choice==='local';
+  const local=mine?(snapshot.local===''?initial():DesktopSync.parse(snapshot.local)):null;
   // An explicit overwrite applies to exactly the version the user saw.
   // A newer edit on either side must go through conflict detection again.
   const response=await cloudRequest(snapshot.generation,mine?{
-    body:JSON.stringify(DesktopSync.parse(snapshot.local)),
+    body:JSON.stringify(local),
     headers:conflict.remoteRev?{'If-Match':conflict.remoteRev}:{'If-None-Match':'*'}
   }:{});
   if([409,404].includes(response.status))return null;
   if(response.status!==200)return {code:'HTTP',httpStatus:response.status};
   const rev=response.headers.get('ETag');
-  if(!rev||!mine&&rev!==conflict.remoteRev)return null;
-  return {ok:true,rev,plan:DesktopSync.parse(mine?snapshot.local:await response.text())};
+  if(!/^"[\x21\x23-\x7e]+"$/.test(rev||''))return {code:'InvalidResponse'};
+  if(!mine&&rev!==conflict.remoteRev)return null;
+  return {ok:true,rev,plan:mine?local:DesktopSync.parse(await response.text())};
 }
 async function syncCloud(choice){
   if(!cloudState.enabled)return;
@@ -143,26 +151,26 @@ async function syncCloud(choice){
       });
     }catch(e){
       if(!(e instanceof SyntaxError||e instanceof DesktopSync.Incompatible))throw e;
-      result={code:'Incompatible'};
+      result={code:e instanceof SyntaxError?'InvalidResponse':'Incompatible'};
     }
     if(epoch!==cloudEpoch)return;
     if(!result){cloudPending=true;return;}
     const error=result.ok?null:['Conflict','Incompatible','InvalidState'].includes(result.code)?result.code:
-      result.httpStatus===401?'Unauthorized':result.httpStatus===413?'TooLarge':'Offline';
+      result.code==='InvalidResponse'?'InvalidState':[401,403].includes(result.httpStatus)?'Unauthorized':result.httpStatus===413?'TooLarge':'Offline';
     const reply=await cloudCall('finish',{result:{generation,revision,error,rev:result.rev,
       plan:result.ok&&result.rev?JSON.stringify(result.plan):null}});
     if(epoch!==cloudEpoch)return;
     if(!reply.saved){cloudPending=true;return;}
     if(!error){
       cloudState.lastSyncedAt=new Date().toISOString();
-      showCloudStatus('已同步');
+      showCloudStatus(cloudState.authFailed?'密钥无效':'已同步');
       syncDesktop();
     }else if(error==='Conflict'||error==='Incompatible'){
       cloudConflict={code:reply.error,revision:reply.revision,remoteRev:result.remoteRev};
       showCloudStatus(error==='Conflict'?'有冲突需处理':'版本不兼容');
       promptCloudConflict();
     }else{
-      showCloudStatus(({Unauthorized:'密钥无效',TooLarge:'日程超过 2 MiB',InvalidState:'同步基准异常'})[error]||'离线待同步');
+      showCloudStatus(({Unauthorized:'密钥无效',TooLarge:'日程超过 2 MiB',InvalidState:result.code==='InvalidResponse'?'日程或服务器响应无效':'同步基准异常'})[error]||'离线待同步');
       if(error==='Offline')scheduleCloud(10000);
     }
   }catch{

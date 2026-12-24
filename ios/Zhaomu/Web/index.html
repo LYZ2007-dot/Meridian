@@ -1451,6 +1451,7 @@ if(typeof module==='object')module.exports=DesktopSync;
 'use strict';
 
 const CloudSync = ((desktop,model)=>{
+  class InvalidResponse extends Error {}
   const validRev=rev=>typeof rev==='string'&&/^"[\x21\x23-\x7e]+"$/.test(rev);
   const normalize=plan=>desktop.parse(JSON.stringify(plan));
   const failure=(code,message,context)=>({ok:false,code,message,...context});
@@ -1475,8 +1476,12 @@ const CloudSync = ((desktop,model)=>{
         context.remote=null;
         context.remoteText=raw;
         context.remote=JSON.parse(raw);
-        if(!validRev(context.remoteRev))throw new Error('The sync server omitted a valid ETag.');
-        return desktop.parse(raw);
+        if(!validRev(context.remoteRev))throw new InvalidResponse();
+        try{return desktop.parse(raw);}
+        catch(error){
+          if(error instanceof desktop.Incompatible)throw error;
+          throw new InvalidResponse();
+        }
       }
       try{
         if((base===null)!==(baseRev===null)||(baseRev!==null&&!validRev(baseRev)))
@@ -1526,6 +1531,7 @@ const CloudSync = ((desktop,model)=>{
         }
         return fail('RetryLimit','The cloud plan kept changing. Try again with the original draft.');
       }catch(error){
+        if(error instanceof SyntaxError||error instanceof InvalidResponse)return fail('InvalidResponse','Invalid plan response.');
         if(error instanceof desktop.Conflict)return fail('Conflict',error.message);
         if(error instanceof desktop.Incompatible)return fail('Incompatible',error.message);
         return fail(signal?.aborted?'Aborted':'SyncError',error.message);
@@ -1535,7 +1541,7 @@ const CloudSync = ((desktop,model)=>{
     const openEvents=({signal}={})=>request('events',{signal,headers:{Accept:'text/event-stream'}});
     async function eventSourceUrl({signal}={}){
       const response=await request('events',{signal,headers:{Accept:'application/json'}});
-      if(!response.ok)throw new Error(`Sync server returned HTTP ${response.status}.`);
+      if(!response.ok)throw Object.assign(new Error(`Sync server returned HTTP ${response.status}.`),{httpStatus:response.status});
       const {ticket}=await response.json();
       if(typeof ticket!=='string'||!ticket)throw new Error('The sync server omitted the SSE ticket.');
       return `${root}/api/events?ticket=${encodeURIComponent(ticket)}`;
@@ -2099,7 +2105,7 @@ window.Mobile = (() => {
   try{state={...defaults,...JSON.parse(localStorage.getItem(key))};}catch{}
 
   let active=true,operation,pending,timer=null,refreshQueued=false,settingsChanged=false;
-  let stream,ticket,retryTimer,attempt=0;
+  let stream,opened=false,authFailed=false,retryTimer,attempt=0;
   let announced=false,storageError='';
 
   function serverOrigin(value){
@@ -2130,9 +2136,8 @@ window.Mobile = (() => {
   function stopEvents(){
     clearTimeout(retryTimer);
     retryTimer=null;
-    ticket?.abort();
-    ticket=null;
-    stream?.close();
+    stream?.abort();
+    opened=false;
     stream=null;
   }
   function configure({enabled,serverUrl,token}){
@@ -2156,6 +2161,7 @@ window.Mobile = (() => {
     refreshQueued=false;
     stopEvents();
     attempt=0;
+    authFailed=false;
     resume();
     return '';
   }
@@ -2180,7 +2186,7 @@ window.Mobile = (() => {
   function schedule(delay=0,refresh=false){
     refreshQueued ||= refresh;
     clearTimeout(timer);
-    if(available()&&!state.conflict)timer=setTimeout(run,delay);
+    if(available()&&!authFailed&&!state.conflict)timer=setTimeout(run,delay);
     update();
   }
   function localChange(){
@@ -2224,20 +2230,13 @@ window.Mobile = (() => {
   }
   async function run(){
     timer=null;
-    if(operation||pending||!available()||state.conflict||!currentOnDisk())return;
-    const refresh=refreshQueued;
+    if(operation||pending){refreshQueued=true;return;}
+    if(!available()||authFailed||state.conflict||!currentOnDisk())return;
     refreshQueued=false;
     const draft=M.data;
     await withOperation(async(controller,signal)=>{
       const client=createClient();
       const {syncBase:base,remoteRev:baseRev}=state;
-      // Phase 1 normally sends a dirty draft straight to CAS. A foreground
-      // refresh also checks the exact cached ETag before sending edits.
-      if(refresh&&base&&!DesktopSync.same(draft,base)){
-        const checked=await client.sync({base,baseRev,signal});
-        if(controller.signal.aborted)return;
-        if(!checked.ok){record(checked);return;}
-      }
       const result=await client.sync({base,baseRev,local:draft,signal});
       if(controller.signal.aborted)return;
       if(!result.ok){record(result);return;}
@@ -2265,7 +2264,7 @@ window.Mobile = (() => {
   }
   function settle(){
     update();
-    if(settingsChanged||operation||document.hidden||M.blocksSyncUpdate)return;
+    if(settingsChanged||operation||!active||document.hidden||M.blocksSyncUpdate)return;
     if(state.conflict){
       if(state.enabled&&!announced)showConflict();
       return;
@@ -2285,55 +2284,71 @@ window.Mobile = (() => {
     },CloudSync.reconnectDelay(attempt++));
   }
   async function connect(){
-    if(!available()||stream||ticket||retryTimer)return;
+    if(!available()||authFailed||stream||retryTimer)return;
     const controller=new AbortController();
-    ticket=controller;
-    const timeout=setTimeout(()=>{
-      controller.abort();
-      if(ticket===controller){ticket=null;reconnect();}
-    },12000);
+    const {signal}=controller;
+    stream=controller;
+    let openedAt;
+    let timeout=setTimeout(()=>controller.abort(),12000);
     try{
-      const url=await createClient().eventSourceUrl({signal:controller.signal});
-      if(controller.signal.aborted||!available())return;
-      const source=new EventSource(url);
-      stream=source;
-      let openedAt;
-      source.onopen=()=>{
-        openedAt=Date.now();
-        // Catch writes between the foreground GET and stream registration.
-        schedule(0,true);
-      };
-      source.addEventListener('plan_updated',event=>{
+      const url=await createClient().eventSourceUrl({signal});
+      if(signal.aborted||!available())return;
+      // EventSource hides HTTP status. Read the ticketed stream with fetch so
+      // an authorization failure can stop retries at either stage.
+      const response=await fetch(url,{signal,headers:{Accept:'text/event-stream'},
+        cache:'no-store',credentials:'omit',redirect:'error'});
+      if(!response.ok)throw Object.assign(new Error(),{httpStatus:response.status});
+      if(signal.aborted||!response.headers.get('Content-Type')?.startsWith('text/event-stream'))return;
+      const reader=response.body.getReader(),decoder=new TextDecoder();
+      const parser=CloudSync.createEventParser({onEvent(event){
+        if(event.type!=='plan_updated'||signal.aborted)return;
         let rev;
         try{({rev}=JSON.parse(event.data));}catch{return;}
         attempt=0;
-        if(typeof rev==='string'&&rev!==state.remoteRev)schedule(100);
-      });
-      source.onerror=()=>{
-        source.close();
-        if(stream!==source)return;
-        stream=null;
-        if(Date.now()-openedAt>=15000)attempt=0;
-        reconnect();
-      };
-    }catch{
-      if(!controller.signal.aborted)reconnect();
+        if(typeof rev==='string'&&rev!==state.remoteRev)schedule(100,true);
+      }});
+      opened=true;
+      openedAt=Date.now();
+      schedule(0,true);
+      while(!signal.aborted){
+        clearTimeout(timeout);
+        timeout=setTimeout(()=>controller.abort(),45000);
+        const {done,value}=await reader.read();
+        if(done)break;
+        parser.push(decoder.decode(value,{stream:true}));
+      }
+    }catch(error){
+      if(!signal.aborted&&[401,403].includes(error.httpStatus)){
+        authFailed=true;
+        update();
+      }
     }finally{
       clearTimeout(timeout);
-      if(ticket===controller)ticket=null;
+      controller.abort();
+      if(stream===controller){
+        stream=null;
+        opened=false;
+        if(Date.now()-openedAt>=15000)attempt=0;
+        if(!authFailed)reconnect();
+      }
     }
   }
   function resume(){
     if(available()){
       // Give a new stream a short head start so the first pull also covers
       // its registration window. The check still runs if the stream is slow.
-      schedule(stream?.readyState===EventSource.OPEN?0:200,true);
+      schedule(opened?0:200,true);
       void connect();
     }
     settle();
   }
   function pause(){
     stopEvents();
+    if(operation){
+      operation.abort();
+      operation=null;
+      refreshQueued=true;
+    }
     clearTimeout(timer);
     timer=null;
     update();
@@ -2361,7 +2376,10 @@ window.Mobile = (() => {
       if(dialog.open)dialog.close();
       pause();
     });
-    document.addEventListener('visibilitychange',()=>document.hidden?pause():resume());
+    document.addEventListener('visibilitychange',()=>{
+      if(document.hidden)pause();
+      else{active=true;resume();}
+    });
     resume();
   }
   const dialog=$('#cloudConflict');
@@ -2385,9 +2403,11 @@ window.Mobile = (() => {
     buttons.forEach(button=>button.disabled=true);
     $('#cloudConflictError').hidden=true;
     await withOperation(async(controller,signal)=>{
+      signal.addEventListener('abort',()=>buttons.forEach(button=>button.disabled=false),{once:true});
       let result;
       if(useRemote){
         result=await createClient().sync({signal});
+        if(signal.aborted)return;
         if(result.ok&&!result.plan){
           showResolutionError('云端暂无日程。可以保留手机日程并上传。');
           return;
@@ -2402,6 +2422,7 @@ window.Mobile = (() => {
             ...(match===null?{'If-None-Match':'*'}:{'If-Match':match})},
           body:JSON.stringify(draft)
         });
+        if(signal.aborted)return;
         const rev=response.headers.get('ETag');
         const validRev=/^"[\x21\x23-\x7e]+"$/.test(rev||'');
         if(response.status===404||(response.status===409&&validRev)){
@@ -2443,7 +2464,8 @@ window.Mobile = (() => {
   dialog.addEventListener('cancel',event=>{if(operation)event.preventDefault();});
   dialog.addEventListener('close',()=>{announced=true;});
 
-  M.sync={start,configure,localChange,settle,resume,showConflict,
+  M.sync={start,configure,localChange,settle,showConflict,
+    retry(){authFailed=false;attempt=0;resume();},
     get settings(){return {enabled:state.enabled,serverUrl:state.serverUrl||location.origin,token:state.token};},
     get status(){
       if(storageError)return {kind:'error',text:storageError};
@@ -2452,6 +2474,7 @@ window.Mobile = (() => {
       if(M.locked)return {kind:'error',text:'手机日程读取失败，请恢复备份后再同步。'};
       if(state.conflict)return {kind:'conflict',text:'冲突待处理'};
       if(navigator.onLine===false)return {kind:'offline',text:state.dirty?'离线待同步':'当前离线'};
+      if(authFailed)return {kind:'error',text:'同步密钥未通过验证，请检查后重试。'};
       if(operation)return {kind:'working',text:'同步中…'};
       if(state.lastError)return {kind:'error',text:state.lastError};
       if(pending)return {kind:'pending',text:'云端有更新，关闭当前编辑后应用。'};
@@ -2910,8 +2933,10 @@ window.Mobile = (() => {
     if(!status||!sync)return;
     status.dataset.kind=sync.kind;
     if(status.textContent!==sync.text)status.textContent=sync.text;
-    $('#cloudReview').hidden=sync.kind!=='conflict';
-    $('#cloudNow').hidden=sync.kind==='conflict';
+    const saved=M.sync.settings;
+    const review=sync.kind==='conflict'&&$('#cloudServer').value===saved.serverUrl&&$('#cloudToken').value===saved.token;
+    $('#cloudReview').hidden=!review;
+    $('#cloudNow').hidden=review;
     $('#cloudNow').disabled=!M.sync.settings.enabled||M.locked||sync.kind==='working';
     $('#cloudEnabled').disabled=M.locked;
   }
@@ -2932,14 +2957,19 @@ window.Mobile = (() => {
     }
     const applyFields=()=>{
       if(M.sync.settings.enabled){
+        if(server.value===M.sync.settings.serverUrl&&token.value===M.sync.settings.token)return;
         // Keep active credentials stable until the user requests a sync.
         error.textContent='点「立即同步」应用新的服务器地址或密钥。';
         error.hidden=false;
       }else save();
     };
     toggle.onchange=save;
+    server.oninput=token.oninput=()=>{
+      updateCloudSettings();
+      error.hidden=true;
+    };
     server.onchange=token.onchange=applyFields;
-    $('#cloudNow').onclick=()=>{if(save())M.sync.resume();};
+    $('#cloudNow').onclick=()=>{if(save())M.sync.retry();};
     $('#cloudReview').onclick=()=>M.sync.showConflict();
     updateCloudSettings();
   }

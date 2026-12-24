@@ -33,7 +33,7 @@ try{
     "/resource:$name.html,planner.html",'/resource:src\LICENSE-WebView2.txt,LICENSE-WebView2.txt')
   & $compiler @options @files
   if($LASTEXITCODE){throw 'C# compilation failed'}
-  & $compiler /nologo /optimize+ /codepage:65001 /target:exe /platform:x64 /reference:System.Security.dll /reference:System.Web.Extensions.dll /out:mcp\PlanWriter.exe src\PlanFiles.cs mcp\PlanWriter.cs
+  & $compiler /nologo /optimize+ /codepage:65001 /target:exe /platform:x64 /reference:System.Net.Http.dll /reference:System.Security.dll /reference:System.Web.Extensions.dll /out:mcp\PlanWriter.exe src\PlanFiles.cs mcp\PlanWriter.cs
   if($LASTEXITCODE){throw 'MCP writer compilation failed'}
   if($Verify){
     $report=Join-Path $cache 'verify.txt'
