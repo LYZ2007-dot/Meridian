@@ -41,6 +41,28 @@ final class PlannerTests: XCTestCase {
     }
 
     @MainActor
+    func testImportCopyRemovedAfterReadAndOnFailure() async throws {
+        let store = temporaryStore()
+        let bridge = PlannerBridge(host: PlannerController(), store: store)
+        let plan = #"{"version":1,"tasks":[]}"#
+        let source = try await store.exportFile(plan)
+        defer { try? FileManager.default.removeItem(at: source) }
+        let copy = source.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: copy) }
+        try FileManager.default.copyItem(at: source, to: copy)
+        let text = try await bridge.readImportCopy(at: copy)
+        XCTAssertEqual(text, plan)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: copy.path))
+        try Data([0xff]).write(to: copy)
+        do {
+            _ = try await bridge.readImportCopy(at: copy)
+            XCTFail("Invalid UTF-8 should fail")
+        } catch {}
+        XCTAssertFalse(FileManager.default.fileExists(atPath: copy.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
+    }
+
+    @MainActor
     func testBundledPageCanSaveInWebKit() async throws {
         let controller = PlannerController()
         controller.store = temporaryStore()

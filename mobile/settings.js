@@ -168,13 +168,12 @@
     }catch(e){if(e.name!=='AbortError')toast('无法导出备份，请重试');}
   }
   async function readText(reader,previous=false){
-    let raw,parsed,plan;
+    let raw,plan;
     try{raw=await reader();}
     catch{toast('读取备份失败，请检查文件');return;}
     if(!raw){if(previous)toast('还没有上一版备份');return;}
-    try{parsed=JSON.parse(raw.replace(/^\uFEFF/,''));}
-    catch{toast('无法识别这份 JSON 备份，原数据未变');return;}
-    try{plan=P.validate(parsed);}catch(e){toast(e.message);return;}
+    try{plan=DesktopSync.parse(raw.replace(/^\uFEFF/,''));}
+    catch(e){toast(e instanceof SyntaxError?'无法识别这份 JSON 备份，原数据未变':e.message);return;}
     const markerNote=plan.markers?.length?'、'+plan.markers.length+' 个时间点':'';
     if(!await M.confirm(previous?'恢复上一版？':'导入备份？',
       '将用备份中的 '+plan.tasks.length+' 件事项'+markerNote+'和 '+plan.groups.length+' 个分组替换本机现有数据。',previous?'恢复':'替换并导入'))return;

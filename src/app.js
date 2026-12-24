@@ -200,7 +200,7 @@ function syncDesktop(){
   // Forms and a drag keep references to the plan they opened on. Commit
   // against that version if saved, or load the latest file after dismissal.
   const quick=$('#quickForm input');
-  if(drag||editor.open||manager.open||$('#confirmBox').open||(quick?.value&&quick===document.activeElement)){
+  if(drag||editor.open||manager.open||$('#settings').open||$('#confirmBox').open||(quick?.value&&quick===document.activeElement)){
     desktopTimer=setTimeout(syncDesktop,250);
     return;
   }
@@ -267,6 +267,13 @@ function change(newData, message, undoable=true, replace=false) {
     else undoLog.pop();
   }
   data=saved?.next||newData;
+  // Saving another preference can merge an external calendar even while
+  // syncDesktop is deferred. Retire its old row indices without discarding drafts.
+  if(disk&&$('#settings').open&&!DesktopSync.same(newData.academicCalendar,data.academicCalendar)){
+    $('#academicEnabled').checked=AcademicWeeks.resolveCalendar(data).enabled;
+    $('#academicSummary').textContent='校历已更新';
+    $('#academicList').textContent='其他应用已修改校历，请重新打开设置查看。';
+  }
   render();
   if(saved&&message) toast(message,undoable);
   return true;

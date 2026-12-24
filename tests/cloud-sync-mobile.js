@@ -76,6 +76,20 @@ async function run(){
       await $('#titleField').waitFor({state:'hidden'});
     };
     const watchStream=()=>page.waitForResponse(res=>isStream(res.url())&&res.ok());
+    const denyPlan=code=>page.evaluate(code=>{
+      const original=window.fetch;
+      window.restoreFetch=()=>{window.fetch=original;};
+      window.denials=0;
+      window.fetch=(url,options)=>{
+        if(new URL(url,location.href).pathname!=='/api/plan')return original(url,options);
+        window.denials++;
+        return Promise.resolve(new Response('',{status:code}));
+      };
+    },code);
+    const expectDisconnected=async()=>{
+      for(let n=0;n<60&&streams.size;n++)await page.waitForTimeout(25);
+      assert.equal(streams.size,0,'Rejected plan left SSE running');
+    };
     const closed=()=>page.evaluate(()=>dispatchEvent(new Event('pagehide')));
     const open=()=>page.evaluate(()=>dispatchEvent(new Event('pageshow')));
     const conditional=rev=>new Promise((resolve,reject)=>{
@@ -134,9 +148,36 @@ async function run(){
     await page.setViewportSize({width:320,height:650});
     await verifyFits('.cloud-settings');
     await page.setViewportSize(mobile.viewport);
+    const beforeImport=await local();
+    const newerBackup={...beforeImport,tasks:beforeImport.tasks.map(t=>({...t,futureField:1}))};
+    await $('#importFile').setInputFiles({name:'newer.json',mimeType:'application/json',
+      buffer:Buffer.from('\uFEFF'+JSON.stringify(newerBackup))});
+    await $('#toast').filter({hasText:/请更新 Meridian/}).waitFor();
+    assert.ok(await $('#prompt').isHidden());
+    assert.deepEqual(await local(),beforeImport);
+    assert.equal((await remote()).rev,rev1);
+    console.log('PASS unknown v1 backup field prevents replacement while sync is enabled');
     await $('#sheetCancel').tap();
     await page.getByText(phoneTask.title,{exact:true}).first().waitFor();
     console.log('PASS authenticated first sync and ticket SSE without credentials in the URL');
+
+    // Rotate credentials only on the plan endpoint while the original SSE is live.
+    for(const code of [401,403]){
+      assert.equal(streams.size,1);
+      await denyPlan(code);
+      await page.evaluate(()=>Mobile.sync.retry());
+      await page.waitForFunction(()=>Mobile.sync.status.kind==='error');
+      await expectDisconnected();
+      await open();
+      await page.waitForTimeout(400);
+      assert.equal(await page.evaluate(()=>window.denials),1);
+      assert.equal(streams.size,0);
+      const recovered=watchStream();
+      await page.evaluate(()=>{window.restoreFetch();Mobile.sync.retry();});
+      await recovered;
+      await page.waitForFunction(()=>Mobile.sync.status.kind==='ready');
+    }
+    console.log('PASS active SSE stops after plan 401/403, stays stopped on pageshow and resumes on retry');
 
     const newTask=task('电脑新增日程','12');
     const marker={...P.blankMarker(day+'T12:45'),title:'电脑新增时间点'};
@@ -285,8 +326,17 @@ async function run(){
     assert.ok(!Object.hasOwn(JSON.parse(backup),'serverUrl')&&!Object.hasOwn(JSON.parse(backup),'token'));
     assert.equal(JSON.parse(backup).tasks.find(t=>t.id===phoneTask.id).title,'手机冲突草稿');
     assert.equal((await remote()).rev,conflictRev);
+    assert.equal(streams.size,1);
+    await denyPlan(403);
+    await $('#cloudKeepLocal').tap();
+    await $('#cloudConflictError').filter({hasText:/密钥/}).waitFor();
+    await expectDisconnected();
+    assert.equal((await remote()).rev,conflictRev);
+    await page.evaluate(()=>window.restoreFetch());
+    const resolvedStream=watchStream();
     await $('#cloudUseRemote').tap();
     await $('#cloudConflict[open]').waitFor({state:'hidden'});
+    await resolvedStream;
     await waitRev(conflictRev);
     assert.equal((await local()).tasks.find(t=>t.id===phoneTask.id).title,'电脑冲突修改');
     console.log('PASS editor draft survives SSE conflict; export excludes credentials; adopting remote works');

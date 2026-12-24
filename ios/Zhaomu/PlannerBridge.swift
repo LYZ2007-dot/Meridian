@@ -32,7 +32,7 @@ final class PlannerBridge: NSObject, WKScriptMessageHandlerWithReply, UIDocument
                 // asCopy gives us a local snapshot. The page confirms the replacement before writing.
                 let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.json], asCopy: true)
                 guard let file = try await pick(picker, on: host) else { return ("", nil) }
-                return (try await store.readText(at: file), nil)
+                return (try await readImportCopy(at: file), nil)
             case "export":
                 let file = try await store.exportFile(body["value"] ?? "")
                 defer { try? FileManager.default.removeItem(at: file) }
@@ -45,6 +45,11 @@ final class PlannerBridge: NSObject, WKScriptMessageHandlerWithReply, UIDocument
         } catch {
             return (nil, error.localizedDescription)
         }
+    }
+
+    func readImportCopy(at file: URL) async throws -> String {
+        defer { try? FileManager.default.removeItem(at: file) }
+        return try await store.readText(at: file)
     }
 
     private func pick(_ picker: UIDocumentPickerViewController, on host: PlannerController) async throws -> URL? {

@@ -9,6 +9,48 @@ using Microsoft.Web.WebView2.Core;
 namespace Shiyu{
   static class SmokeTests {
     [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr window,int message,IntPtr w,IntPtr l);
+    static void CheckClosing(PlannerWindow form){
+      var first=new FormClosingEventArgs(CloseReason.UserClosing,false);
+      var second=new FormClosingEventArgs(CloseReason.UserClosing,false);
+      if(!form.BeginCloseCheck(first)||!first.Cancel||form.BeginCloseCheck(second)||!second.Cancel)
+        throw new Exception("Repeated user close entered the draft check twice");
+      foreach(var reason in new[]{CloseReason.WindowsShutDown,CloseReason.TaskManagerClosing}){
+        var system=new FormClosingEventArgs(reason,false);
+        if(form.BeginCloseCheck(system)||system.Cancel)throw new Exception("System close blocked: "+reason);
+      }
+    }
+    static async Task CheckCalendar(WebView2 web){
+      var protectedRows=await web.ExecuteScriptAsync(@"(()=>{
+        openSettings({expandAcademic:true});
+        const external=AcademicWeeks.resolveCalendar(data);
+        external.terms.shift();
+        const text=JSON.stringify({...data,academicCalendar:external});
+        nativeStore.Write(text);
+        syncDesktop();
+        const unchanged=AcademicWeeks.resolveCalendar(data).terms.length===external.terms.length+1;
+        $('#academicList [data-remove-term=""1""]').click();
+        $('#settings').close();
+        return unchanged && nativeStore.Read()===text;
+      })()");
+      if(protectedRows!="true")throw new Exception("Settings did not protect calendar rows: "+protectedRows);
+      for(int i=0;i<30;i++){
+        if(await web.ExecuteScriptAsync("data.academicCalendar?.terms[0].name===AcademicWeeks.defaultTerms()[1].name")=="true")break;
+        await Task.Delay(50);
+      }
+      var merged=await web.ExecuteScriptAsync(@"(()=>{
+        if(data.academicCalendar?.terms[0].name!==AcademicWeeks.defaultTerms()[1].name)return false;
+        openSettings({expandAcademic:true});
+        const external=AcademicWeeks.resolveCalendar(data);
+        external.terms.shift();
+        nativeStore.Write(JSON.stringify({...data,academicCalendar:external}));
+        $('[data-appearance=clear]').click();
+        const safe=!$('#academicList [data-remove-term]') && data.theme==='clear' &&
+          data.academicCalendar.terms[0].name===external.terms[0].name;
+        $('#settings').close();
+        return safe;
+      })()");
+      if(merged!="true")throw new Exception("Calendar rows stale after closing settings or merging a preference");
+    }
     static async Task CheckWindow(WebView2 web) {
       var form=web.FindForm();
       form.WindowState=FormWindowState.Normal;
@@ -69,6 +111,8 @@ namespace Shiyu{
           document.querySelectorAll('.done-stamp path').length===2 &&
           data.tasks.find(t=>t.title==='羽毛球').incomplete===true");
         if(hasData!="true")throw new Exception("Saved state failed to load after restart");
+        await CheckCalendar(web);
+        CheckClosing((PlannerWindow)web.FindForm());
         File.WriteAllText(Program.Result,"PASS: native restart preserved location, deadline, highlights, outcomes and linked sessions");
         return;
       }

@@ -80,7 +80,14 @@
     if(navigator.onLine===false)return '';
     return '无法连接同步服务器，请检查网络和服务器地址。';
   }
+  function checkAuthorization(status){
+    if(status!==401&&status!==403)return;
+    authFailed=true;
+    stopEvents();
+    update();
+  }
   function record(result){
+    checkAuthorization(result.httpStatus);
     if(result.code==='Conflict'||result.code==='Incompatible'){
       announced=false;
       save({lastError:'',conflict:{code:result.code,rev:result.remoteRev??null}});
@@ -222,10 +229,7 @@
         parser.push(decoder.decode(value,{stream:true}));
       }
     }catch(error){
-      if(!signal.aborted&&[401,403].includes(error.httpStatus)){
-        authFailed=true;
-        update();
-      }
+      if(!signal.aborted)checkAuthorization(error.httpStatus);
     }finally{
       clearTimeout(timeout);
       controller.abort();
@@ -343,9 +347,14 @@
         if(result.code==='Incompatible'){
           record(result);
           showResolutionError('请更新 Meridian 后再采用这份云端日程。');
-        }else showResolutionError(errorText(result));
+        }else{
+          checkAuthorization(result.httpStatus);
+          showResolutionError(errorText(result));
+        }
         return;
       }
+      // A successful explicit retry of a conflict can resume the stream.
+      authFailed=false;
       if(currentOnDisk())await apply({draft,result},controller);
       if(!state.conflict){
         dialog.close();
