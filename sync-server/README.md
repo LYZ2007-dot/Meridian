@@ -1,6 +1,6 @@
 # Meridian 云同步服务
 
-Phase 1 提供一份个人计划的同步服务。Windows、手机和 Muse 的云同步入口将在后续阶段接入。托管页面现在可像普通 Meridian PWA 一样离线使用。启用服务与运行原有客户端是独立操作。
+每个部署保存一份个人计划，供 Windows 版、手机 PWA 和 [Muse MCP](../mcp/README.md) 共用。云同步默认关闭。部署后，在 Windows 版填入服务的 HTTPS 根地址，在同源 PWA 中保留默认地址。两端输入同一同步密钥并分别启用。首次同步前建议分别导出备份。
 
 ## 在 Cloudflare 上部署
 
@@ -14,7 +14,7 @@ Phase 1 提供一份个人计划的同步服务。Windows、手机和 Muse 的�
    npm run build:pwa
    ```
 
-3. 在 `sync-server` 中复制 `wrangler.toml.example` 为 `wrangler.toml`。用文本编辑器把示例 `plan.wenjiu.casa` 换成自己的子域名。域名应属于该 Cloudflare 账号下的活跃 DNS 区，子域名已有的 CNAME 需要先处理。发布后 Cloudflare 会为自定义域名管理 DNS 记录和 HTTPS 证书。[Cloudflare 自定义域名说明](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/)
+3. 在 `sync-server` 中复制 `wrangler.toml.example` 为 `wrangler.toml`。用文本编辑器把示例 `plan.example.com` 换成自己的子域名。域名应属于该 Cloudflare 账号下的活跃 DNS 区，子域名已有的 CNAME 需要先处理。发布后 Cloudflare 会为自定义域名管理 DNS 记录和 HTTPS 证书。[Cloudflare 自定义域名说明](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/)
 4. 在自己的终端生成同步密钥，并存入密码管理器。后续设备使用同一密钥访问这份计划。
 
    ```sh

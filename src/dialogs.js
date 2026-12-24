@@ -434,7 +434,7 @@ function download(text){
 const cloudSection=`<section class="data-box" id="cloudSection">
   <div class="pref"><b>云同步</b><output id="cloudStatus" aria-live="polite"></output></div>
   <label class="pref">启用云同步<input id="cloudEnabled" class="toggle-switch" type="checkbox"></label>
-  <label class="cloud-entry">服务器地址<input type="url" id="cloudUrl" autocomplete="off" spellcheck="false" placeholder="https://plan.wenjiu.casa"></label>
+  <label class="cloud-entry">服务器地址<input type="url" id="cloudUrl" autocomplete="off" spellcheck="false" placeholder="https://plan.example.com"></label>
   <label class="cloud-entry">同步密钥<input type="password" id="cloudToken" autocomplete="new-password" maxlength="4096"></label>
   <p id="cloudHint"></p>
   <div class="backup"><button id="cloudTest" class="secondary">测试连接</button>

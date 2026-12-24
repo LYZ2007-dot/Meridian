@@ -1,10 +1,10 @@
 # Meridian
 
-[![版本 v1.8.2](https://img.shields.io/badge/release-v1.8.2-356954)](https://github.com/LYZ2007-dot/Meridian/releases/tag/v1.8.2)
+[![版本 v1.9.0](https://img.shields.io/badge/release-v1.9.0-356954)](https://github.com/LYZ2007-dot/Meridian/releases/tag/v1.9.0)
 
 Meridian（原名「朝暮」）是一款手账风的离线时间管理与日程计划软件。先把事情记在左边，有空时再拖进右边的时间表。一件事可以分几天做，几件事也可以共用一个时段。
 
-[下载最新版本](https://github.com/LYZ2007-dot/Meridian/releases/latest) · [使用指南](需求与使用流程.md) · [iPhone 安装](ios/README.md) · [Muse 接入](mcp/README.md)
+[下载最新版本](https://github.com/LYZ2007-dot/Meridian/releases/latest) · [使用指南](需求与使用流程.md) · [iPhone 安装](ios/README.md) · [云同步部署](sync-server/README.md) · [Muse 接入](mcp/README.md)
 
 ![Meridian 纸质手帐周视图，使用示例数据展示左侧待办、校历周数、冬至、开票时间点与论文截止线](外观预览/Meridian-v1.8.0.png)
 
@@ -25,7 +25,17 @@ Meridian（原名「朝暮」）是一款手账风的离线时间管理与日程
 - **一次只做一部分。** 勾选「可延长」，每次单独记进度。再从左侧拖入另一时段就能续排，历史安排保留。普通事项再次拖入则会改期。
 - **多件事共用一段时间。** 选择「一起安排其他事项」，每项都享有完整时段，可分别完成或续排。拖名称只移动一项，拖共用时间则移动整组。
 
-## v1.8.2 更新
+## v1.9.0 更新
+
+**跨设备自动云同步（可选，默认纯离线）**。 想在手机上安排时间、回到 Windows 后接着做，可让两端连接自己的同步服务。离线时仍能编辑，恢复连接后会重试。独立改动会自动合并。如果首次绑定时两端计划不同，或同一字段发生冲突，请先备份再选择保留哪一份计划。
+
+1. 按[部署指南](sync-server/README.md)用 Cloudflare Workers 和自定义域名自部署。手机 PWA 与同步 API 由同一 HTTPS 域名托管。
+2. 在 Windows 版「设置与备份」中输入服务器根地址和同步密钥，测试连接后开启「启用云同步」。
+3. 在手机 Safari 中打开该域名，选择「添加到主屏幕」。从主屏幕打开 PWA，在设置里保留默认同源地址，填入同一密钥并启用同步。
+
+[Muse MCP](mcp/README.md) 现有 **19 个工具**。`get_sync_status` 只读取本机同步状态。启用同步后，窗口打开时由桌面端联网，窗口关闭时由 MCP 在查询日程前和本机写入后尝试同步。
+
+## 只定日期与当天事项
 
 - **只定日期。** 在桌面端或 iPhone 上新建、编辑事项时，直接选「只定日期」即可放入「当天」栏，无需勾选「可延长」，也不占用时间格。
 - **把待办拖到日期表头。** 桌面端可将左侧待办或时间轴上的日程拖到目标日期表头，也可右键表头新建当天事项。确定时间后，再从「当天」栏拖入时间轴。
@@ -52,7 +62,8 @@ Meridian（原名「朝暮」）是一款手账风的离线时间管理与日程
 ## 本地数据与隐私
 
 - **Windows** 自动保存到 `%LOCALAPPDATA%\ShiyuPlanner\plan.json`，同目录的 `plan.previous.json` 保留上一版。「朝暮」用户可沿用原有数据。
-- **浏览器与 iPhone** 各自保存数据，与 Windows 桌面端没有自动同步。清除浏览器数据、移动 HTML 文件或切换设备前，请先导出 JSON 备份。**导入会替换目标端的现有计划**，请先备份目标端。
+- **云同步** 会把整份计划和外观设置发送到所选服务器，服务端可以读取这些内容。请只使用可信服务。Windows 用当前用户的 DPAPI 保护密钥，手机 PWA 在本站点的浏览器存储中保存密钥。同步配置与密钥不写入计划备份。
+- **独立的 Meridian.html 和原生 iOS 应用** 仍各自保存数据，通过 JSON 备份转移计划。清除浏览器数据、移动 HTML 文件或切换设备前，请先导出 JSON 备份。**导入会替换目标端的现有计划**，请先备份目标端。
 - **可选的 Muse MCP 接口** 与 Windows 桌面端共用本地计划。除时间点和校历外，还能查空档和冲突、编辑事项、续排及撤销最近一次写入。接入需另按 [Muse 配置说明](mcp/README.md) 安装服务。工具返回的日程内容可能进入所选模型的上下文，请只在可信工作区启用并保留写入审批。
 
 ## 从源码构建与测试
@@ -74,13 +85,16 @@ node build-ios.js   # 更新 ios/Zhaomu/Web，供 PWA 和 Xcode 共用
 
 ```powershell
 npm.cmd ci --prefix mcp --ignore-scripts
-node --test tests/model.test.js tests/desktop-sync.test.cjs tests/mcp-tools.test.cjs tests/mcp-server.test.cjs tests/festivals.test.js tests/academic-weeks.test.js
+node --test tests/model.test.js tests/desktop-sync.test.cjs tests/mcp-tools.test.cjs tests/mcp-server.test.cjs tests/festivals.test.js tests/academic-weeks.test.js tests/cloud-sync.test.cjs
 .\build.ps1 -Verify
+node tests/cloud-sync-desktop.cjs
 node tests/mcp-desktop.cjs
+node tests/cloud-sync-mobile.js  # 需 Playwright 和 Edge，先运行 node build-ios.js
+node tests/muse-probe.cjs        # 需已安装 Muse CLI
 ```
 
 ## 更多文档
 
 - [需求与使用流程](需求与使用流程.md)详解拖动、并列、续排、快捷键与备份。
 - [iPhone 使用与构建](ios/README.md)介绍局域网预览、离线缓存和 Xcode 签名。
-- [Windows 与 Muse MCP](mcp/README.md)列出 18 个工具、注册命令与并发写入保护。
+- [Windows 与 Muse MCP](mcp/README.md)列出 19 个工具、注册命令与并发写入保护。
