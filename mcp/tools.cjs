@@ -59,6 +59,7 @@ function tool(name, description, properties, required = [], mode = 'read') {
   };
 }
 const tools = [
+  tool('get_sync_status','只读查询云同步开关、桌面运行状态、服务器源、最近同步时间、离线待同步及错误代码。不会发起同步或返回密钥。',{}),
   tool('list_groups','列出 Meridian 待办分组，第一组是新事项的默认分组。',{}),
   tool('list_tasks','查找事项并列出各次安排和进度。默认包含所有状态。指定 taskId 可查看完整备注。',{
     taskId, query:str('在标题、地点、备注中搜索', 300), groupId, outcome, starred:flag('只返回指定重点状态'),

@@ -91,9 +91,9 @@ test('Muse discovers the Windows MCP tools and writes then reads an isolated tas
       const {tools,input} = JSON.parse(body);
       if (step===0) {
         const names = tools.find(s=>s.name==='mcp__zhaomu')?.tools.map(t=>t.name) || [];
-        assert.ok(names.length>=18,'MCP catalog incomplete');
+        assert.equal(names.length,19,'MCP catalog incomplete');
         for (const [name] of calls) assert.ok(names.includes(name),name);
-        for (const extra of ['list_markers','create_marker','update_marker','delete_marker','get_academic_calendar','update_academic_calendar']) {
+        for (const extra of ['get_sync_status','list_markers','create_marker','update_marker','delete_marker','get_academic_calendar','update_academic_calendar']) {
           assert.ok(names.includes(extra),extra);
         }
         t.diagnostic('Muse discovered '+names.length+' tools');

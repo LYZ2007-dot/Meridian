@@ -3,6 +3,8 @@ using System.IO;
 using System.Text;
 using System.Threading;
 using System.Security.Cryptography;
+using System.Web.Script.Serialization;
+using System.Text.RegularExpressions;
 
 namespace Shiyu {
   // Both the WebView host and the short-lived MCP writer use this commit path.
@@ -46,6 +48,134 @@ namespace Shiyu {
         }
       }
     }
+    internal static JavaScriptSerializer Json() {
+      return new JavaScriptSerializer{MaxJsonLength=MaxChars*6,RecursionLimit=32};
+    }
+    internal sealed class SyncState {
+      public bool enabled {get;set;}
+      public string serverUrl {get;set;}
+      public string encryptedToken {get;set;}
+      public string remoteRev {get;set;}
+      public string baseHash {get;set;}
+      public string lastSyncedAt {get;set;}
+      public string lastError {get;set;}
+      public string generation {get;set;}
+
+      internal string Secret() {
+        if(String.IsNullOrEmpty(encryptedToken)||Endpoint(serverUrl)!=serverUrl)throw new InvalidDataException();
+        return Utf8.GetString(ProtectedData.Unprotect(Convert.FromBase64String(encryptedToken),
+          Utf8.GetBytes(serverUrl),DataProtectionScope.CurrentUser));
+      }
+      internal object PublicInfo() {
+        return new {enabled,serverUrl,lastSyncedAt,lastError,remoteRev,hasToken=!String.IsNullOrEmpty(encryptedToken)};
+      }
+    }
+    // Canonical origins only. Bind the DPAPI ciphertext to its destination.
+    internal static string Endpoint(string url) {
+      Uri uri;
+      if(!Uri.TryCreate(url,UriKind.Absolute,out uri)||uri.UserInfo!=""||uri.Query!=""||uri.Fragment!=""||
+        uri.AbsolutePath!="/"||uri.Host==""||url.Contains("\\")||
+        !(uri.Scheme=="https"||uri.Scheme=="http"&&(uri.Host=="localhost"||uri.Host=="127.0.0.1"||uri.Host=="[::1]")))
+        throw new InvalidDataException();
+      return uri.GetLeftPart(UriPartial.Authority);
+    }
+    string StatePath {get{return Path.Combine(folder,"sync-state.json");}}
+    string BasePath {get{return Path.Combine(folder,"sync-base.json");}}
+    internal SyncState State() {
+      if(!File.Exists(StatePath))return new SyncState();
+      var state=Json().Deserialize<SyncState>(File.ReadAllText(StatePath,Utf8));
+      if(state==null||String.IsNullOrEmpty(state.generation))throw new InvalidDataException();
+      return state;
+    }
+    internal bool DesktopRunning() {
+      Mutex mutex;
+      if(!Mutex.TryOpenExisting(@"Local\ShiyuTimePlanner-"+Path.GetFileName(folder),out mutex))return false;
+      mutex.Dispose();
+      return true;
+    }
+    void SaveState(SyncState state) {
+      state.generation=Guid.NewGuid().ToString("N");
+      Replace(StatePath,Json().Serialize(state),null);
+    }
+    internal SyncState Configure(bool enabled,string url,string token,bool clear) {
+      Directory.CreateDirectory(folder);
+      using(Lock()) {
+        var state=State();
+        if(clear)state=new SyncState();
+        else if(enabled) {
+          url=Endpoint(url);
+          if(state.serverUrl!=url)state=new SyncState{serverUrl=url};
+          if(!String.IsNullOrEmpty(token)){
+            if(token.Contains(",")||!Regex.IsMatch(token,@"\A[!-~]{1,4096}\z"))throw new InvalidDataException();
+            state.encryptedToken=Convert.ToBase64String(ProtectedData.Protect(Utf8.GetBytes(token),
+              Utf8.GetBytes(url),DataProtectionScope.CurrentUser));
+          }
+          state.Secret();
+        }
+        state.enabled=enabled&&!clear;
+        state.lastError=null;
+        SaveState(state);
+        if(state.remoteRev==null&&File.Exists(BasePath))File.Delete(BasePath);
+        return state;
+      }
+    }
+    internal object Snapshot(bool forMcp) {
+      using(Lock()) {
+        var state=State();
+        if(!state.enabled||forMcp&&DesktopRunning())return null;
+        string baseline=null;
+        if(state.remoteRev!=null) {
+          baseline=File.ReadAllText(BasePath,Utf8);
+          if(Revision(baseline)!=state.baseHash)throw new InvalidDataException();
+        }
+        var local=Read();
+        return new {state.generation,state.remoteRev,state.lastSyncedAt,state.serverUrl,baseline,local,
+          revision=Revision(local),token=forMcp?state.Secret():null};
+      }
+    }
+    internal sealed class SyncResult {
+      public string generation {get;set;}
+      public string revision {get;set;}
+      public string plan {get;set;}
+      public string rev {get;set;}
+      public string error {get;set;}
+    }
+    // Never hold plan.lock across a request. Compare both local revisions
+    // before committing. A torn base/state pair fails closed via baseHash.
+    internal bool Finish(SyncResult result,bool forMcp) {
+      using(Lock()) {
+        var state=State();
+        string before=Read();
+        if(!state.enabled||forMcp&&DesktopRunning()||state.generation!=result.generation||
+           Revision(before)!=result.revision)return false;
+        if(result.error==null) {
+          if(result.rev!=null) {
+            if(!Regex.IsMatch(result.rev,"\\A\"[\\x21\\x23-\\x7e]+\"\\z")||
+              String.IsNullOrEmpty(result.plan)||result.plan.Length>MaxChars)throw new InvalidDataException();
+            string hash=Revision(result.plan);
+            if(before!=result.plan)Replace(file,result.plan,Path.Combine(folder,"plan.previous.json"));
+            if(hash!=state.baseHash)Replace(BasePath,result.plan,null);
+            state.baseHash=hash;
+            state.remoteRev=result.rev;
+          }
+          state.lastSyncedAt=DateTime.UtcNow.ToString("o");
+        }else if(!Regex.IsMatch(result.error,@"\A(Conflict|Incompatible|Offline|Unauthorized|TooLarge|InvalidState)\z"))
+          throw new InvalidDataException();
+        state.lastError=result.error;
+        SaveState(state);
+        return true;
+      }
+    }
+    static void Replace(string target,string text,string backup) {
+      string tmp=target+".writing";
+      using(var stream=new FileStream(tmp,FileMode.Create,FileAccess.Write,FileShare.None)) {
+        byte[] bytes=Utf8.GetBytes(text);
+        stream.Write(bytes,0,bytes.Length);
+        stream.Flush(true);
+      }
+      if(File.Exists(target))File.Replace(tmp,target,backup);
+      else File.Move(tmp,target);
+    }
     internal bool Commit(string expected,string text,string operation,out bool logged) {
       logged=false;
       if(String.IsNullOrEmpty(text)||text.Length>MaxChars)throw new InvalidDataException();
@@ -53,14 +183,7 @@ namespace Shiyu {
         string before=Read();
         if((operation==null?before:Revision(before))!=expected)return false;
         if(before==text)return true;
-        string tmp=file+".writing";
-        using(var stream=new FileStream(tmp,FileMode.Create,FileAccess.Write,FileShare.None)) {
-          byte[] bytes=Utf8.GetBytes(text);
-          stream.Write(bytes,0,bytes.Length);
-          stream.Flush(true);
-        }
-        if(before.Length==0)File.Move(tmp,file);
-        else File.Replace(tmp,file,Path.Combine(folder,"plan.previous.json"));
+        Replace(file,text,Path.Combine(folder,"plan.previous.json"));
         if(operation!=null) {
           // Record only committed actions, never titles or notes. A failed log
           // append must not lead a client to retry an already completed create.

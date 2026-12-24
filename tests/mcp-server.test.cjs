@@ -12,11 +12,73 @@ async function fixture(t) {
   t.after(async()=>{await peer.client.close();fs.rmSync(dir,{recursive:true,force:true});});
   return {...peer,id,dir,file:path.join(dir,'plan.json')};
 }
+test('MCP syncs when desktop is closed, preserves offline writes and never returns credentials',async t=>{
+  const {call,raw,id,dir,file}=await fixture(t);
+  const {createServer}=require('../sync-server/node-server.cjs');
+  const {once}=require('node:events');
+  const {spawnSync}=require('node:child_process');
+  const assetsDir=path.join(dir,'public'),dataDir=path.join(dir,'remote');
+  const token='private-fixture-secret';
+  fs.mkdirSync(assetsDir,{recursive:true});
+  const server=await createServer({token,dataDir,assetsDir});
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  t.after(()=>{server.close();server.closeAllConnections();});
+  const origin='http://127.0.0.1:'+server.address().port;
+  const setup=spawnSync(path.resolve(__dirname,'../mcp/PlanWriter.exe'),['--verify',id,'--sync-test-setup'],
+    {input:origin+'\n'+token+'\n',encoding:'utf8',windowsHide:true});
+  assert.equal(setup.status,0);
+  const headers={Authorization:'Bearer '+token,'Content-Type':'application/json'};
+  const phone={...P.initial(),tasks:[{...P.blank(),title:'手机录入'}]};
+  const url=origin+'/api/plan';
+  const put=await fetch(url,{method:'PUT',headers:{...headers,'If-None-Match':'*'},body:JSON.stringify(phone)});
+  assert.equal(put.status,200);
+  const pulled=await call('list_tasks');
+  assert.equal(pulled.tasks[0].title,'手机录入');
+  const added=await call('create_task',{title:'云端可见'});
+  assert.equal(added.syncStatus,'synced');
+  const remote=await fetch(url,{headers});
+  assert.deepEqual(await remote.json(),JSON.parse(fs.readFileSync(file)));
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir,'sync-base.json'))),JSON.parse(fs.readFileSync(file)));
+  const state=await raw('get_sync_status');
+  assert.doesNotMatch(JSON.stringify(state),/token|secret|encrypted|serverUrl|Bearer/i);
+  assert.equal(state.structuredContent.enabled,true);
+  assert.equal(state.structuredContent.desktopRunning,false);
+  assert.equal(state.structuredContent.serverOrigin,origin);
+  assert.ok(state.structuredContent.lastSyncedAt);
+  assert.equal(state.structuredContent.pendingOffline,false);
+  server.close();
+  server.closeAllConnections();
+  await once(server,'close');
+  const offline=await call('create_task',{title:'断网保留'});
+  assert.equal(offline.syncStatus,'pending_offline');
+  assert.equal((await call('get_sync_status')).pendingOffline,true);
+  assert.ok(JSON.parse(fs.readFileSync(file)).tasks.some(t=>t.title==='断网保留'));
+  assert.doesNotMatch(fs.readFileSync(path.join(dir,'mcp-history.log'),'utf8'),/token|secret|Bearer/i);
+  assert.equal((await call('list_tasks')).total,3);
+  // A dirty local snapshot must merge against the original baseline even
+  // when the phone changed during the outage.
+  const baseline=JSON.parse(fs.readFileSync(path.join(dir,'sync-base.json')));
+  const localEdit=await call('update_task',{taskId:baseline.tasks[0].id,revision:offline.revision,title:'本机离线更改'});
+  assert.equal(localEdit.syncStatus,'pending_offline');
+  server.listen(Number(new URL(origin).port),'127.0.0.1');
+  await once(server,'listening');
+  const next=structuredClone(baseline);
+  next.tasks[0].title='手机离线更改';
+  const external=await fetch(url,{method:'PUT',headers:{...headers,'If-Match':remote.headers.get('etag')},body:JSON.stringify(next)});
+  assert.equal(external.status,200);
+  const conflict=await call('create_task',{title:'冲突时保留本机写入'});
+  assert.equal(conflict.syncStatus,'conflict');
+  assert.equal((await call('get_sync_status')).lastError,'Conflict');
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir,'sync-base.json'))),baseline);
+  assert.ok(JSON.parse(fs.readFileSync(file)).tasks.some(t=>t.title==='本机离线更改'));
+  assert.deepEqual(await (await fetch(url,{headers})).json(),next);
+});
 test('stdio discovery, offline persistence, preview, delete, exact undo and restart',async t=>{
   const {client,call,raw,id,dir,file} = await fixture(t);
   const {tools} = await client.listTools();
-  assert.equal(tools.length,18);
-  assert.equal(tools.filter(t=>t.annotations.readOnlyHint).length,7);
+  assert.equal(tools.length,19);
+  assert.equal(tools.filter(t=>t.annotations.readOnlyHint).length,8);
   assert.equal((await call('list_tasks')).total,0);
   assert.equal(fs.existsSync(file),false);
   const title = '写作业 📘';

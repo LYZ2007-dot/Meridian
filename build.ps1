@@ -27,12 +27,13 @@ try{
     $files=@('/define:VERIFY','src\Windows.cs','src\PlanFiles.cs','tests\SmokeTests.cs','tests\SyncTests.cs')
   }
   $options=@('/nologo','/optimize+','/codepage:65001','/target:winexe','/platform:x64',"/out:$exe",'/win32icon:src\Shiyu.ico','/win32manifest:src\Windows.manifest',
+    '/reference:System.Net.Http.dll','/reference:System.Security.dll','/reference:System.Web.Extensions.dll',
     '/reference:System.dll','/reference:System.Core.dll','/reference:System.Windows.Forms.dll','/reference:System.Drawing.dll',"/reference:$core","/reference:$forms",
     "/resource:$core,Microsoft.Web.WebView2.Core.dll","/resource:$forms,Microsoft.Web.WebView2.WinForms.dll","/resource:$loader,WebView2Loader.dll",
     "/resource:$name.html,planner.html",'/resource:src\LICENSE-WebView2.txt,LICENSE-WebView2.txt')
   & $compiler @options @files
   if($LASTEXITCODE){throw 'C# compilation failed'}
-  & $compiler /nologo /optimize+ /codepage:65001 /target:exe /platform:x64 /out:mcp\PlanWriter.exe src\PlanFiles.cs mcp\PlanWriter.cs
+  & $compiler /nologo /optimize+ /codepage:65001 /target:exe /platform:x64 /reference:System.Security.dll /reference:System.Web.Extensions.dll /out:mcp\PlanWriter.exe src\PlanFiles.cs mcp\PlanWriter.cs
   if($LASTEXITCODE){throw 'MCP writer compilation failed'}
   if($Verify){
     $report=Join-Path $cache 'verify.txt'

@@ -31,8 +31,9 @@ function shared() {
 }
 
 test('MCP 工具声明完整，读取和改动提示明确',()=>{
-  assert.equal(tools.length,17);
-  assert.equal(new Set(tools.map(t=>t.name)).size,17);
+  assert.equal(tools.length,18);
+  assert.equal(new Set(tools.map(t=>t.name)).size,18);
+  assert.equal(tools.find(t=>t.name==='get_sync_status').annotations.readOnlyHint,true);
   for (const tool of tools) {
     const {type,properties,required,additionalProperties} = tool.inputSchema;
     assert.equal(type,'object');
@@ -41,7 +42,7 @@ test('MCP 工具声明完整，读取和改动提示明确',()=>{
     assert.equal(tool.annotations.openWorldHint,false);
     if (tool.annotations.readOnlyHint) assert.equal(tool.annotations.destructiveHint,false);
   }
-  assert.equal(tools.filter(t=>t.annotations.readOnlyHint).length,7);
+  assert.equal(tools.filter(t=>t.annotations.readOnlyHint).length,8);
 });
 
 test('新建未排期待办，使用当前首分组，按备注搜索，修改分组、时间和状态',()=>{

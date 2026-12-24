@@ -424,12 +424,109 @@ function renderLibrary(){
     ${locate(t)}
     </article>`).join('')||'<p class="empty-results">没有符合条件的事项</p>';
 }
-function download(){
-  const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'});
+function download(text){
+  const blob=new Blob([typeof text==='string'?text:JSON.stringify(data,null,2)],{type:'application/json'});
   const a=document.createElement('a');
   a.href=URL.createObjectURL(blob);
   a.download='Meridian备份-'+dateKey()+'.json';
   a.click();setTimeout(()=>URL.revokeObjectURL(a.href),15000);
+}
+const cloudSection=`<section class="data-box" id="cloudSection">
+  <div class="pref"><b>云同步</b><output id="cloudStatus" aria-live="polite"></output></div>
+  <label class="pref">启用云同步<input id="cloudEnabled" class="toggle-switch" type="checkbox"></label>
+  <label class="cloud-entry">服务器地址<input type="url" id="cloudUrl" autocomplete="off" spellcheck="false" placeholder="https://plan.wenjiu.casa"></label>
+  <label class="cloud-entry">同步密钥<input type="password" id="cloudToken" autocomplete="new-password" maxlength="4096"></label>
+  <p id="cloudHint"></p>
+  <div class="backup"><button id="cloudTest" class="secondary">测试连接</button>
+    <button id="cloudNow" class="secondary">立即同步</button><button id="cloudClear" class="danger">清除密钥</button></div>
+</section>`;
+function showCloudStatus(status,reset=false){
+  cloudStatus=status;
+  const out=$('#cloudStatus');
+  if(!out)return;
+  const at=cloudState.lastSyncedAt;
+  out.textContent=status==='已同步'&&at?status+' · '+(Date.now()-Date.parse(at)<60000?'刚刚':
+    new Date(at).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})):status;
+  out.classList.toggle('danger',!!cloudConflict);
+  if(reset){
+    $('#cloudEnabled').checked=cloudState.enabled;
+    $('#cloudUrl').value=cloudState.serverUrl||'';
+    $('#cloudToken').value='';
+    $('#cloudToken').placeholder=cloudState.hasToken?'已保存 · 留空沿用原密钥':'输入服务器密钥';
+    $('#cloudClear').hidden=!cloudState.hasToken;
+    $('#cloudHint').textContent=cloudState.enabled?'修改地址或密钥后点「立即同步」保存。关闭同步会保留密钥。':
+      '填写地址和密钥后开启，同步全部日程和外观设置。密钥由 Windows 加密保存，不随备份导出。';
+  }
+}
+function bindCloud(){
+  showCloudStatus(cloudStatus,true);
+  const enabled=$('#cloudEnabled'),url=$('#cloudUrl'),token=$('#cloudToken'),hint=$('#cloudHint');
+  async function apply(action){
+    if(action==='configure'&&!enabled.checked){
+      hint.textContent='请先开启云同步。';
+      return;
+    }
+    const options={enabled:enabled.checked,url:url.value.trim(),token:token.value.trim()};
+    try{
+      if(action==='test'){
+        hint.textContent='正在验证服务器和密钥…';
+        const code=await cloudCall('test',options);
+        hint.textContent=[200,404].includes(code)?'连接成功，密钥有效。':code===401?'密钥无效，请重新输入。':'连接失败，请检查服务器。';
+      }else{
+        if(action==='disable'||action==='clear')options.enabled=false;
+        await cloudCall(action==='clear'?'clear':'configure',options);
+      }
+    }catch{
+      if(action!=='test')enabled.checked=cloudState.enabled;
+      hint.textContent='请检查 HTTPS 地址和密钥。更换服务器时需重新输入密钥。';
+    }
+  }
+  enabled.onchange=()=>apply(enabled.checked?'configure':'disable');
+  $('#cloudTest').onclick=()=>apply('test');
+  $('#cloudNow').onclick=()=>{
+    if(cloudConflict&&!token.value&&url.value===cloudState.serverUrl){
+      if(cloudConflict.code==='Incompatible')syncCloud();
+      else promptCloudConflict();
+    }else apply('configure');
+  };
+  $('#cloudClear').onclick=()=>apply('clear');
+  $('#settings').onclose=()=>{token.value='';};
+}
+let cloudPromptTimer;
+function promptCloudConflict(){
+  clearTimeout(cloudPromptTimer);
+  if(!cloudConflict||$('#cloudConflict')?.open)return;
+  if(drag||editor.open||manager.open||$('#confirmBox').open||$('#quickForm input')?.value){
+    cloudPromptTimer=setTimeout(promptCloudConflict,300);
+    return;
+  }
+  const problem=cloudConflict;
+  const box=document.createElement('dialog');
+  box.id='cloudConflict';
+  box.onclose=()=>box.remove();
+  const newer=problem.code==='Incompatible';
+  box.innerHTML=titleBar(newer?'需要更新 Meridian':'云同步有冲突')+
+    '<p>'+(newer?'日程包含此版本不支持的数据。已暂停同步，请更新 Meridian 后重试。':
+      problem.remoteRev?'本机和云端的日程无法自动合并。选择后会替换另一端的整份日程，建议先导出本机备份。':
+      '云端原有的日程已不存在。可以用本机日程重新建立云端副本。')+'</p>'+
+    '<div class="cloud-actions"><button class="secondary" id="cloudBackup" autofocus>先导出本机备份</button>'+
+    (newer?'':'<button class="secondary" id="cloudLocal">保留本机并覆盖云端</button>'+
+      (problem.remoteRev?'<button class="secondary" id="cloudRemote">采用云端最新</button>':''))+
+    '<button data-close>稍后处理</button></div>';
+  document.body.append(box);
+  $('#cloudBackup').onclick=()=>{
+    try{
+      const current=nativeStore.Read();
+      download(JSON.stringify(current?DesktopSync.parse(current):data,null,2));
+    }catch{
+      $('#cloudBackup').textContent='无法读取此版本，请先更新 Meridian';
+    }
+  };
+  for(const [id,choice] of [['cloudLocal','local'],['cloudRemote','remote']]){
+    const button=$('#'+id);
+    if(button)button.onclick=()=>{box.close();syncCloud(choice);};
+  }
+  box.showModal();
 }
 function openSettings(options){
   const el=$('#settings');
@@ -470,7 +567,8 @@ function openSettings(options){
         <p class="academic-hint">第 1 周开始日期会自动对齐到所在周的周一，修改后立即生效。</p>
       </div>
     </section>
-    <div class="data-box"><b>本机数据</b><p>${nativeStore?'数据存放在 %LOCALAPPDATA%\\ShiyuPlanner，自动保留上一版。':'数据仅存在当前浏览器中。移动网页文件、更换浏览器或清理浏览数据前请导出备份。'} 不会自动同步到其他设备。</p>
+    ${nativeStore?cloudSection:''}
+    <div class="data-box"><b>本机数据</b><p>${nativeStore?'数据存放在 %LOCALAPPDATA%\\ShiyuPlanner，自动保留上一版。':'数据仅存在当前浏览器中。移动网页文件、更换浏览器或清理浏览数据前请导出备份。不会自动同步到其他设备。'}</p>
     ${saveFailure?'<p class="danger">'+esc(saveFailure)+'</p>':''}
     <div class="backup"><button class="secondary" id="export">${icon('Download',16)}导出备份</button>
     <button class="secondary" id="import">${icon('Upload',16)}导入备份</button></div></div>
@@ -580,6 +678,7 @@ function openSettings(options){
     if(select.id==='zoom')scrollArea.scrollTop=at*data.zoom-14;
     if(select.id==='startHour')scrollStart();
   };
+  if(nativeStore)bindCloud();
   $('#export').onclick=download; $('#import').onclick=()=>$('#importFile').click();
   el.showModal();
   if(editorOpen)$('#academicField',el)?.scrollIntoView({block:'nearest'});

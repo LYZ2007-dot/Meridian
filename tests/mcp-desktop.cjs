@@ -24,6 +24,7 @@ async function run() {
     const taskId = task.id;
     app = spawn(path.join(cache,'verify.exe'),[id,'sync'],{windowsHide:true,stdio:'ignore'});
     await waitFor('ready');
+    assert.equal((await call('get_sync_status')).desktopRunning,true);
     const start = Date.now();
     await call('create_task',{title:'实时新增'});
     await waitFor('editing');
@@ -50,6 +51,7 @@ async function run() {
     console.log('PASS MCP marker create/update/delete → WebView2 live DOM sync in '+(Date.now()-markerStart)+' ms');
     for (let i=0;i<100 && app.exitCode===null;i++)await delay(50);
     assert.equal(app.exitCode,0);
+    assert.equal((await call('get_sync_status')).desktopRunning,false);
     const result = await call('list_tasks',{taskId});
     assert.equal(result.tasks[0].notes,'外部笔记');
     await call('set_outcome',{taskId,revision:result.revision,outcome:'done'});

@@ -5,6 +5,7 @@ const { spawnSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const { isDeepStrictEqual } = require('node:util');
 const P = require('../src/model.js');
+const CloudSync = require('../src/cloud-sync.js');
 const revisionOf = text => createHash('sha256').update(text).digest('hex');
 const writer = path.join(__dirname, 'PlanWriter.exe');
 const maxChars = 20 * 1024 * 1024;
@@ -24,7 +25,7 @@ function storage(args) {
     throw Error('参数无效。测试必须指定独立的 --verify ID。');
   }
   const run = (extra,input) => spawnSync(writer,[...args,...extra],{
-    windowsHide:true, encoding:'utf8', timeout:15000, input
+    windowsHide:true, encoding:'utf8', timeout:15000, maxBuffer:64*1024*1024, input
   });
   // Environment.SpecialFolder is authoritative, even if Muse filters env vars.
   const root = run(['--folder']);
@@ -51,7 +52,59 @@ function storage(args) {
     if (!old.writable || before !== old.revision) throw Error('备份已改变，不能安全撤销。');
     return {plan:old.plan,result:{undone:action}};
   }
-  function commit(action,base,plan) {
+  function ipc(command,input) {
+    const child=run([command],input);
+    if(child.status!==0)throw Error('无法获取本机同步状态。');
+    // Never forward the pipe, process errors or raw server responses.
+    try{return JSON.parse(child.stdout);}
+    catch{throw Error('无法解析本机同步状态。');}
+  }
+  function config(){
+    const text=readFile('sync-state.json',true);
+    return text?JSON.parse(text):{};
+  }
+  function status(){
+    const desktopRunning=ipc('--desktop');
+    let state={},serverOrigin=null;
+    try{
+      state=config();
+      if(state.serverUrl)serverOrigin=new URL(state.serverUrl).origin;
+    }catch{state={lastError:'InvalidState'};}
+    const lastError=['Conflict','Incompatible','Offline','Unauthorized','TooLarge','InvalidState'].includes(state.lastError)
+      ?state.lastError:null;
+    const lastSyncedAt=typeof state.lastSyncedAt==='string'&&/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+Z$/.test(state.lastSyncedAt)
+      ?state.lastSyncedAt:null;
+    return {enabled:state.enabled===true,desktopRunning,serverOrigin,lastSyncedAt,pendingOffline:lastError==='Offline',lastError};
+  }
+  async function synchronize(force){
+    try{
+      const state=config();
+      if(!state.enabled)return {};
+      if(ipc('--desktop'))return {syncStatus:'desktop'};
+      if(!force&&Date.now()-Date.parse(state.lastSyncedAt)<3000)return {};
+      const snapshot=ipc('--sync-snapshot','snapshot\n');
+      if(!snapshot)return {syncStatus:'desktop'};
+      const {generation,revision,local,baseline,serverUrl,remoteRev,token}=snapshot;
+      const client=CloudSync.createClient({baseUrl:serverUrl,token});
+      const result=await client.sync({base:baseline?JSON.parse(baseline):null,baseRev:remoteRev,
+        local:local?JSON.parse(local):P.initial(),signal:AbortSignal.timeout(2500)});
+      const error=result.ok?null:['Conflict','Incompatible','InvalidState'].includes(result.code)?result.code:
+        result.httpStatus===401?'Unauthorized':result.httpStatus===413?'TooLarge':'Offline';
+      const plan=result.ok&&result.rev?JSON.stringify(result.plan):null;
+      if(!ipc('--sync-finish',JSON.stringify({generation,revision,plan,rev:result.rev,error})))
+        return {syncStatus:'pending_retry'};
+      if(error)return {syncStatus:({Offline:'pending_offline',Conflict:'conflict',Incompatible:'incompatible',
+        Unauthorized:'unauthorized',TooLarge:'too_large'})[error]||'invalid_state'};
+      return {syncStatus:'synced',revision:plan?revisionOf(plan):revision};
+    }catch{
+      return {syncStatus:'invalid_state'};
+    }
+  }
+  async function read(){
+    await synchronize(false);
+    return parse(readFile('plan.json',true));
+  }
+  async function commit(action,base,plan) {
     if (!base.writable) throw Error('文件包含其他版本的字段。请先核对 Meridian 与 MCP 版本，以免丢失数据。');
     const text = JSON.stringify(P.validate(plan));
     if (text.length > maxChars) throw Error('日程超过桌面版容量限制。');
@@ -59,13 +112,13 @@ function storage(args) {
     if (base.revision === revision) return {revision,changed:false};
     const res = run([],action+'\n'+base.revision+'\n'+text);
     switch (res.status) {
-      case 0: return {revision,changed:true};
-      case 5: return {revision,changed:true,warning:'日程已保存，但操作日志未写入。请勿重复操作。'};
+      case 0: return {revision,changed:true,...await synchronize(true)};
+      case 5: return {revision,changed:true,warning:'日程已保存，但操作日志未写入。请勿重复操作。',...await synchronize(true)};
       case 3: throw Error('保存期间日程已变化。请重新查询后再操作。');
       case 4: throw Error('请先退出不支持同步的旧版 Meridian（或朝暮）。');
       default: throw Error('无法确认写入结果。请先重新查询，检查存储目录和权限。');
     }
   }
-  return {read:()=>parse(readFile('plan.json',true)), commit, previous};
+  return {read,commit,previous,status};
 }
 module.exports = {storage,revisionOf};
