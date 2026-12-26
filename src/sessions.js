@@ -30,7 +30,9 @@ function sessionHistory(t){
   if(!slots.length||(!t.start&&slots.length===1&&t.extendable===false))return '';
   return `<details class="session-history"><summary>历次安排 · ${slots.length} 次</summary>${slots.map(s=>{
     const entry=s.items.find(i=>i.taskId===t.id);
-    return `<p>${esc(slotText(s))}${s.title?' · '+esc(s.title):''}${entry.incomplete&&!t.done?' · 没完成':''}${entry.progress?'<br>'+esc(entry.progress):''}</p>`;
+    const mark=itemOutcome(t,entry);
+    const tag=mark==='done'?' · 已完成':mark==='incomplete'?' · 没完成':'';
+    return `<p>${esc(slotText(s))}${s.title?' · '+esc(s.title):''}${tag}${entry.progress?'<br>'+esc(entry.progress):''}</p>`;
   }).join('')}</details>`;
 }
 function previousProgress(t,before,excludeId){
@@ -61,26 +63,26 @@ function sessionClasses(s){
 }
 // Each uninterrupted group of completed rows shares one stripe pattern.
 // Grid lines keep the ink aligned even when a short card expands or scrolls.
-function completedInk(tasks){
+function completedInk(entries){
   let html='';
-  for(let i=0;i<tasks.length;){
-    if(!tasks[i].done){i++;continue;}
+  for(let i=0;i<entries.length;){
+    if(entries[i].mark!=='done'){i++;continue;}
     const first=i;
-    while(i<tasks.length&&tasks[i].done)i++;
+    while(i<entries.length&&entries[i].mark==='done')i++;
     const count=i-first;
     const fadeIn=first>0?' fade-top':'';
-    const fadeOut=i<tasks.length?' fade-bottom':'';
-    html+=`<span class="strip-ink completed-run${fadeIn}${fadeOut}" style="grid-row:${first+1} / ${i+1};--run-length:${count}">${stampHtml(tasks[first])}</span>`;
+    const fadeOut=i<entries.length?' fade-bottom':'';
+    html+=`<span class="strip-ink completed-run${fadeIn}${fadeOut}" style="grid-row:${first+1} / ${i+1};--run-length:${count}">${stampHtml(entries[first].task,entries[first].item)}</span>`;
   }
   return html;
 }
 function sessionContents(s,showProgress=true){
-  const tasks=s.items.map(i=>byId(i.taskId));
+  const entries=s.items.map(item=>{const task=byId(item.taskId);return {task,item,mark:itemOutcome(task,item)};});
   const slash=isSlashDone();
-  const complete=slash&&tasks.length>0&&tasks.every(t=>t.done);
-  const rows=s.items.map((item,i)=>{
-    const t=tasks[i],progress=sessionProgress(s,item),mark=itemOutcome(t,item);
-    const previous=i?toneOf(tasks[i-1]):null;
+  const complete=slash&&entries.length>0&&entries.every(e=>e.mark==='done');
+  const rows=entries.map(({task:t,item,mark},i)=>{
+    const progress=sessionProgress(s,item);
+    const previous=i?toneOf(entries[i-1].task):null;
     const label=[t.title,marks[mark],progress,t.location,deadlineText(t)].filter(Boolean).join(' · ');
     const rowStamp=mark==='incomplete'||(!slash&&mark==='done');
     return `<div class="session-item session-strip c${toneOf(t)} ${mark}" data-member="${t.id}" aria-label="${esc(label)}" title="${esc(label)}">
@@ -94,9 +96,9 @@ function sessionContents(s,showProgress=true){
       ${markControls(t,s)}
     </div>`;
   }).join('')||'<span class="session-empty">从待办拖入事项</span>';
-  const inside=rows+(!slash||complete?'':completedInk(tasks));
+  const inside=rows+(!slash||complete?'':completedInk(entries));
   const contents=s.day?inside:`<div class="session-stack">${inside}</div>`;
-  return contents+(complete?`<span class="strip-ink completed-card">${stampHtml(tasks[0])}</span>`:'');
+  return contents+(complete?`<span class="strip-ink completed-card">${stampHtml(entries[0].task,entries[0].item)}</span>`:'');
 }
 function sessionEditButton(s){
   const label=s.items.length===1?'编辑事项':'编辑整组安排';
@@ -182,7 +184,10 @@ function openSession(seed,backForm=null){
   const start=seed.start||day+'T14:00',end=seed.end||day+'T17:00';
   const source=seed.id?sessionById(seed.id):null;
   const removed=new Map();
-  const rows=seed.items.map(i=>({task:i.draft||byId(i.taskId),progress:i.progress||'',incomplete:!!i.incomplete}));
+  const rows=seed.items.map(i=>{
+    const task=i.draft||byId(i.taskId);
+    return {task,progress:i.progress||'',mark:itemOutcome(task,i)};
+  });
   const group=backForm?+backForm.elements.color.value:data.groups[0].id;
   editor.innerHTML=`<form id="sessionForm">
     ${titleBar(seed.id?'编辑这次安排':seed.continuation?'继续安排':'一起安排多件事')}
@@ -192,7 +197,7 @@ function openSession(seed,backForm=null){
     </div>
     <div class="date-line session-date"><span>日期</span><input id="sessionDay" aria-label="安排日期" type="date" required min="1900-01-01" max="2199-12-31" value="${day}"></div>
     ${timeFields(start,end)}
-    <div class="session-intro"><b>想做的事</b><span>不分先后，整项做完再勾选</span></div>
+    <div class="session-intro"><b>想做的事</b><span>勾选仅标记本次安排，整项结束请在待办勾选</span></div>
     <div id="sessionRows"></div>
     <div class="session-add">
       ${icon('Plus',17)}<input id="sessionQuery" aria-label="搜索或添加事项" autocomplete="off" maxlength="300" placeholder="搜索待办，或输入新事项">
@@ -240,12 +245,12 @@ function openSession(seed,backForm=null){
     }
   }
   function showContinue(){
-    if(seed.id)$('#continueSession').hidden=!rows.some(r=>outcome(r.task)==='unmarked');
+    if(seed.id)$('#continueSession').hidden=!rows.some(r=>!r.task.done||r.mark!=='done');
   }
   function drawRows(){
-    $('#sessionRows').innerHTML=rows.map(({task:t,progress,incomplete},i)=>`<div class="session-row c${toneOf(t)}">
-      <label><input type="checkbox" data-row="${i}" aria-label="完成整项 ${esc(t.title)}" ${t.done?'checked':''} ${t.incomplete?'disabled':''}>
-        <b>${esc(t.title)}${!t.done&&(incomplete||t.incomplete)?'（没完成）':''}</b>${deadlineNote(t)}</label>
+    $('#sessionRows').innerHTML=rows.map(({task:t,progress,mark},i)=>`<div class="session-row c${toneOf(t)}">
+      <label><input type="checkbox" data-row="${i}" aria-label="本次完成 ${esc(t.title)}" ${mark==='done'?'checked':''}>
+        <b>${esc(t.title)}${mark==='incomplete'?'（没完成）':''}</b>${deadlineNote(t)}</label>
       <button type="button" data-detach="${i}" title="仅从这次安排中移除">${icon('Minus',16)}</button>
       <small class="last-progress" data-row="${i}"></small>
       <input class="progress-input" data-row="${i}" aria-label="${esc(t.title)}本次进度" value="${esc(progress)}" maxlength="2000" placeholder="记下本次进度（可选）" autocomplete="off">
@@ -254,7 +259,7 @@ function openSession(seed,backForm=null){
       const idx=+b.dataset.detach,row=rows[idx];
       const orig=source?.items.find(i=>i.taskId===row.task.id);
       const detach=()=>{
-        removed.set(row.task.id,{progress:row.progress,incomplete:row.incomplete});
+        removed.set(row.task.id,{progress:row.progress,mark:row.mark});
         rows.splice(idx,1);drawRows();choices();
       };
       if(row.progress.trim()||orig?.progress){
@@ -264,8 +269,8 @@ function openSession(seed,backForm=null){
     for(const input of $$('.progress-input',form))input.oninput=()=>{rows[+input.dataset.row].progress=input.value;};
     for(const box of $$('#sessionRows input[type=checkbox]'))box.onchange=()=>{
       const row=rows[+box.dataset.row];
-      if(box.checked)row.incomplete=false;
-      row.task=withOutcome(row.task,box.checked?'done':'unmarked');drawRows();
+      row.mark=box.checked?'done':'unmarked';
+      drawRows();
     };
     showContinue();drawHistory();
   }
@@ -287,7 +292,8 @@ function openSession(seed,backForm=null){
   function add(t){
     if(t&&!rows.some(r=>r.task.id===t.id)){
       const prior=removed.get(t.id)||source?.items.find(i=>i.taskId===t.id)||seed.items.find(i=>i.taskId===t.id);
-      rows.push({task:t,progress:prior?.progress||'',incomplete:!!prior?.incomplete});
+      const mark=prior?.mark??itemOutcome(t,prior);
+      rows.push({task:t,progress:prior?.progress||'',mark});
     }
     query.value='';drawRows();choices();query.focus();
   }
@@ -320,23 +326,32 @@ function openSession(seed,backForm=null){
       $('#deleteSession').click();return;
     }
     const {start,end}=values();
+    let basePlan=data;
     const cleaned=rows.map(r=>{
-      let task=r.task,incomplete=!!r.incomplete;
-      if(!task.done&&task.incomplete){
+      let task=r.task,mark=r.mark;
+      const orig=byId(task.id);
+      const origItem=source?.items.find(i=>i.taskId===task.id);
+      if(orig?.done&&mark!=='done'&&!(mark==='incomplete'&&origItem?.incomplete)){
+        basePlan=setOccurrenceOutcome(basePlan,source,task.id,mark);
+        task=basePlan.tasks.find(x=>x.id===task.id)||withOutcome(task,'unmarked');
+      }else if(orig?.done){
+        task=withOutcome(task,'done');
+      }else if(task.done||task.incomplete){
         task=withOutcome(task,'unmarked');
-        incomplete=true;
       }
       if(task.extendable===false){
         const {extendable,...rest}=task;
         task=rest;
       }
-      return {task,progress:r.progress.trim(),incomplete};
+      const itemMark=task.done?(mark==='incomplete'?'incomplete':'unmarked'):mark;
+      return {task,progress:r.progress.trim(),mark:itemMark};
     });
     const s={id:seed.id||Planner.id(),title:seed.title||'',...(timed?{start,end}:{day:date.value}),
-      items:cleaned.map(r=>({taskId:r.task.id,progress:r.progress,...(!r.task.done&&r.incomplete?{incomplete:true}:{})}))};
+      items:cleaned.map(r=>({taskId:r.task.id,progress:r.progress,
+        ...(r.mark==='done'?{done:true}:{}),...(r.mark==='incomplete'?{incomplete:true}:{})}))};
     const selected=new Map(cleaned.map(r=>[r.task.id,r.task]));
-    const tasks=[...cleaned.filter(r=>!byId(r.task.id)).map(r=>r.task),...data.tasks.map(t=>selected.get(t.id)||t)];
-    const nextPlan=Planner.putSession({...data,tasks},s);
+    const tasks=[...cleaned.filter(r=>!basePlan.tasks.some(x=>x.id===r.task.id)).map(r=>r.task),...basePlan.tasks.map(t=>selected.get(t.id)||t)];
+    const nextPlan=Planner.putSession({...basePlan,tasks},s);
     if(seed.id){
       const prev=sessionById(seed.id);
       const detached=new Set((prev?.items||[]).map(i=>i.taskId));
@@ -347,7 +362,9 @@ function openSession(seed,backForm=null){
     if(!change(nextPlan,'已保存弹性安排'))return;
     const saved=sessionById(s.id);
     if(!saved){editor.close();return;}
-    const carry=saved.items.filter(i=>outcome(byId(i.taskId))==='unmarked').map(({taskId})=>({taskId}));
+    const openItems=saved.items.filter(i=>outcome(byId(i.taskId))==='unmarked');
+    const unfinished=openItems.filter(i=>itemOutcome(byId(i.taskId),i)!=='done');
+    const carry=(unfinished.length?unfinished:openItems).map(({taskId})=>({taskId}));
     if(continueLater&&carry.length){
       openFollowing(saved,carry);
       return;

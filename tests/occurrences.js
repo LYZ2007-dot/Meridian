@@ -61,18 +61,28 @@ const dir=process.env.SHIYU_TEST||require('node:os').tmpdir();
     await member('shared',paper).hover();
     assert.equal(await member('shared',paper).locator('.mark-controls').evaluate(e=>getComputedStyle(e).flexDirection),'row');
     await member('shared',paper).locator('[data-done]').click();
-    assert.equal(await $('.session-card .done-stamp').count(),3);
+    assert.equal(await $('.session-card .done-stamp').count(),1);
+    assert.equal(await member('shared',paper).locator('.done-stamp').count(),1);
+    assert.equal(await slot('old').locator('.done-stamp').count(),0);
+    assert.equal(await slot('last').locator('.done-stamp').count(),0);
     assert.equal(await member('shared',learn).locator('.done-stamp').count(),0);
+    assert.equal(await row(paper).count(),1);
+    await row(paper).locator('[data-done]').click();
+    assert.equal(await $('.session-card .done-stamp').count(),3);
     assert.equal(await row(paper).count(),0);
     await page.reload();
     await page.mouse.move(5,5);
     await page.evaluate(()=>document.fonts.ready);
     await shot('ink');
     await slot('last').locator('[data-done]').click();
+    assert.equal(await row(paper).count(),1);
+    assert.equal(await slot('old').locator('.done-stamp').count(),1);
+    assert.equal(await member('shared',paper).locator('.done-stamp').count(),1);
+    assert.equal(await slot('last').locator('.done-stamp').count(),0);
     await member('shared',learn).locator('[data-incomplete]').click();
     assert.equal(await $('.session-card .incomplete-stamp').count(),1);
-    await undo();assert.deepEqual(await read(),initial);
-    console.log('PASS 单项、并列事项和普通日程使用原分类色，仅后续安排标「续」，整项完成同步所有完成标记，红叉不影响同组事项');
+    await undo();await undo();await setPlan(page,initial);
+    console.log('PASS 单项、并列事项和普通日程使用原分类色，仅后续安排标「续」，卡片点完成只标单次，侧栏点完成整项结案，红叉不影响同组事项');
 
     let plan=await drag(member('shared',paper),await to(20,13),async()=>{
       assert.equal(await $('.drag-card b').innerText(),paper.title);
@@ -238,12 +248,18 @@ const dir=process.env.SHIYU_TEST||require('node:os').tmpdir();
     assert.equal(await row(missPlain).count(),0);
     assert.equal(await slot(histSession.id).locator('.incomplete-stamp').count(),1);
     assert.equal(await slot(contSession.id).locator('.incomplete-stamp').count(),0);
-    // Marking done on one occurrence completes the whole task and exits todo.
+    // Marking done on one occurrence marks ONLY that occurrence, keeps histSession red X and task in todo.
     await slot(contSession.id).hover();
     await slot(contSession.id).locator('[data-done]').click();
+    assert.equal(await row(missExt).count(),1);
+    assert.equal(await slot(contSession.id).locator('.done-stamp').count(),1);
+    assert.equal(await slot(histSession.id).locator('.incomplete-stamp').count(),1);
+    // Marking done on sidebar completes the whole task, exits todo, and preserves histSession's red X.
+    await row(missExt).locator('[data-done]').click();
     assert.equal(await row(missExt).count(),0);
-    assert.equal(await $('.session-card .done-stamp').count(),2);
-    console.log('PASS 红叉事项开可延长回待办、续排不带红叉、三种方式取消续排均留在待办、单次红叉独立与整项完成');
+    assert.equal(await slot(contSession.id).locator('.done-stamp').count(),1);
+    assert.equal(await slot(histSession.id).locator('.incomplete-stamp').count(),1);
+    console.log('PASS 红叉事项开可延长回待办、续排不带红叉、三种方式取消续排均留在待办、单次完成独立与侧栏整项结案保留红叉');
     assert.deepEqual(errors,[]);
   }catch(e){await shot('failure');throw e;}
   finally{await browser.close();}

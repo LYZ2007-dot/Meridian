@@ -387,3 +387,46 @@ test('MCP direct date-only task (non-extendable default), timed conversion, outc
   assert.equal(undoneTimed.undone,'update_task');
   assert.equal(JSON.parse(fs.readFileSync(file,'utf8')).sessions[0].day,'2026-12-25');
 });
+test('MCP per-occurrence done vs whole-task scope, undo and unknown-field protection over stdio', async t=>{
+  const {call,raw,file} = await fixture(t);
+  const created = await call('create_task',{title:'数电 project',start:'2026-12-19T14:00',end:'2026-12-19T17:00',extendable:true});
+  const taskId = created.task.id;
+  const satId = created.task.placements[0].placementId;
+  const cont = await call('continue_task',{taskId,start:'2026-12-20T14:00',end:'2026-12-20T17:00',revision:created.revision});
+  const sunId = cont.task.placements[1].placementId;
+  // Multi-placement without placementId or scope="task" is rejected safely.
+  assert.ok((await raw('set_outcome',{taskId,outcome:'done',revision:cont.revision})).isError);
+  // Mark Saturday done only -> Sunday remains unmarked and task stays in todo.
+  const satDone = await call('set_outcome',{taskId,placementId:satId,outcome:'done',revision:cont.revision});
+  assert.equal(satDone.task.outcome,'unmarked');
+  assert.equal(satDone.task.taskOutcome,'unmarked');
+  assert.equal(satDone.task.placements[0].done,true);
+  assert.equal(satDone.task.placements[0].outcome,'done');
+  assert.equal(satDone.task.placements[1].outcome,'unmarked');
+  const onDisk = JSON.parse(fs.readFileSync(file,'utf8'));
+  assert.equal(onDisk.sessions[0].items[0].done,true);
+  assert.equal(Object.hasOwn(onDisk.sessions[1].items[0],'done'),false);
+  // Undo reverts Saturday's done mark cleanly.
+  const undoneSat = await call('undo_last_change',{revision:satDone.revision});
+  assert.equal(undoneSat.undone,'set_outcome');
+  assert.equal((await call('list_tasks',{taskId})).tasks[0].placements[0].outcome,'unmarked');
+  // Re-mark Saturday done, then close whole task with scope="task" and undo.
+  const satDone2 = await call('set_outcome',{taskId,placementId:satId,outcome:'done',revision:undoneSat.revision});
+  const closed = await call('set_outcome',{taskId,outcome:'done',scope:'task',revision:satDone2.revision});
+  assert.equal(closed.task.outcome,'done');
+  assert.equal(closed.task.taskOutcome,'done');
+  assert.equal(closed.task.placements[1].outcome,'done');
+  const undoneClose = await call('undo_last_change',{revision:closed.revision});
+  assert.equal(undoneClose.undone,'set_outcome');
+  const afterUndo = (await call('list_tasks',{taskId})).tasks[0];
+  assert.equal(afterUndo.outcome,'unmarked');
+  assert.equal(afterUndo.placements[0].outcome,'done');
+  assert.equal(afterUndo.placements[1].outcome,'unmarked');
+  // Unknown field alongside item.done is still rejected without overwriting.
+  const rawPlan = JSON.parse(fs.readFileSync(file,'utf8'));
+  rawPlan.sessions[0].items[0].futureMark = true;
+  const futureText = JSON.stringify(rawPlan);
+  fs.writeFileSync(file,futureText);
+  assert.ok((await raw('set_outcome',{taskId,placementId:sunId,outcome:'done',revision:undoneClose.revision})).isError);
+  assert.equal(fs.readFileSync(file,'utf8'),futureText);
+});

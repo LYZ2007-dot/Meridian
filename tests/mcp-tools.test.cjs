@@ -158,9 +158,19 @@ test('普通日程续排后所有时段均保存，修改一条不动其他条�
   assert.equal(f.plan.tasks[0].start,at(600,710).start);
   assert.equal(f.plan.sessions[0].items[0].progress,'记录');
   assert.equal(run('update_task',{taskId,title:'实验二'}).task.placements.length,2);
-  run('set_outcome',{taskId,outcome:'done'});
+  // 多次安排：不传 placementId 且不传 scope="task" 时拒绝，防止误伤其他安排
+  assert.throws(()=>run('set_outcome',{taskId,outcome:'done'}),/placementId|scope/);
+  // 单次完成仅标记该次安排，不影响另一条且整项仍未标记
+  const oneDone = run('set_outcome',{taskId,placementId:followId,outcome:'done'}).task;
+  assert.equal(oneDone.outcome,'unmarked');
+  assert.equal(oneDone.taskOutcome,'unmarked');
+  assert.equal(oneDone.placements[0].outcome,'unmarked');
+  assert.equal(oneDone.placements[1].outcome,'done');
+  assert.equal(oneDone.placements[1].done,true);
+  // 显式传 scope="task" 将整项标为已完成
+  run('set_outcome',{taskId,outcome:'done',scope:'task'});
   assert.throws(()=>run('continue_task',{taskId,...at(920,950)}),/未标记/);
-  assert.ok(run('get_schedule',at(0,2880)).events.every(e=>e.items[0].outcome === 'done'));
+  assert.ok(run('get_schedule',at(0,2880)).events.every(e=>e.items[0].outcome === 'done' && e.items[0].taskOutcome === 'done'));
   run('cancel_placement',{taskId,placementId:taskId});
   assert.equal(f.plan.tasks[0].start,null);
   assert.equal(f.plan.sessions[0].id,followId);
@@ -174,9 +184,9 @@ test('创建可延长事项后调整单次排期，在指定时段与只定日�
   const placementId = scheduled.placements[0].placementId;
   assert.notEqual(placementId,taskId);
   const moved = run('update_task',{taskId,placementId,day}).task;
-  assert.deepEqual(moved.placements,[{placementId,day,progress:'准备材料',shared:false}]);
+  assert.deepEqual(moved.placements,[{placementId,day,progress:'准备材料',shared:false,outcome:'unmarked'}]);
   const timed = run('update_task',{taskId,placementId,...at(700,760)}).task;
-  assert.deepEqual(timed.placements,[{placementId,...at(700,760),progress:'准备材料',shared:false}]);
+  assert.deepEqual(timed.placements,[{placementId,...at(700,760),progress:'准备材料',shared:false,outcome:'unmarked'}]);
   assert.equal(f.plan.tasks[0].start,null);
   assert.equal(run('update_task',{taskId,progress:''}).task.placements[0].progress,'');
 });
@@ -575,4 +585,52 @@ test('回归：普通只定日期改期不丢进度、固定项续排后对原�
       '2028-09-18#秋学期#2'
     ]
   );
+});
+
+test('可延长/续排事项单次完成与整项结案：周六完成不影响周天、单次可延长省略 placementId 自动定位、scope="task" 保留历史红叉',()=>{
+  const f = fixture(), {run} = f;
+  // 1. 单次可延长安排省略 placementId 标 done -> 仅标记该次安排，整项仍留在待办
+  const single = run('create_task',{title:'数电 project',start:'2026-12-19T14:00',end:'2026-12-19T17:00',extendable:true}).task;
+  const satId = single.placements[0].placementId;
+  const markedSatOnly = run('set_outcome',{taskId:single.id,outcome:'done'}).task;
+  assert.equal(markedSatOnly.outcome,'unmarked');
+  assert.equal(markedSatOnly.taskOutcome,'unmarked');
+  assert.equal(markedSatOnly.placements[0].done,true);
+  assert.equal(markedSatOnly.placements[0].outcome,'done');
+  assert.equal(run('list_tasks',{missed:true,taskId:single.id}).total,0);
+  // 2. 续排到周天 -> 周六已完成、周天未标记、两者在 get_schedule 和 list_tasks 中清晰区分
+  const cont = run('continue_task',{taskId:single.id,start:'2026-12-20T14:00',end:'2026-12-20T17:00'}).task;
+  const sunId = cont.placements[1].placementId;
+  assert.equal(cont.placements[0].outcome,'done');
+  assert.equal(cont.placements[0].done,true);
+  assert.equal(cont.placements[1].outcome,'unmarked');
+  assert.equal(cont.placements[1].done,undefined);
+  const sched = run('get_schedule',{start:'2026-12-19',end:'2026-12-21'}).events;
+  assert.equal(sched[0].items[0].outcome,'done');
+  assert.equal(sched[0].items[0].done,true);
+  assert.equal(sched[0].items[0].taskOutcome,'unmarked');
+  assert.equal(sched[1].items[0].outcome,'unmarked');
+  assert.equal(sched[1].items[0].done,undefined);
+  assert.equal(sched[1].items[0].taskOutcome,'unmarked');
+  // 3. 多次安排时必须明确 placementId 或 scope="task"，且二者不可同时传入
+  assert.throws(()=>run('set_outcome',{taskId:single.id,outcome:'done'}),/placementId/);
+  assert.throws(()=>run('set_outcome',{taskId:single.id,placementId:satId,outcome:'done',scope:'task'}),/不能同时/);
+  // 4. 周天标没完成 -> 周六仍已完成，周天为没完成；整项 scope="task" 标已完成 -> 保留周天历史红叉
+  run('set_outcome',{taskId:single.id,placementId:sunId,outcome:'incomplete'});
+  const whole = run('set_outcome',{taskId:single.id,outcome:'done',scope:'task'}).task;
+  assert.equal(whole.outcome,'done');
+  assert.equal(whole.taskOutcome,'done');
+  assert.equal(whole.placements[0].outcome,'done');
+  assert.equal(whole.placements[1].outcome,'incomplete');
+  assert.equal(whole.placements[1].incomplete,true);
+  const schedClosed = run('get_schedule',{start:'2026-12-19',end:'2026-12-21'}).events;
+  assert.equal(schedClosed[0].items[0].outcome,'done');
+  assert.equal(schedClosed[0].items[0].taskOutcome,'done');
+  assert.equal(schedClosed[1].items[0].outcome,'incomplete');
+  assert.equal(schedClosed[1].items[0].taskOutcome,'done');
+  // 5. 清除整项完成恢复待办
+  const reopened = run('set_outcome',{taskId:single.id,outcome:'unmarked',scope:'task'}).task;
+  assert.equal(reopened.outcome,'unmarked');
+  assert.equal(reopened.placements[0].outcome,'done');
+  assert.equal(reopened.placements[1].outcome,'incomplete');
 });

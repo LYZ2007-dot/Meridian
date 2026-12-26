@@ -109,7 +109,11 @@ h2{font-size:20px}
 .field input,.field textarea{width:100%;padding:0;resize:vertical;color:var(--ink)}
 .field.notes{align-items:flex-start}
 .notes svg{margin-top:2px}
-.outcome-picker{display:flex;gap:7px;margin-top:15px}
+.outcome-section{margin-top:15px}
+.outcome-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;font-size:12px;color:var(--ink-soft,var(--muted))}
+#completeWholeTask{font-size:12px;color:var(--done);font-weight:580;padding:2px 4px;border-radius:5px}
+#completeWholeTask:hover{background:#e4f5eb;text-decoration:underline;text-underline-offset:3px}
+.outcome-picker{display:flex;gap:7px}
 .outcome-picker label{cursor:pointer;position:relative;flex:1}
 .outcome-picker input{position:absolute;opacity:0}
 .outcome-picker span{border:1px solid var(--line);display:flex;align-items:center;justify-content:center;gap:6px;font-size:14px;white-space:nowrap;padding:8px 0;border-radius:9px;color:var(--ink-soft,var(--muted))}

@@ -28,6 +28,8 @@
 .te-notes>svg{margin-top:3px}
 .te-notes textarea{resize:vertical;max-height:35vh}
 
+.te-outcome-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 0 2px;font-size:13px;color:var(--muted)}
+#completeWholeTask{color:var(--green);font-size:13px;font-weight:580;min-height:30px;padding:0 4px}
 .te-segment{display:flex;background:var(--paper);border:1px solid var(--line);border-radius:12px;overflow:hidden;margin:7px calc(7px - var(--te-pad));padding:3px}
 .te-segment button{flex:1;min-height:40px;border-radius:9px;color:var(--muted);font-size:15px}
 .te-segment [aria-pressed=true]{color:var(--accent);font-weight:600;background:var(--surface);box-shadow:0 1px 5px #4a321e1f}

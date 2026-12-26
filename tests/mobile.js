@@ -381,6 +381,54 @@ async function run(){
     assert.equal(await $('.agenda-item.incomplete').count(),1);
     console.log('PASS 手机端红叉开可延长回待办、续排不带红叉、取消续排仍留在待办并保留原红叉');
 
+    // Mobile per-occurrence done E2E: Saturday + Sunday continuation, check/slash styles, editor & todo whole-task close.
+    const proj={...P.blank(),title:'数电 project',color:2};
+    const peer={...P.blank(),title:'模电复习',color:0};
+    const satSlot={id:'m-sat',title:'',start:today+'T14:00',end:today+'T17:00',items:[{taskId:proj.id},{taskId:peer.id}]};
+    const sunSlot={id:'m-sun',title:'',start:tomorrow+'T14:00',end:tomorrow+'T17:00',items:[{taskId:proj.id}]};
+    await setPlan(page,{...P.initial(),tasks:[proj,peer],sessions:[satSlot,sunSlot]});
+    await tab('agenda');
+    await day(today);
+    await tap('[data-check="'+proj.id+'"][data-slot="m-sat"]');
+    let mState=await read();
+    assert.equal(mState.tasks.find(t=>t.id===proj.id).done,false);
+    assert.equal(mState.sessions.find(s=>s.id==='m-sat').items[0].done,true);
+    assert.equal(Object.hasOwn(mState.sessions.find(s=>s.id==='m-sun').items[0],'done'),false);
+    assert.equal(await $('.agenda-item.done').count(),1);
+    // Switch to tomorrow (Sunday) -> still unmarked in both list and timeline!
+    await day(tomorrow);
+    assert.equal(await $('.agenda-item.done').count(),0);
+    await tap('[data-display="grid"]');
+    assert.equal(await $('.block.done').count(),0);
+    // Mark peer done on Saturday too -> whole parallel card on Saturday renders done in both check and slash styles!
+    await day(today);
+    await tap('[data-display="list"]');
+    await tap('[data-check="'+peer.id+'"][data-slot="m-sat"]');
+    await tap('[data-display="grid"]');
+    assert.equal(await $('.block.done svg.done-stamp').count(),1);
+    await tap('#settings');
+    await $('[data-pref="doneStyle"]').selectOption('slash');
+    await tap('#sheetCancel');
+    assert.ok(await $('.block.done .done-stamp').first().evaluate(e=>getComputedStyle(e).backgroundImage.includes('45deg')));
+    await day(tomorrow);
+    assert.equal(await $('.block.done').count(),0);
+    await tap('#settings');
+    await $('[data-pref="doneStyle"]').selectOption('check');
+    await tap('#sheetCancel');
+    await tap('[data-display="list"]');
+    // Task still remains in Todo tab; open Sunday editor -> see "本次安排状态" & "整项已完成"
+    await tab('tasks');
+    assert.equal(await $(edit(proj.id)).count(),1);
+    await tap(edit(proj.id));
+    assert.ok(await $('#teOutcomeHead').isVisible());
+    assert.match(await $('#teOutcomeScope').innerText(),/本次安排状态/);
+    assert.ok(await $('#completeWholeTask').isVisible());
+    await tap('#completeWholeTask');
+    await $('#sheet').waitFor({state:'hidden'});
+    assert.equal(await $(edit(proj.id)).count(),0);
+    assert.equal((await read()).tasks.find(t=>t.id===proj.id).done,true);
+    console.log('PASS 手机端周六+周天续排单次完成不影响周天、对勾与斜线双模式、编辑页整项已完成闭环');
+
     await open();
     await page.addInitScript(()=>{window.__ZHAOMU_IOS__=true;});
     await page.goto(url);

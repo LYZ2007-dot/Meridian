@@ -469,6 +469,8 @@ h1,h2,h3,.brand{font-family:var(--serif)}
 .te-notes>svg{margin-top:3px}
 .te-notes textarea{resize:vertical;max-height:35vh}
 
+.te-outcome-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 0 2px;font-size:13px;color:var(--muted)}
+#completeWholeTask{color:var(--green);font-size:13px;font-weight:580;min-height:30px;padding:0 4px}
 .te-segment{display:flex;background:var(--paper);border:1px solid var(--line);border-radius:12px;overflow:hidden;margin:7px calc(7px - var(--te-pad));padding:3px}
 .te-segment button{flex:1;min-height:40px;border-radius:9px;color:var(--muted);font-size:15px}
 .te-segment [aria-pressed=true]{color:var(--accent);font-weight:600;background:var(--surface);box-shadow:0 1px 5px #4a321e1f}
@@ -967,8 +969,10 @@ const Planner = (() => {
   const unscheduled = task => ({...task, start:null, end:null});
   // Earlier files store only "done". A negative result must always be explicit.
   const outcome = t => t.done?'done':t.incomplete?'incomplete':'unmarked';
-  const itemOutcome = (t,item) => t.done?'done':(item?.incomplete||t.incomplete)?'incomplete':'unmarked';
+  const itemOutcome = (t,item) => item?.done?'done':item?.incomplete?'incomplete':t.done?'done':t.incomplete?'incomplete':'unmarked';
+  const itemDone = (t,slot) => !!(slot?.items?slot.items.find(i=>i.taskId===t.id)?.done:slot?.done);
   const itemIncomplete = (t,slot) => !!(slot?.items?slot.items.find(i=>i.taskId===t.id)?.incomplete:slot?.incomplete);
+  const itemMarked = (t,slot) => itemDone(t,slot)||itemIncomplete(t,slot);
   function occurrenceProgress(t,slot){
     const item=slot?.items?slot.items.find(i=>i.taskId===t.id):slot;
     if(item?.progress)return item.progress;
@@ -984,24 +988,24 @@ const Planner = (() => {
   }
   // A date without a time includes the entire local day, even when the planner rolls over at 06:00.
   const deadlineAt = value => value?.length===10 ? toPoint(value,1440) : value;
-  // All appearances of one assignment share its identity, outcome and deadline.
-  // Only the work recorded during a particular time slot belongs to the slot.
+  // All appearances of one assignment share its identity and deadline.
+  // Work progress and per-occurrence completion/incomplete marks belong to a particular time slot.
   function nextSlot(t,slots=[],now=nowKey()){
-    let active=null,activeIncomplete=null,last=null;
+    let active=null,activeMarked=null,last=null;
     for(const entry of t.start?[t,...slots]:slots){
       // Undated hours follow the same 06:00 boundary as their column, without blocking the grid.
       const s=entry.day?{...entry,start:columnPoint(entry.day,0),end:columnPoint(entry.day,1440)}:entry;
       if(s.end>now){
-        if(itemIncomplete(t,entry)){
-          if(!activeIncomplete||s.start<activeIncomplete.start)activeIncomplete=s;
+        if(itemMarked(t,entry)){
+          if(!activeMarked||s.start<activeMarked.start)activeMarked=s;
         }else if(!active||s.start<active.start)active=s;
       }else if(!last||s.end>last.end)last=s;
     }
-    return active||activeIncomplete||last;
+    return active||activeMarked||last;
   }
   function missedAt(t,now,slot=t){
     if(outcome(t)!=='unmarked')return null;
-    const end=slot?.end&&slot.end<=now&&!itemIncomplete(t,slot)?slot.end:null, due=deadlineAt(t.deadline);
+    const end=slot?.end&&slot.end<=now&&!itemMarked(t,slot)?slot.end:null, due=deadlineAt(t.deadline);
     return due&&due<=now&&(!end||due>end)?due:end;
   }
   const missed = (t,now) => !!missedAt(t,now);
@@ -1060,11 +1064,13 @@ const Planner = (() => {
       const items=s.items.map(item=>{
         if(!item||!ids.has(item.taskId)||linked.has(item.taskId)||
           (item.progress!==undefined&&(typeof item.progress!=='string'||item.progress.length>2000))||
-          (item.incomplete!==undefined&&typeof item.incomplete!=='boolean'))
+          (item.done!==undefined&&typeof item.done!=='boolean')||
+          (item.incomplete!==undefined&&typeof item.incomplete!=='boolean')||
+          (item.done&&item.incomplete))
           throw Error('弹性安排里的事项或进度有误。');
         linked.add(item.taskId);
         inSessions.add(item.taskId);
-        return {taskId:item.taskId,...(item.progress?{progress:item.progress}:{}),...(item.incomplete?{incomplete:true}:{})};
+        return {taskId:item.taskId,...(item.progress?{progress:item.progress}:{}),...(item.done?{done:true}:{}),...(item.incomplete?{incomplete:true}:{})};
       });
       const range=dateOnly?{day:s.day}:{start:s.start,end:s.end};
       return {id:s.id,title:s.title.trim(),...range,items};
@@ -1223,12 +1229,12 @@ const Planner = (() => {
     if(target.items){
       const t=result.tasks.find(x=>x.id===taskId);
       if(t&&t.extendable===false){
-        const migrated=t.incomplete&&!t.done;
+        const migrated=t.done?'done':t.incomplete?'incomplete':null;
         const clean={...withOutcome(t,migrated?'unmarked':outcome(t))};
         delete clean.extendable;
         result={...result,tasks:result.tasks.map(x=>x.id===taskId?clean:x)};
         if(migrated){
-          result=putSession(result,{...next,items:next.items.map(i=>i.taskId===taskId?{...i,incomplete:true}:i)});
+          result=putSession(result,{...next,items:next.items.map(i=>i.taskId===taskId?{...i,[migrated]:true}:i)});
         }
       }
     }
@@ -1249,14 +1255,42 @@ const Planner = (() => {
       return {...t,extendable:true};
     })};
   }
+  function materializeInheritedOutcome(plan,taskId,excludeSessionId,inherited){
+    if(inherited==='unmarked')return plan;
+    const task=plan.tasks.find(t=>t.id===taskId);
+    let nextPlan=plan;
+    if(task?.start){
+      const migrated={id:id(),title:'',start:task.start,end:task.end,
+        items:[{taskId,...(task.progress?{progress:task.progress}:{}),[inherited]:true}]};
+      const clean=withOutcome(unscheduled({...task,progress:undefined,extendable:undefined}),'unmarked');
+      nextPlan=putSession({...nextPlan,tasks:nextPlan.tasks.map(t=>t.id===taskId?clean:t)},migrated);
+    }else if(task){
+      nextPlan={...nextPlan,tasks:nextPlan.tasks.map(t=>t.id===taskId?withOutcome(t,'unmarked'):t)};
+    }
+    if(nextPlan.sessions?.length){
+      nextPlan={...nextPlan,sessions:nextPlan.sessions.map(s=>{
+        if(s.id===excludeSessionId||!s.items.some(i=>i.taskId===taskId))return s;
+        return {...s,items:s.items.map(i=>{
+          if(i.taskId!==taskId||i.done||i.incomplete)return i;
+          return {...i,[inherited]:true};
+        })};
+      })};
+    }
+    return nextPlan;
+  }
+  function setTaskOutcome(plan,taskId,mark){
+    const task=plan.tasks.find(t=>t.id===taskId);
+    if(!task)return plan;
+    return {...plan,tasks:plan.tasks.map(t=>t.id===taskId?withOutcome(t,mark):t)};
+  }
   function setOccurrenceOutcome(plan,source,taskId,mark){
     const task=plan.tasks.find(t=>t.id===taskId);
     if(!task)return plan;
     if(!source){
       const taskSessions=(plan.sessions||[]).filter(s=>s.items.some(i=>i.taskId===taskId));
-      if(mark==='incomplete'&&task.start&&isExtendable(task,taskSessions)){
+      if((mark==='done'||mark==='incomplete')&&task.start&&(isExtendable(task,taskSessions)||taskSessions.length>0)){
         const migrated={id:id(),title:'',start:task.start,end:task.end,
-          items:[{taskId,...(task.progress?{progress:task.progress}:{}),incomplete:true}]};
+          items:[{taskId,...(task.progress?{progress:task.progress}:{}),[mark]:true}]};
         const clean=withOutcome(unscheduled({...task,progress:undefined,extendable:undefined}),'unmarked');
         return putSession({...plan,tasks:plan.tasks.map(t=>t.id===taskId?clean:t)},migrated);
       }
@@ -1265,41 +1299,75 @@ const Planner = (() => {
     if(!source.items.some(i=>i.taskId===taskId))return plan;
     const ordinary=task.extendable===false&&!task.start&&source.items.length===1&&
       !(plan.sessions||[]).some(s=>s.id!==source.id&&s.items.some(i=>i.taskId===taskId));
-    if(mark==='done'||ordinary){
+    if(ordinary){
       const updated=putSession(plan,{...source,items:source.items.map(i=>{
         if(i.taskId!==taskId)return i;
-        const {incomplete,...rest}=i;
+        const {done,incomplete,...rest}=i;
         return rest;
       })});
       return {...updated,tasks:updated.tasks.map(t=>t.id===taskId?withOutcome(t,mark):t)};
     }
-    const inc=mark==='incomplete';
-    const updated=putSession(plan,{...source,items:source.items.map(i=>{
+    const inherited=outcome(task);
+    if(inherited!=='unmarked'&&inherited===mark){
+      return putSession(plan,{...source,items:source.items.map(i=>{
+        if(i.taskId!==taskId)return i;
+        const {done,incomplete,...rest}=i;
+        return rest;
+      })});
+    }
+    let nextPlan=inherited!=='unmarked'?materializeInheritedOutcome(plan,taskId,source.id,inherited):plan;
+    const targetSession=(nextPlan.sessions||[]).find(s=>s.id===source.id);
+    return putSession(nextPlan,{...targetSession,items:targetSession.items.map(i=>{
       if(i.taskId!==taskId)return i;
-      const {incomplete,...rest}=i;
-      return inc?{...rest,incomplete:true}:rest;
+      const {done,incomplete,...rest}=i;
+      return mark==='done'?{...rest,done:true}:mark==='incomplete'?{...rest,incomplete:true}:rest;
     })});
-    return {...updated,tasks:updated.tasks.map(t=>t.id===taskId?withOutcome(t,'unmarked'):t)};
   }
   // Edit just this occurrence, keeping the other dates and the rest of a shared list intact.
-  function arrangeTask(plan,task,source,range,extend,progress='',occurrenceIncomplete){
+  function arrangeTask(plan,task,source,range,extend,progress='',occurrenceMark){
+    const prevTask=plan.tasks.find(x=>x.id===task.id);
     const wasOrdinary=task.extendable===false;
     const link=!!range&&extend;
     const plainDay=!!range&&!extend&&!!range.day;
     const prevItem=source?.items.find(i=>i.taskId===task.id);
-    const occIncomplete=link&&!task.done&&(occurrenceIncomplete!==undefined?Boolean(occurrenceIncomplete):Boolean(prevItem?.incomplete||task.incomplete));
-    const item={taskId:task.id,progress:progress.trim(),...(occIncomplete?{incomplete:true}:{})};
+    const explicitOcc=occurrenceMark===true?'incomplete':occurrenceMark===false?'unmarked':
+      (occurrenceMark==='done'||occurrenceMark==='incomplete'||occurrenceMark==='unmarked')?occurrenceMark:undefined;
+    const keepWholeDone=link&&!!prevTask?.done&&!!source&&!wasOrdinary&&
+      (explicitOcc===undefined||explicitOcc==='done'||(explicitOcc==='incomplete'&&!!prevItem?.incomplete));
+    const reopenWhole=link&&!!prevTask?.done&&!!source&&!wasOrdinary&&!keepWholeDone;
+    let occOutcome='unmarked';
+    if(link){
+      if(keepWholeDone){
+        if(explicitOcc!=='done'){
+          if(prevItem?.incomplete)occOutcome='incomplete';
+          else if(prevItem?.done)occOutcome='done';
+        }
+      }else if(explicitOcc!==undefined)occOutcome=explicitOcc;
+      else if(prevItem?.done)occOutcome='done';
+      else if(prevItem?.incomplete)occOutcome='incomplete';
+      else if(!task.done&&task.incomplete)occOutcome='incomplete';
+      else if(task.done&&(!source||wasOrdinary))occOutcome='done';
+    }
+    const item={taskId:task.id,progress:progress.trim(),
+      ...(occOutcome==='done'?{done:true}:{}),
+      ...(occOutcome==='incomplete'?{incomplete:true}:{})};
     const keepGroup=source&&(link||plainDay)&&(source.items.length===1||
       (link&&source.day===range.day&&source.start===range.start&&source.end===range.end));
     let result=plan;
-    if(source&&!keepGroup)result=detach(plan,source,task.id);
+    if(reopenWhole)result=materializeInheritedOutcome(result,task.id,source.id,'done');
+    if(source&&!keepGroup)result=detach(result,source,task.id);
     if(link){
-      const next=keepGroup?{id:source.id,title:source.title,...range,
-        items:source.items.map(i=>i.taskId===task.id?item:i)}:
+      const curSource=keepGroup?(result.sessions||[]).find(s=>s.id===source.id)||source:null;
+      const next=keepGroup?{id:curSource.id,title:curSource.title,...range,
+        items:curSource.items.map(i=>i.taskId===task.id?item:i)}:
         {id:id(),title:'',...range,items:[item]};
       result=putSession(result,next);
-      if(task.incomplete)task=withOutcome(task,'unmarked');
-      if(!source)task=unscheduled({...task,progress:undefined,extendable:undefined});
+      if(keepWholeDone){
+        task=withOutcome(task,'done');
+      }else if(task.done||task.incomplete){
+        task=withOutcome(task,'unmarked');
+      }
+      if(!source||reopenWhole)task=unscheduled({...task,progress:undefined,extendable:undefined});
       else if(task.extendable===false)task={...task,progress:undefined,extendable:undefined};
       if(!range.day&&!task.start)task={...task,duration:duration(range.start,range.end)};
     }else if(plainDay){
@@ -1327,14 +1395,14 @@ const Planner = (() => {
       task=unscheduled({...task,progress:item.progress,...(source&&wasOrdinary?{extendable:undefined}:{})});
       if(source&&!wasOrdinary&&!result.sessions?.some(s=>s.items.some(i=>i.taskId===task.id)))task.extendable=true;
     }
-    const tasks=plan.tasks.some(t=>t.id===task.id)?plan.tasks.map(t=>t.id===task.id?task:t):[task,...plan.tasks];
+    const tasks=result.tasks.some(t=>t.id===task.id)?result.tasks.map(t=>t.id===task.id?task:t):[task,...result.tasks];
     return {...result,tasks};
   }
   function initial() {
     return {version:1,tasks:[],groups:defaultGroups(),showOverdue:true,zoom:60,theme:DEFAULT_THEME,titleSize:18,step:15,startHour:8};
   }
   return {dateKey,dateObj,shift,daysBetween,monday,validDate,time,minute,stamp,nowKey,id,blank,blankMarker,toPoint,offset,duration,scheduled,unscheduled,missed,validate,layout,placeBlocks,conflicts,initial,
-    START_MINUTE,columnDate,columnPoint,columnOffset,columnLabel,scrollMinute,outcome,itemOutcome,itemIncomplete,occurrenceProgress,isExtendable,withOutcome,setOccurrenceOutcome,deadlineAt,deadlineState,missedAt,doneStyle,academicCalendar,groupTones,groupSymbols,removeGroup,
+    START_MINUTE,columnDate,columnPoint,columnOffset,columnLabel,scrollMinute,outcome,itemOutcome,itemDone,itemIncomplete,itemMarked,occurrenceProgress,isExtendable,withOutcome,setTaskOutcome,setOccurrenceOutcome,deadlineAt,deadlineState,missedAt,doneStyle,academicCalendar,groupTones,groupSymbols,removeGroup,
     DEFAULT_MARKER_COLOR,markerColors,validHexColor,putMarker,removeMarker,
     nextSlot,putSession,removeTask,arrangeTask,moveMember,cancelPlacement};
 })();
@@ -1372,7 +1440,7 @@ const DesktopSync = (model=>{
     input.tasks.forEach((t,i)=>check(t,plan.tasks[i],['sample','incomplete','starred','extendable','progress','deadline']));
     input.sessions?.forEach((s,i)=>{
       check(s,plan.sessions[i],['start','end']);
-      s.items.forEach((item,j)=>check(item,plan.sessions[i].items[j],['progress','incomplete']));
+      s.items.forEach((item,j)=>check(item,plan.sessions[i].items[j],['progress','done','incomplete']));
     });
     input.markers?.forEach((m,i)=>check(m,plan.markers[i]));
     return plan;
@@ -1401,7 +1469,8 @@ const DesktopSync = (model=>{
     const ids=new Set([...first,...c.keys(),...b.keys()]);
     const bundles=kind==='task'
       ?[['done','incomplete'],['start','end','duration','extendable','progress']]
-      :kind==='session'?[['day','start','end']]:[];
+      :kind==='session'?[['day','start','end']]
+      :kind==='item'?[['done','incomplete']]:[];
     const result=[];
     for(const id of ids){
       const before=a.get(id), mine=b.get(id), theirs=c.get(id);
@@ -2032,15 +2101,24 @@ window.Mobile = (() => {
   async function previous(){
     return native?native.postMessage({action:'readPrevious'}):localStorage.getItem(prevKey);
   }
-  function toggle(id,slotId=null){
+  function toggle(id,slotId=null,scope='occurrence'){
     const t=tasks.get(id);
     if(!t)return;
+    if(scope==='task'){
+      const current=P.outcome(t);
+      const nextMark=current==='unmarked'?'done':'unmarked';
+      const next=P.setTaskOutcome(data,id,nextMark);
+      const linked=(history.get(id)?.length||0)>0&&t.extendable!==false;
+      return change(next,nextMark==='done'?(linked?'整项已完成':'已完成'):'已恢复为未标记');
+    }
     const s=slotId?(data.sessions||[]).find(x=>x.id===slotId):null;
     const item=s?.items.find(i=>i.taskId===id);
-    const current=P.itemOutcome(t,item);
+    const current=s?P.itemOutcome(t,item):P.outcome(t);
     const nextMark=current==='unmarked'?'done':'unmarked';
     const next=P.setOccurrenceOutcome(data,s,id,nextMark);
-    return change(next,nextMark==='done'?'已完成':'已恢复为未标记');
+    const ordinary=!s?!(history.get(id)?.length||P.isExtendable(t,[])):
+      (t.extendable===false&&!t.start&&s.items.length===1&&(history.get(id)?.length||0)===1);
+    return change(next,nextMark==='done'?(ordinary?'已完成':'本次安排已完成'):(ordinary?'已恢复为未标记':'已清除本次完成标记'));
   }
   function defaultTime(day=state.day){
     const at=day===P.columnDate()?Math.ceil(P.columnOffset(P.nowKey())/data.step)*data.step:P.scrollMinute(data.startHour);
@@ -2771,7 +2849,7 @@ window.Mobile = (() => {
         const title=members.map(m=>m.task.title).join('、')||t.title||'一起安排';
         const time=P.columnLabel(start)+'–'+P.columnLabel(end);
         const attrs=members.length===1?editAttr(first,t.items?t:null):'data-joint="'+t.id+'"';
-        const allDone=members.length>0&&members.every(m=>m.task.done);
+        const allDone=members.length>0&&members.every(m=>P.itemOutcome(m.task,m.item)==='done');
         const box=`top:${top}px;height:${boxHeight}px;left:${100*lane/count}%;width:calc(${100/count}% - 3px)`;
         return `<button class="block tone${tone} ${allDone?'done ':''}${members.some(m=>m.task.starred)?'starred':''}${tight?' tight':''}${count>1?' layer':''}" ${attrs} data-id="${t.id}" style="${box}">
           ${doneStamp(allDone)}
@@ -2867,7 +2945,7 @@ window.Mobile = (() => {
   const filters={any:'全部',unmarked:'未标记',done:'已完成',incomplete:'没完成',star:'重点',due:'截止时间',free:'未安排'};
   const checkButton=(t,s=null)=>{
     const mark=s?P.itemOutcome(t,s.items.find(i=>i.taskId===t.id)):P.outcome(t);
-    return `<button class="check" data-check="${t.id}"${s?` data-slot="${s.id}"`:''} aria-pressed="${t.done}" aria-label="${mark==='unmarked'?'标为已完成':'清除标记'} ${esc(t.title)}"><span>${mark==='unmarked'?'':icon(mark==='done'?'Check':'X',16)}</span></button>`;
+    return `<button class="check" data-check="${t.id}"${s?` data-slot="${s.id}"`:''} aria-pressed="${mark==='done'}" aria-label="${mark==='unmarked'?'标为已完成':'清除标记'} ${esc(t.title)}"><span>${mark==='unmarked'?'':icon(mark==='done'?'Check':'X',16)}</span></button>`;
   };
   function deadline(t){
     if(!t.deadline)return '';
@@ -2878,7 +2956,7 @@ window.Mobile = (() => {
   function row(t,slot,all=false){
     const g=groups.get(t.color),mark=P.outcome(t);
     const more=mark==='unmarked'&&history.get(t.id).length&&t.extendable!==false;
-    const waiting=more&&(slot.end<=P.nowKey()||P.itemIncomplete(t,slot));
+    const waiting=more&&(slot.end<=P.nowKey()||P.itemMarked(t,slot));
     const progress=waiting&&slot.items?.find(i=>i.taskId===t.id)?.progress;
     const desc=slot?(waiting?'待续 · ':'')+(progress||rangeText(slot)):'未安排';
     const jump=all&&S.filter==='due'?P.deadlineAt(t.deadline):slot&&(slot.day||slot.start);
@@ -2912,7 +2990,7 @@ window.Mobile = (() => {
     const slots=new Map(items.map(t=>[t,P.nextSlot(t,history.get(t.id),now)]));
     const missed=t=>P.missedAt(t,now,slots.get(t));
     const old=M.data.showOverdue?items.filter(missed).sort((a,b)=>missed(b).localeCompare(missed(a))):[];
-    const rank=t=>!slots.get(t)?0:(slots.get(t).end<=now||P.itemIncomplete(t,slots.get(t)))?2:1;
+    const rank=t=>!slots.get(t)?0:(slots.get(t).end<=now||P.itemMarked(t,slots.get(t)))?2:1;
     const compare=(a,b)=>rank(a)-rank(b)||(rank(a)===0?0:rank(a)===1?
       slots.get(a).start.localeCompare(slots.get(b).start):slots.get(b).end.localeCompare(slots.get(a).end));
     $('#tools').innerHTML=`<button data-action="groups">${icon('Pencil',16)}编辑分组</button>`;
@@ -3319,9 +3397,10 @@ window.Mobile = (() => {
       ${slots.map(s => {
         const row = s.items ? entry(s,task.id) : null;
         const progress = row ? row.progress : task.progress;
-        const inc = row?.incomplete && !task.done;
+        const mark = P.itemOutcome(task,row);
+        const badge = mark === 'done' ? ' · 已完成' : mark === 'incomplete' ? ' · 没完成' : '';
         return `<button type="button" data-occurrence="${s.items ? s.id : ''}" ${s.id === current ? 'disabled' : ''}>
-          <span>${when(s)}${inc ? ' · 没完成' : ''}${progress ? '<small>' + esc(progress) + '</small>' : ''}</span>
+          <span>${when(s)}${badge}${progress ? '<small>' + esc(progress) + '</small>' : ''}</span>
           ${s.id === current ? '本次' : icon('ChevronRight',16)}</button>`;
       }).join('')}</details>`;
   }
@@ -3425,9 +3504,15 @@ window.Mobile = (() => {
           <label class="te-line">${icon('MapPin',18)}<input id="location" aria-label="地点" placeholder="添加地点" maxlength="300" value="${esc(t.location)}"></label>
           <label class="te-line te-notes">${icon('AlignLeft',18)}<textarea id="notes" aria-label="备注" placeholder="添加备注" rows="2" maxlength="50000"></textarea></label>
         </div>
-        <div class="te-block"><div class="te-segment" role="group" aria-label="完成情况">
-          ${Object.entries(marks).map(([key,label]) => `<button type="button" data-outcome="${key}">${label}</button>`).join('')}
-        </div></div>
+        <div class="te-block">
+          <div id="teOutcomeHead" class="te-outcome-head" hidden>
+            <span id="teOutcomeScope">本次安排状态</span>
+            ${id && !continueTask && !t.done ? '<button type="button" id="completeWholeTask">整项已完成</button>' : ''}
+          </div>
+          <div class="te-segment" role="group" aria-label="完成情况">
+            ${Object.entries(marks).map(([key,label]) => `<button type="button" data-outcome="${key}">${label}</button>`).join('')}
+          </div>
+        </div>
         ${historyHTML(t,sessions,current)}`}
         <button type="button" class="te-block te-action" id="saveAndContinue">${icon('CalendarPlus',18)}保存并续排</button>
         ${!continueTask && (source || t.start) ? `<button type="button" class="te-block te-action" id="cancelOccurrence">${icon('CalendarOff',18)}${groupOnly ? '取消整组的这次安排' : '只取消这次安排'}</button>` : ''}
@@ -3455,9 +3540,23 @@ window.Mobile = (() => {
     // Participants other than the main task are staged separately so changing
     // time on one task never moves its neighbours without an explicit choice.
     const rows = (base?.items || []).filter(i => groupOnly || i.taskId !== t.id)
-      .map(i => ({task:tasks.get(i.taskId),progress:i.progress || '',incomplete:!!i.incomplete}));
-    const carry = () => [ ...(!groupOnly && mark !== 'done' && (mark !== 'incomplete' || flexible()) ? [t.id] : []),
-      ...(together ? rows.filter(r => P.outcome(r.task) === 'unmarked').map(r => r.task.id) : [])];
+      .map(i => {
+        const member = tasks.get(i.taskId);
+        return {task:member,progress:i.progress || '',mark:P.itemOutcome(member,i)};
+      });
+    const carry = () => {
+      const primaryOpen = !groupOnly && (flexible() ? !(t.done && mark === 'done') : mark === 'unmarked');
+      if (!together) return primaryOpen ? [t.id] : [];
+      const unfinished = [
+        ...(primaryOpen && mark !== 'done' ? [t.id] : []),
+        ...rows.filter(r => r.mark !== 'done' && (!r.task.done || r.mark !== 'done')).map(r => r.task.id)
+      ];
+      if (unfinished.length) return unfinished;
+      return [
+        ...(primaryOpen ? [t.id] : []),
+        ...rows.filter(r => !r.task.done || r.mark !== 'done').map(r => r.task.id)
+      ];
+    };
     const prior = (history, id, before) => history.filter(s => s.id !== source?.id && at(s) < before && entry(s,id).progress)
       .sort((a,b) => at(b).localeCompare(at(a)))[0];
     function update() {
@@ -3473,6 +3572,8 @@ window.Mobile = (() => {
       show('startTime',timed);
       show('teExtend',mode !== 'none' && !fixedExtension && !together);
       show('teProgress',flexible());
+      show('teOutcomeHead',!groupOnly && flexible());
+      if ($('teOutcomeScope')) $('teOutcomeScope').textContent = t.done && mark === 'done' ? '本次安排状态 · 整项已完成' : '本次安排状态';
       show('teMembers',together);
       show('teShared',shared && !together);
       show('saveAndContinue',flexible() && carry().length > 0);
@@ -3583,7 +3684,7 @@ window.Mobile = (() => {
     function add(task) {
       if (!task || rows.some(r => r.task.id === task.id) || task.id === t.id) return;
       const existing = entry(source,task.id);
-      rows.push({task,progress:existing?.progress || '',incomplete:!!existing?.incomplete});
+      rows.push({task,progress:existing?.progress || '',mark:P.itemOutcome(task,existing)});
       dirty = true;
       query.value = '';
       drawRows();
@@ -3596,11 +3697,11 @@ window.Mobile = (() => {
       add(available().find(item => item.title === title) || {...P.blank(),title,color:+$('sessionGroup').value});
     }
     function drawRows() {
-      $('teRows').innerHTML = rows.map(({task,progress,incomplete},i) =>
+      $('teRows').innerHTML = rows.map(({task,progress,mark:rowMark},i) =>
         `<div class="te-member">
           <div class="te-line">
-            <label><input type="checkbox" data-mark="${i}" ${task.done ? 'checked' : ''} ${task.incomplete ? 'disabled' : ''}>
-              <span>${esc(task.title)}${!task.done && (incomplete || task.incomplete) ? '（没完成）' : ''}</span></label>
+            <label><input type="checkbox" data-mark="${i}" ${rowMark === 'done' ? 'checked' : ''}>
+              <span>${esc(task.title)}${rowMark === 'incomplete' ? '（没完成）' : ''}</span></label>
             <button type="button" data-detach="${i}" aria-label="从本次安排移除 ${esc(task.title)}">${icon('Minus',18)}</button>
           </div>
           <input data-progress="${i}" aria-label="${esc(task.title)}本次进度" placeholder="本次进度（可选）" maxlength="2000" value="${esc(progress)}">
@@ -3609,8 +3710,8 @@ window.Mobile = (() => {
       ).join('');
       for (const box of all('[data-mark]')) box.onchange = () => {
         const row = rows[+box.dataset.mark];
-        if (box.checked) row.incomplete = false;
-        row.task = P.withOutcome(row.task,box.checked ? 'done' : 'unmarked');
+        row.mark = box.checked ? 'done' : 'unmarked';
+        dirty = true;
         drawRows();
       };
       for (const input of all('[data-progress]')) input.oninput = () => {rows[+input.dataset.progress].progress = input.value;};
@@ -3633,8 +3734,10 @@ window.Mobile = (() => {
         drawRows();
       } else {
         rows.length = 0;
-        for (const item of source?.items || []) if (item.taskId !== t.id)
-          rows.push({task:tasks.get(item.taskId),progress:item.progress || '',incomplete:!!item.incomplete});
+        for (const item of source?.items || []) if (item.taskId !== t.id) {
+          const member = tasks.get(item.taskId);
+          rows.push({task:member,progress:item.progress || '',mark:P.itemOutcome(member,item)});
+        }
         query.value = '';
         update();
       }
@@ -3646,39 +3749,61 @@ window.Mobile = (() => {
     on('createMember', addTyped);
 
     function sharedPlan(task,r,note) {
+      let basePlan = plan;
       const selected = new Map();
       const items = rows.map(row => {
-        let member = row.task, incomplete = !!row.incomplete;
-        if (!member.done && member.incomplete) {
+        let member = row.task, rowMark = row.mark;
+        const orig = tasks.get(member.id);
+        const origItem = source ? entry(source,member.id) : null;
+        if (orig?.done && rowMark !== 'done' && !(rowMark === 'incomplete' && origItem?.incomplete)) {
+          basePlan = P.setOccurrenceOutcome(basePlan,source,member.id,rowMark);
+          member = basePlan.tasks.find(x => x.id === member.id) || P.withOutcome(member,'unmarked');
+        } else if (orig?.done) {
+          member = P.withOutcome(member,'done');
+        } else if (member.done || member.incomplete) {
           member = P.withOutcome(member,'unmarked');
-          incomplete = true;
         }
         if (member.extendable === false) {
           const {extendable,...rest} = member;
           member = rest;
         }
         selected.set(member.id,member);
+        const itemMark = member.done ? (rowMark === 'incomplete' ? 'incomplete' : 'unmarked') : rowMark;
         return {taskId:member.id,progress:row.progress.trim(),
-          ...(!member.done && incomplete ? {incomplete:true} : {})};
+          ...(itemMark === 'done' ? {done:true} : {}),
+          ...(itemMark === 'incomplete' ? {incomplete:true} : {})};
       });
       if (!groupOnly) {
-        const occIncomplete = !task.done && !!task.incomplete;
-        if (occIncomplete) task = P.withOutcome(task,'unmarked');
+        const orig = tasks.get(task.id);
+        const origItem = source ? entry(source,task.id) : null;
+        let primary = task;
+        if (orig?.done && mark !== 'done' && !(mark === 'incomplete' && origItem?.incomplete)) {
+          basePlan = P.setOccurrenceOutcome(basePlan,source,task.id,mark);
+          const refreshed = basePlan.tasks.find(x => x.id === task.id);
+          primary = P.withOutcome({...primary,start:refreshed?.start ?? null,end:refreshed?.end ?? null},'unmarked');
+        } else if (orig?.done && source && orig.extendable !== false) {
+          primary = P.withOutcome(primary,'done');
+        } else {
+          primary = P.withOutcome(primary,'unmarked');
+        }
         // Converting a fixed slot to a shared one replaces that slot. Appending
         // a continuation must leave any existing fixed slot and progress intact.
-        if (!source && !continueTask) task = P.unscheduled({...task,progress:undefined,extendable:undefined});
-        else if (task.extendable === false) task = {...task,extendable:undefined,...(source && !task.start ? {progress:undefined} : {})};
-        if (r.start && !task.start && (r.start !== source?.start || r.end !== source?.end))
-          task.duration = P.duration(r.start,r.end);
-        selected.set(task.id,task);
-        const index = source ? source.items.slice(0,source.items.findIndex(item => item.taskId === task.id))
+        if (!source && !continueTask) primary = P.unscheduled({...primary,progress:undefined,extendable:undefined});
+        else if (primary.extendable === false) primary = {...primary,extendable:undefined,...(source && !primary.start ? {progress:undefined} : {})};
+        if (r.start && !primary.start && (r.start !== source?.start || r.end !== source?.end))
+          primary.duration = P.duration(r.start,r.end);
+        selected.set(primary.id,primary);
+        const index = source ? source.items.slice(0,source.items.findIndex(item => item.taskId === primary.id))
           .filter(item => selected.has(item.taskId)).length : 0;
-        items.splice(index,0,{taskId:task.id,progress:note,...(occIncomplete ? {incomplete:true} : {})});
+        const primaryMark = primary.done ? (mark === 'incomplete' ? 'incomplete' : 'unmarked') : mark;
+        items.splice(index,0,{taskId:primary.id,progress:note,
+          ...(primaryMark === 'done' ? {done:true} : {}),
+          ...(primaryMark === 'incomplete' ? {incomplete:true} : {})});
       }
-      const additions = [...selected.values()].filter(x => !tasks.has(x.id));
-      const updated = [...additions,...plan.tasks.map(x => selected.get(x.id) || x)];
+      const additions = [...selected.values()].filter(x => !basePlan.tasks.some(y => y.id === x.id));
+      const updated = [...additions,...basePlan.tasks.map(x => selected.get(x.id) || x)];
       const slot = {id:source?.id || P.id(),title:source?.title || '',...r,items};
-      const next = P.putSession({...plan,tasks:updated},slot);
+      const next = P.putSession({...basePlan,tasks:updated},slot);
       if (source) {
         const detached = new Set(source.items.map(i => i.taskId));
         for (const item of items) detached.delete(item.taskId);
@@ -3734,7 +3859,7 @@ window.Mobile = (() => {
         deadline:due(),location:$('location').value.trim(),notes:notes === t.notes.replace(/\r\n?/g,'\n') ? t.notes : notes},mark);
       const note = $('taskProgress')?.value.trim() || '';
       const next = together || continueTask ? sharedPlan(task,r,note) :
-        P.arrangeTask(plan,task,source,r,flexible(),!r && source ? '' : note,flexible()?mark==='incomplete':undefined);
+        P.arrangeTask(plan,task,source,r,flexible(),!r && source ? '' : note,flexible()?mark:undefined);
       // Editing notes on a historical slot must not change the duration of
       // the next drop. Only an actual time edit updates this default.
       if (source && !groupOnly && !together && flexible() && r.start &&
@@ -3742,6 +3867,23 @@ window.Mobile = (() => {
         next.tasks = next.tasks.map(item => item.id === t.id ? {...item,duration:t.duration} : item);
       }
       return commit(next,continueTask ? '已续排' : r ? '已保存安排' : '已保存事项',r,again);
+    }
+    async function completeWhole() {
+      if (busy) return;
+      const r = range(), issue = error(r);
+      const title = $('titleField')?.value.trim();
+      if (!title) return fail('titleField','请填写事项名称');
+      if (issue) return fail(mode === 'day' ? 'startDate' : 'endTime',issue);
+      if (deadline && !P.validDate($('deadlineDate').value)) return fail('deadlineDate','请选择截止日期');
+      const notes = $('notes').value;
+      const task = P.withOutcome({...t,title,color:+$('color').value,starred,
+        deadline:due(),location:$('location').value.trim(),notes:notes === t.notes.replace(/\r\n?/g,'\n') ? t.notes : notes},'unmarked');
+      const note = $('taskProgress')?.value.trim() || '';
+      const preserveMark = sourceItem?.incomplete && mark === 'incomplete' ? 'incomplete' : undefined;
+      const arranged = together ? sharedPlan(task,r,note) :
+        P.arrangeTask(plan,task,source,r,flexible(),!r && source ? '' : note,preserveMark);
+      const next = P.setTaskOutcome(arranged,t.id,'done');
+      return commit(next,'整项已完成',r,false);
     }
     async function cancelOccurrence() {
       const label = groupOnly ? '取消整组的这次安排？' : '只取消这次安排？';
@@ -3751,6 +3893,7 @@ window.Mobile = (() => {
         return commit(P.cancelPlacement(plan,source,groupOnly ? undefined : t.id),'已取消本次安排');
       }
     }
+    on('completeWholeTask', completeWhole);
     on('saveAndContinue', () => save(true));
     on('cancelOccurrence',cancelOccurrence);
     on('delete',async () => {
@@ -3937,7 +4080,7 @@ window.Mobile = (() => {
     if(d.joint)editTask({sessionId:d.joint,day:S.day});
     if('dues' in d)M.showDeadlines();
     if('markers' in d)M.showMarkers();
-    if(d.check)M.toggle(d.check,d.slot||null);
+    if(d.check)M.toggle(d.check,d.slot||null,b.closest('.task-row')?'task':'occurrence');
     if(d.group){S.folded.delete(+d.group);editTask({group:+d.group,day:S.day});}
     if(d.action==='groups')M.manageGroups();
     if(d.plan){

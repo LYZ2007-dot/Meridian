@@ -40,12 +40,12 @@
 | 工具 | 用途 |
 | --- | --- |
 | `get_sync_status` | 只读本机状态，不触发同步。返回 `enabled`、`desktopRunning`、`serverOrigin`、`lastSyncedAt`、`pendingOffline` 和 `lastError`，不含密钥、路径和票据 |
-| `list_groups`、`list_tasks` | 查分组、待办、可延长状态、进度、单次红叉、逾期和重点。指定 `taskId` 可取完整备注 |
+| `list_groups`、`list_tasks` | 查分组、待办、可延长状态、进度、单次完成/红叉（`placements[].outcome`/`done`/`incomplete`）、整项状态（`taskOutcome`）、逾期和重点。指定 `taskId` 可取完整备注 |
 | `get_schedule`、`find_free_time`、`check_conflicts` | 查日期范围（`get_schedule` 一并返回区间内 `markers` 及 `academicWeek`/`academicWeeks`）、最短空档和重叠区间。共用时段只占用一次，只定日期、截止时间和独立时间点均不占时间 |
 | `list_markers`、`create_marker`、`update_marker`、`delete_marker` | 查、增、改、删独立时间点标记（支持 `at` 或 `date`+`time`，默认紫色 `#7d4ec2` 及 6 预设色/自定义 `#rrggbb`）。删除需预览确认，所有改动支持 `undo_last_change` 与桌面实时同步 |
 | `get_academic_calendar`、`update_academic_calendar` | 查询校历周数配置、任意日期所属周次、按「学期 + 第 N 周」换算周一至周日及每日日期；支持开关校历、替换自定义学期/假期列表或一键恢复上海科技大学 2025–2027 预设 |
 | `create_task`、`update_task` | 新建待办或安排，按字段修改（支持 `day` 只定日期与 `start`/`end` 指定时段互转；传 `day` 默认按普通当天事项处理，不强行开启 `extendable`，需续排时显式传 `extendable: true`；对普通红叉事项开启可延长会把红叉迁至该次安排并回到待办）。多次安排用 `placementId` 区分 |
-| `set_outcome`、`continue_task` | 标记整项或单次可延长安排的完成情况（普通事项含普通只定日期设 `incomplete` 会退出待办；可延长单次设 `incomplete` 仅标该次安排、事项仍留在待办），或为未标记事项续排（不继承历史红叉） |
+| `set_outcome`、`continue_task` | 标记整项或单次安排的完成情况（普通单事项含普通只定日期设 `done`/`incomplete` 会退出待办；可延长/多安排事项传 `placementId` 或仅单次安排时省略，仅标记该次安排 `item.done`/`item.incomplete`、不影响其他续排且保留在待办；传 `scope: "task"` 可将整项标为已完成并退出待办，保留历史红叉），或为未标记事项续排（不继承历史标记） |
 | `cancel_placement`、`delete_task` | 取消一次（保留历史红叉与待办）或确认删除整项。移除已有进度前需要确认 |
 | `undo_last_change` | 安全条件满足时撤销最后一次 MCP 修改（含任务、时间点与校历变更） |
 
@@ -66,9 +66,10 @@
 - **只定日期（普通 vs 可延长）**：
   - 普通当天事项：`create_task({title: "买牛奶", day: "2026-12-25"})` -> 默认 `extendable: false`，显示在「当天」栏且不占空档/不引发冲突；`update_task({taskId, revision, start: "2026-12-25T18:00", end: "2026-12-25T18:30"})` 可直接转为普通指定时段；`set_outcome({taskId, revision, outcome: "incomplete"})` 标红叉并退出待办
   - 可延长当天事项：`create_task({title: "复习模电", day: "2026-12-25", extendable: true})`（或传 `progress`）-> 保留单次红叉与 `continue_task` 续排能力
-- **单次安排级红叉**：
+- **单次安排级完成与红叉**：
   - 普通红叉事项转可延长：`update_task({taskId, revision, extendable: true})` -> 红叉自动迁到历史安排，事项恢复 `unmarked` 回到待办
-  - 可延长单次标红叉：`set_outcome({taskId, placementId, revision, outcome: "incomplete"})` -> 仅该次安排标红叉，事项继续留在待办可 `continue_task` 续排
+  - 可延长单次标完成/红叉：`set_outcome({taskId, placementId, revision, outcome: "done"})`（或 `"incomplete"`）-> 仅该次安排标完成/红叉，不影响其他天的续排，事项继续留在待办可 `continue_task` 续排
+  - 可延长整项结案退出待办：`set_outcome({taskId, revision, outcome: "done", scope: "task"})` -> 整个事项标为已完成并退出待办，已有 `item.incomplete` 的历史红叉块保留红叉不篡改历史
 
 ## 更新与重新接入
 

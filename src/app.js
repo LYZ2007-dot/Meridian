@@ -6,7 +6,7 @@ for(const el of $$('[data-i]')) el.innerHTML=icon(el.dataset.i);
 const esc = s => String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const {dateKey,dateObj,shift,monday,validDate,time,minute,stamp,nowKey,blank,blankMarker,toPoint,offset,duration,scheduled,unscheduled,missed,validate,layout,placeBlocks,conflicts,initial}=Planner;
 const {START_MINUTE,columnDate,columnPoint,columnOffset,columnLabel,scrollMinute}=Planner;
-const {outcome,itemOutcome,itemIncomplete,isExtendable,withOutcome,setOccurrenceOutcome,deadlineAt,deadlineState,doneStyle,markerColors,DEFAULT_MARKER_COLOR}=Planner;
+const {outcome,itemOutcome,itemDone,itemIncomplete,itemMarked,isExtendable,withOutcome,setTaskOutcome,setOccurrenceOutcome,deadlineAt,deadlineState,doneStyle,markerColors,DEFAULT_MARKER_COLOR}=Planner;
 const isSlashDone=()=>doneStyle(data)==='slash';
 const marks={unmarked:'未标记',done:'已完成',incomplete:'没完成'};
 const markIcons={unmarked:'Circle',done:'Check',incomplete:'X'};
@@ -295,19 +295,32 @@ function updateFromButton(id,mark,next,message,slotId=null){
     $(sel,root||document)?.focus({preventScroll:true});
   }
 }
-function toggleDone(id,mark='done',slotId=null) {
+function toggleDone(id,mark='done',slotId=null,scope='occurrence') {
   const t=byId(id);
   if(!t)return;
+  if(scope==='task'){
+    const current=outcome(t);
+    const next=current===mark?'unmarked':mark;
+    const nextPlan=setTaskOutcome(data,id,next);
+    const linked=sessionsFor(t).length>0&&t.extendable!==false;
+    const msg=next==='unmarked'?'已清除完成标记':linked?'整项已标记为「'+marks[next]+'」':'已标记为「'+marks[next]+'」';
+    updateFromButton(id,mark,nextPlan,msg,null);
+    if(next!=='unmarked')$$('.event[data-id="'+id+'"],[data-member="'+id+'"]').forEach(el=>el.classList.add('just-marked'));
+    return;
+  }
   const s=slotId?sessionById(slotId):null;
   const item=s?.items.find(i=>i.taskId===id);
   const current=s?itemOutcome(t,item):outcome(t);
   const next=current===mark?'unmarked':mark;
   const nextPlan=setOccurrenceOutcome(data,s,id,next);
-  const ordinary=t.extendable===false&&!t.start&&s&&s.items.length===1&&sessionsFor(t).length===1;
-  const msg=next==='unmarked'?'已清除完成标记':s&&!ordinary&&next==='incomplete'?'已标记本次安排为「没完成」':'已标记为「'+marks[next]+'」';
+  const ordinary=!s?(sessionsFor(t).length===0&&!isExtendable(t,[])):
+    (t.extendable===false&&!t.start&&s.items.length===1&&sessionsFor(t).length===1);
+  const msg=next==='unmarked'?(ordinary?'已清除完成标记':'已清除本次安排标记')
+    :!ordinary?'已标记本次安排为「'+marks[next]+'」':'已标记为「'+marks[next]+'」';
   updateFromButton(id,mark,nextPlan,msg,s?.id||null);
   if(next!=='unmarked'){
-    const sel=s&&!ordinary&&next==='incomplete'?'[data-session="'+s.id+'"][data-member="'+id+'"],[data-session="'+s.id+'"] [data-member="'+id+'"]':'.event[data-id="'+id+'"],[data-member="'+id+'"]';
+    const sel=s&&!ordinary?'[data-session="'+s.id+'"][data-member="'+id+'"],[data-session="'+s.id+'"] [data-member="'+id+'"]'
+      :'.event[data-id="'+id+'"],[data-member="'+id+'"]';
     $$(sel).forEach(el=>el.classList.add('just-marked'));
   }
 }
@@ -326,8 +339,11 @@ function toast(msg,allowUndo=false,timeout=3200){
   toastTimer=setTimeout(()=>box.hidden=true,timeout);
 }
 function check(t,s=null){
-  const label=t.done?'清除完成标记':'标为已完成';
-  return `<button class="task-check" data-done="${t.id}"${s?` data-slot="${s.id}"`:''} title="${label}" aria-pressed="${t.done}" aria-label="${esc(label+' '+t.title)}">${icon('Check',15)}</button>`;
+  const item=s?.items.find(i=>i.taskId===t.id);
+  const done=s?itemOutcome(t,item)==='done':t.done;
+  const occ=!!s&&!(t.extendable===false&&!t.start&&s.items.length===1&&sessionsFor(t).length===1);
+  const label=done?(occ?'清除本次完成标记':'清除完成标记'):(occ?'本次标为已完成':'标为已完成');
+  return `<button class="task-check" data-done="${t.id}"${s?` data-slot="${s.id}"`:''} title="${label}" aria-pressed="${done}" aria-label="${esc(label+' '+t.title)}">${icon('Check',15)}</button>`;
 }
 function highlightFrame(t,inList=false){
   if(!t.starred)return '';
@@ -337,7 +353,8 @@ function highlightFrame(t,inList=false){
 function markControls(t,s=null){
   const item=s?.items.find(i=>i.taskId===t.id);
   const incomplete=itemOutcome(t,item)==='incomplete';
-  const label=incomplete?'清除没完成标记':'标为没完成';
+  const occ=!!s&&!(t.extendable===false&&!t.start&&s.items.length===1&&sessionsFor(t).length===1);
+  const label=incomplete?(occ?'清除本次没完成标记':'清除没完成标记'):(occ?'本次标为没完成':'标为没完成');
   return `<div class="mark-controls" role="group" aria-label="完成情况">
     ${check(t,s)}
     <button class="task-cross" data-incomplete="${t.id}"${s?` data-slot="${s.id}"`:''} title="${label}" aria-pressed="${incomplete}" aria-label="${esc(label+' '+t.title)}">${icon('X',15)}</button>
@@ -354,7 +371,7 @@ function stampHtml(t,item=null){
 }
 function taskRow(t,isOld){
   const now=nowKey(),slot=slotFor(t,now),continuing=canContinue(t);
-  const waiting=continuing&&(slot.end<=now||itemIncomplete(t,slot));
+  const waiting=continuing&&(slot.end<=now||itemMarked(t,slot));
   const desc=waiting&&!isOld?'待续 · '+(previousProgress(t,now)||slotText(slot)):slot?slotText(slot):t.location;
   const glyph=!slot?'MapPin':isOld?'History':slot.day&&!continuing?'CalendarDays':slot.items?'ListChecks':'Clock3';
   const unplanned=slot?'':'<span class="unplanned-label">未安排</span>';
@@ -390,7 +407,7 @@ function groupHtml(k,tasks){
   </section>`;
 }
 function groupTasks(color,now,slots){
-  const rank=t=>!slots.get(t)?0:(slots.get(t).end<=now||itemIncomplete(t,slots.get(t)))?2:1;
+  const rank=t=>!slots.get(t)?0:(slots.get(t).end<=now||itemMarked(t,slots.get(t)))?2:1;
   return data.tasks.filter(t=>t.color===color&&outcome(t)==='unmarked').sort((a,b)=>{
     const category=rank(a)-rank(b);
     if(category)return category;

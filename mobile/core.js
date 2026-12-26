@@ -87,15 +87,24 @@ window.Mobile = (() => {
   async function previous(){
     return native?native.postMessage({action:'readPrevious'}):localStorage.getItem(prevKey);
   }
-  function toggle(id,slotId=null){
+  function toggle(id,slotId=null,scope='occurrence'){
     const t=tasks.get(id);
     if(!t)return;
+    if(scope==='task'){
+      const current=P.outcome(t);
+      const nextMark=current==='unmarked'?'done':'unmarked';
+      const next=P.setTaskOutcome(data,id,nextMark);
+      const linked=(history.get(id)?.length||0)>0&&t.extendable!==false;
+      return change(next,nextMark==='done'?(linked?'整项已完成':'已完成'):'已恢复为未标记');
+    }
     const s=slotId?(data.sessions||[]).find(x=>x.id===slotId):null;
     const item=s?.items.find(i=>i.taskId===id);
-    const current=P.itemOutcome(t,item);
+    const current=s?P.itemOutcome(t,item):P.outcome(t);
     const nextMark=current==='unmarked'?'done':'unmarked';
     const next=P.setOccurrenceOutcome(data,s,id,nextMark);
-    return change(next,nextMark==='done'?'已完成':'已恢复为未标记');
+    const ordinary=!s?!(history.get(id)?.length||P.isExtendable(t,[])):
+      (t.extendable===false&&!t.start&&s.items.length===1&&(history.get(id)?.length||0)===1);
+    return change(next,nextMark==='done'?(ordinary?'已完成':'本次安排已完成'):(ordinary?'已恢复为未标记':'已清除本次完成标记'));
   }
   function defaultTime(day=state.day){
     const at=day===P.columnDate()?Math.ceil(P.columnOffset(P.nowKey())/data.step)*data.step:P.scrollMinute(data.startHour);

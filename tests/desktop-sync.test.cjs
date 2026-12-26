@@ -218,3 +218,33 @@ test('双端离线同时首次设为普通只定日期：同日自动去重并�
   assert.throws(()=>commit(storeExt,file(base),localSame),Conflict);
   assert.equal(storeExt.text,file(diskExt));
 });
+test('单次安排级完成字段支持兼容解析、双端周六/周天独立完成与进度三方合并，互斥冲突保护与未知字段拦截',()=>{
+  const base=P.validate({
+    ...plan(task('proj')),
+    sessions:[
+      {id:'sat',title:'',start:'2026-12-19T14:00',end:'2026-12-19T17:00',items:[{taskId:'proj'}]},
+      {id:'sun',title:'',start:'2026-12-20T14:00',end:'2026-12-20T17:00',items:[{taskId:'proj'}]}
+    ]
+  });
+  // done: false 归一化省略，done: true 正常解析，未知字段拒绝
+  const withFalse={...base,sessions:[{...base.sessions[0],items:[{taskId:'proj',done:false}]},base.sessions[1]]};
+  assert.deepEqual(parse(file(withFalse)),base);
+  const satDone=P.setOccurrenceOutcome(base,base.sessions[0],'proj','done');
+  assert.equal(parse(file(satDone)).sessions[0].items[0].done,true);
+  const badFuture={...satDone,sessions:[{...satDone.sessions[0],items:[{taskId:'proj',done:true,futureFlag:1}]},satDone.sessions[1]]};
+  assert.throws(()=>parse(file(badFuture)),Incompatible);
+  // 设备 A 点周六完成 + 设备 B 改周六进度且点周天完成 -> 三方合并无冲突
+  const deviceB=P.validate(P.putSession(
+    P.setOccurrenceOutcome(base,base.sessions[1],'proj','done'),
+    {...base.sessions[0],items:[{taskId:'proj',progress:'完成电路仿真'}]}
+  ));
+  const merged=commit(memory(deviceB),file(base),satDone);
+  assert.equal(P.outcome(merged.next.tasks[0]),'unmarked');
+  assert.deepEqual(merged.next.sessions[0].items[0],{taskId:'proj',progress:'完成电路仿真',done:true});
+  assert.deepEqual(merged.next.sessions[1].items[0],{taskId:'proj',done:true});
+  // 设备 A 对周六标完成 vs 设备 B 对周六标未完成 -> 同一原子结果组触发 Conflict，绝不产生双 true
+  const satIncomplete=P.setOccurrenceOutcome(base,base.sessions[0],'proj','incomplete');
+  const store=memory(satIncomplete);
+  assert.throws(()=>commit(store,file(base),satDone),Conflict);
+  assert.equal(store.text,file(satIncomplete));
+});

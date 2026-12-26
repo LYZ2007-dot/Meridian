@@ -236,7 +236,7 @@
         const title=members.map(m=>m.task.title).join('、')||t.title||'一起安排';
         const time=P.columnLabel(start)+'–'+P.columnLabel(end);
         const attrs=members.length===1?editAttr(first,t.items?t:null):'data-joint="'+t.id+'"';
-        const allDone=members.length>0&&members.every(m=>m.task.done);
+        const allDone=members.length>0&&members.every(m=>P.itemOutcome(m.task,m.item)==='done');
         const box=`top:${top}px;height:${boxHeight}px;left:${100*lane/count}%;width:calc(${100/count}% - 3px)`;
         return `<button class="block tone${tone} ${allDone?'done ':''}${members.some(m=>m.task.starred)?'starred':''}${tight?' tight':''}${count>1?' layer':''}" ${attrs} data-id="${t.id}" style="${box}">
           ${doneStamp(allDone)}

@@ -324,9 +324,15 @@ test('可延长事项支持单次安排级红叉：普通红叉开可延长回�
   assert.equal(P.outcome(markedSecond.tasks[0]),'unmarked');
   assert.equal(markedSecond.sessions[0].items[0].incomplete,undefined);
   assert.equal(markedSecond.sessions[1].items[0].incomplete,true);
-  const doneAll=P.validate(P.setOccurrenceOutcome(markedSecond,markedSecond.sessions[0],baseTask.id,'done'));
-  assert.equal(P.outcome(doneAll.tasks[0]),'done');
-  assert.equal(P.itemOutcome(doneAll.tasks[0],doneAll.sessions[1].items[0]),'done');
+  const doneFirst=P.validate(P.setOccurrenceOutcome(markedSecond,markedSecond.sessions[0],baseTask.id,'done'));
+  assert.equal(P.outcome(doneFirst.tasks[0]),'unmarked');
+  assert.equal(doneFirst.sessions[0].items[0].done,true);
+  assert.equal(P.itemOutcome(doneFirst.tasks[0],doneFirst.sessions[0].items[0]),'done');
+  assert.equal(P.itemOutcome(doneFirst.tasks[0],doneFirst.sessions[1].items[0]),'incomplete');
+  const doneWhole=P.validate(P.setTaskOutcome(doneFirst,baseTask.id,'done'));
+  assert.equal(P.outcome(doneWhole.tasks[0]),'done');
+  assert.equal(P.itemOutcome(doneWhole.tasks[0],doneWhole.sessions[0].items[0]),'done');
+  assert.equal(P.itemOutcome(doneWhole.tasks[0],doneWhole.sessions[1].items[0]),'incomplete');
   // 改回普通不可延长日程时，红叉回到顶层并退出待办
   const backOrdinary=P.validate(P.arrangeTask(afterCancel,P.withOutcome(afterCancel.tasks[0],'incomplete'),afterCancel.sessions[0],{start:baseTask.start,end:baseTask.end},false,''));
   assert.equal(P.outcome(backOrdinary.tasks[0]),'incomplete');
@@ -447,4 +453,46 @@ test('回归：普通只定日期保留进度统一读取、固定+续排标红�
   assert.equal(bEdited.tasks[0].start,P.shift(day,1)+'T14:00');
   assert.equal(bEdited.sessions.length,1);
   assert.equal(bEdited.sessions[0].items[0].progress,'旧进度');
+});
+test('可延长/续排事项支持单次安排级完成：周六点完成不影响周天且保留待办，整项结案保留历史红叉，兼容旧版 task.done',()=>{
+  const sat='2026-12-19', sun='2026-12-20', fri='2026-12-18';
+  const proj={...P.blank(),title:'数电 project',color:2};
+  const sSat={id:'sat',title:'',start:sat+'T14:00',end:sat+'T17:00',items:[{taskId:proj.id}]};
+  const sSun={id:'sun',title:'',start:sun+'T14:00',end:sun+'T17:00',items:[{taskId:proj.id}]};
+  const base=P.validate({...P.initial(),tasks:[proj],sessions:[sSat,sSun]});
+  // 1. 周六点完成 -> 仅周六 item.done=true，周天仍 unmarked，整项仍 unmarked 留在待办
+  const satDone=P.validate(P.setOccurrenceOutcome(base,base.sessions[0],proj.id,'done'));
+  assert.equal(P.outcome(satDone.tasks[0]),'unmarked');
+  assert.equal(satDone.sessions[0].items[0].done,true);
+  assert.equal(Object.hasOwn(satDone.sessions[1].items[0],'done'),false);
+  assert.equal(P.itemOutcome(satDone.tasks[0],satDone.sessions[0].items[0]),'done');
+  assert.equal(P.itemOutcome(satDone.tasks[0],satDone.sessions[1].items[0]),'unmarked');
+  // 2. 周六未结束时提前点完，nextSlot 跳过已完成的周六，指向未标记的周天
+  assert.equal(P.nextSlot(satDone.tasks[0],satDone.sessions,sat+'T15:00').id,'sun');
+  // 3. 仅有周六历史块且已标 item.done=true，不再触发过期提醒
+  const onlySat=P.validate(P.cancelPlacement(satDone,satDone.sessions[1],proj.id));
+  assert.equal(P.outcome(onlySat.tasks[0]),'unmarked');
+  assert.equal(P.missedAt(onlySat.tasks[0],sat+'T20:00',P.nextSlot(onlySat.tasks[0],onlySat.sessions,sat+'T20:00')),null);
+  // 4. 在待办整项结案：task.done=true，未标块回退显示已完成，已有历史红叉块保留红叉
+  const sFri={id:'fri',title:'',start:fri+'T10:00',end:fri+'T12:00',items:[{taskId:proj.id,incomplete:true}]};
+  const withHistory=P.validate(P.putSession(satDone,sFri));
+  const closed=P.validate(P.setTaskOutcome(withHistory,proj.id,'done'));
+  assert.equal(P.outcome(closed.tasks[0]),'done');
+  assert.equal(P.itemOutcome(closed.tasks[0],closed.sessions.find(s=>s.id==='sat').items[0]),'done');
+  assert.equal(P.itemOutcome(closed.tasks[0],closed.sessions.find(s=>s.id==='sun').items[0]),'done');
+  assert.equal(P.itemOutcome(closed.tasks[0],closed.sessions.find(s=>s.id==='fri').items[0]),'incomplete');
+  // 5. 旧版 plan.json 顶层 task.done=true 100% 兼容；取消其中一次的完成时，另一块物化为 item.done=true，整项恢复待办
+  const legacyClosed=P.validate({...P.initial(),tasks:[{...proj,done:true}],sessions:[sSat,sSun]});
+  assert.equal(P.itemOutcome(legacyClosed.tasks[0],legacyClosed.sessions[0].items[0]),'done');
+  assert.equal(P.itemOutcome(legacyClosed.tasks[0],legacyClosed.sessions[1].items[0]),'done');
+  const uncheckedSat=P.validate(P.setOccurrenceOutcome(legacyClosed,legacyClosed.sessions[0],proj.id,'unmarked'));
+  assert.equal(P.outcome(uncheckedSat.tasks[0]),'unmarked');
+  assert.equal(P.itemOutcome(uncheckedSat.tasks[0],uncheckedSat.sessions[0].items[0]),'unmarked');
+  assert.equal(P.itemOutcome(uncheckedSat.tasks[0],uncheckedSat.sessions[1].items[0]),'done');
+  assert.equal(uncheckedSat.sessions[1].items[0].done,true);
+  // 6. 校验：done:false 归一化省略，done 与 incomplete 不可同时为 true，非法类型拒绝
+  const norm=P.validate({...base,sessions:[{...sSat,items:[{taskId:proj.id,done:false}]},sSun]});
+  assert.equal(Object.hasOwn(norm.sessions[0].items[0],'done'),false);
+  assert.throws(()=>P.validate({...base,sessions:[{...sSat,items:[{taskId:proj.id,done:true,incomplete:true}]}]}));
+  assert.throws(()=>P.validate({...base,sessions:[{...sSat,items:[{taskId:proj.id,done:'yes'}]}]}));
 });

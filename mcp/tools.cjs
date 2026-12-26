@@ -12,6 +12,7 @@ const placementId = str('要操作的那次安排的 placementId。有多次安�
 const markerId = str('list_markers 返回的时间点 id', 80, 1);
 const groupId = integer('list_groups 返回的分组 id');
 const outcome = {...str('完成情况：unmarked（未标记）、done（已完成）、incomplete（没完成）。', 10, 1), enum:['unmarked','done','incomplete']};
+const outcomeScope = {...str('作用范围：occurrence（仅单次安排）或 task（整项，使整项彻底结案并退出待办）。未传时：普通单事项或未排期事项作用于整项；可延长/多安排事项传 placementId 或仅单次安排时作用于该次安排。', 12, 4), enum:['occurrence','task']};
 const page = {offset:integer('从第几条开始，从 0 计'), limit:integer('返回条数，默认 50', 1, 200)};
 const interval = {
   start:str('起点，包含。本地 YYYY-MM-DD 或 YYYY-MM-DDTHH:mm', 16, 10),
@@ -88,7 +89,7 @@ const tools = [
     taskId, placementId,...fields,...timing,
     extendable:flag('切换可延长状态。普通红叉事项（含只定日期）开启可延长后，红叉迁至历史安排、事项恢复未标记并留在待办。')
   },['taskId'],'edit'),
-  tool('set_outcome','设置整项或单次可延长安排的完成情况。普通事项（含普通只定日期事项）设 incomplete 会标记整项并退出待办；可延长事项设 incomplete 仅标记该次安排（多次安排时须传 placementId），事项仍留在待办；设 done 会标记整项完成。',{taskId,placementId,outcome},['taskId','outcome'],'edit'),
+  tool('set_outcome','设置整项或单次安排的完成情况。普通单事项（含普通只定日期）设 done/incomplete 作用于整项并退出待办；可延长/多安排事项传 placementId（或仅单次安排时省略）仅标记该次安排（item.done / item.incomplete），不影响其他续排且保留在待办；传 scope="task" 可将整项标为已完成（保留历史红叉）并退出待办。',{taskId,placementId,outcome,scope:outcomeScope},['taskId','outcome'],'edit'),
   tool('continue_task','为未标记事项增加一次安排，保留所有历史和进度（不继承历史红叉）。请传 start 和 end 或 day。progress 仅用于新安排。',{
     taskId,...timing
   },['taskId'],'add'),
@@ -155,6 +156,7 @@ function indexSessions(plan) {
     if (!index.has(item.taskId)) index.set(item.taskId,[]);
     index.get(item.taskId).push({
       placementId:s.id,...timingOf(s),shared:s.items.length>1,progress:item.progress || '',
+      ...(item.done?{done:true}:{}),
       ...(item.incomplete?{incomplete:true}:{})
     });
   }
@@ -162,13 +164,15 @@ function indexSessions(plan) {
 }
 function describeTask(t, index, now, includeNotes) {
   const sessions = index.get(t.id) || [];
-  const placements = t.start
-    ? [{placementId:t.id,...timingOf(t),shared:false,progress:t.progress || ''},...sessions]
-    : [...sessions];
+  const taskOut = P.outcome(t);
+  const placements = [
+    ...(t.start ? [{placementId:t.id,...timingOf(t),shared:false,progress:t.progress || '',outcome:taskOut}] : []),
+    ...sessions.map(s => ({...s,outcome:P.itemOutcome(t,s)}))
+  ];
   return {
     id:t.id,title:t.title,groupId:t.color,location:t.location,starred:!!t.starred,
     extendable:!!(t.extendable === true || (sessions.length > 0 && t.extendable !== false)),
-    outcome:P.outcome(t),deadline:t.deadline || null,overdue:P.deadlineState(t,now) === 'late',
+    outcome:taskOut,taskOutcome:taskOut,deadline:t.deadline || null,overdue:P.deadlineState(t,now) === 'late',
     missed:!!P.missedAt(t,now,P.nextSlot(t,sessions,now)),
     ...(!t.start && t.progress ? {progress:t.progress} : {}),
     ...(includeNotes ? {notes:t.notes} : {}),placements:placements.sort(byTime)
@@ -333,6 +337,7 @@ function schedule(plan, name, a) {
       return {taskId,title:t.title,location:t.location,outcome:P.itemOutcome(t,isSession?entry:null),
         taskOutcome:P.outcome(t),groupId:t.color,
         starred:!!t.starred,deadline:t.deadline || null,progress:progress || '',
+        ...(isSession && entry.done ? {done:true} : {}),
         ...(isSession && entry.incomplete ? {incomplete:true} : {})};
     })
   });
@@ -483,8 +488,9 @@ function changePlacement(plan, t, name, a) {
   const extend = a.extendable !== undefined
     ? a.extendable
     : !!(wasExtendable || a.progress?.trim());
-  const taskForArrange = !extend && sourceItem?.incomplete && !t.done
-    ? P.withOutcome(t,'incomplete')
+  const otherSessions = sessions.filter(s => s !== source);
+  const taskForArrange = !extend && !otherSessions.length && !t.done
+    ? (sourceItem?.done ? P.withOutcome(t,'done') : sourceItem?.incomplete ? P.withOutcome(t,'incomplete') : t)
     : t;
   return P.arrangeTask(plan,taskForArrange,source,target,extend,progress);
 }
@@ -510,22 +516,39 @@ function write(plan, name, a) {
         return {plan:P.validate(P.removeTask(plan,t.id)),result:{deletedTaskId:t.id}};
       case 'set_outcome': {
         if (!outcome.enum.includes(a.outcome)) throw Error('无效的完成状态。');
+        if (a.scope === 'task' && a.placementId) throw Error('设置整项状态（scope="task"）时不能同时指定 placementId。');
         const sessions = (plan.sessions || []).filter(s=>s.items.some(i=>i.taskId === t.id));
         const previous = t.start ? [t,...sessions] : sessions;
         const ordinaryDay = !P.isExtendable(t,sessions) && !t.start && sessions.length === 1 && sessions[0].items.length === 1;
+        if (a.scope === 'task') {
+          next = P.setTaskOutcome(plan,t.id,a.outcome);
+          break;
+        }
+        if (a.scope === 'occurrence' && !previous.length) {
+          throw Error('该事项尚未安排时间，无法按单次安排标记。');
+        }
         let source = null;
         if (a.placementId) {
           source = sessions.find(s=>s.id === a.placementId) || null;
           if (!source && !(t.start && a.placementId === t.id)) throw Error('这次安排不存在或不属于该事项，请刷新后重试。');
         } else if (sessions.length && !ordinaryDay) {
-          if (a.outcome === 'incomplete') {
-            if (!t.start && sessions.length === 1) source = sessions[0];
-            else throw Error('可延长事项有多次安排，标记「没完成」时请指定 placementId。');
-          } else if (a.outcome === 'unmarked' && P.outcome(t) === 'unmarked') {
-            if (previous.length === 1 && !t.start) source = sessions[0];
-            else if (sessions.some(s=>s.items.some(i=>i.taskId === t.id && i.incomplete)))
-              throw Error('该事项有多次安排，请指定要清除红叉的 placementId。');
+          if (previous.length === 1 && !t.start) {
+            source = sessions[0];
+          } else if (a.outcome === 'done') {
+            throw Error('该事项有多次安排，标记单次完成请指定 placementId，标记整项完成请传 scope="task"。');
+          } else if (a.outcome === 'incomplete') {
+            throw Error('可延长事项有多次安排，标记「没完成」时请指定 placementId。');
+          } else if (a.outcome === 'unmarked') {
+            if (P.outcome(t) === 'unmarked') {
+              if (sessions.some(s=>s.items.some(i=>i.taskId === t.id && (i.done || i.incomplete))))
+                throw Error('该事项有多次安排，请指定要清除标记的 placementId。');
+            } else {
+              next = P.setTaskOutcome(plan,t.id,'unmarked');
+              break;
+            }
           }
+        } else if (ordinaryDay) {
+          source = sessions[0];
         }
         next = P.setOccurrenceOutcome(plan,source,t.id,a.outcome);
         break;

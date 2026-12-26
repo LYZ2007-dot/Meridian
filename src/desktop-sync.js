@@ -30,7 +30,7 @@ const DesktopSync = (model=>{
     input.tasks.forEach((t,i)=>check(t,plan.tasks[i],['sample','incomplete','starred','extendable','progress','deadline']));
     input.sessions?.forEach((s,i)=>{
       check(s,plan.sessions[i],['start','end']);
-      s.items.forEach((item,j)=>check(item,plan.sessions[i].items[j],['progress','incomplete']));
+      s.items.forEach((item,j)=>check(item,plan.sessions[i].items[j],['progress','done','incomplete']));
     });
     input.markers?.forEach((m,i)=>check(m,plan.markers[i]));
     return plan;
@@ -59,7 +59,8 @@ const DesktopSync = (model=>{
     const ids=new Set([...first,...c.keys(),...b.keys()]);
     const bundles=kind==='task'
       ?[['done','incomplete'],['start','end','duration','extendable','progress']]
-      :kind==='session'?[['day','start','end']]:[];
+      :kind==='session'?[['day','start','end']]
+      :kind==='item'?[['done','incomplete']]:[];
     const result=[];
     for(const id of ids){
       const before=a.get(id), mine=b.get(id), theirs=c.get(id);
