@@ -88,91 +88,61 @@ const DesktopSync = (model=>{
     }
     return result;
   }
+  function snapshot(plan){
+    return {tasks:new Map(plan.tasks.map(t=>[t.id,t])),slots:model.indexSessions(plan),sessions:plan.sessions};
+  }
+  // Both clients can independently move a fixed time into history or
+  // assign an ordinary date. Prefer the persisted ID for equivalent rows.
+  function mergeConversions(next,base,local,disk){
+    const dropped=new Set(), replacements=new Map();
+    const conflict=()=>{throw new Conflict('同一事项的日程安排在其他应用中已有修改，无法自动合并。');};
+    for(const t of next.tasks){
+      const original=base.tasks.get(t.id), mine=local.tasks.get(t.id), theirs=disk.tasks.get(t.id);
+      const migrated=original?.start&&!mine?.start&&!theirs?.start;
+      if(!migrated&&(t.extendable!==false||t.start))continue;
+      const known=new Set((base.slots.get(t.id)||[]).map(s=>s.id));
+      const added=side=>(side.slots.get(t.id)||[]).filter(s=>!known.has(s.id));
+      const left=added(local), right=added(disk);
+      if(!left.length||!right.length){
+        if(migrated&&left.length!==right.length)conflict();
+        continue;
+      }
+      const a=left[0], b=right[0];
+      if(left.length!==1||right.length!==1||a.items.length!==1||b.items.length!==1)conflict();
+      if(!migrated&&!(mine?.extendable===false&&theirs?.extendable===false&&a.day&&b.day))conflict();
+      const {id:aId,...aRest}=a, {id:bId,...bRest}=b;
+      if(!same(aRest,bRest)){
+        if(!migrated||!model.sameRange(a,original)||!model.sameRange(b,original)||a.title!==b.title)conflict();
+        const item=model.fixedItem(original,model.outcome(original));
+        const merged=fields(item,a.items[0],b.items[0],[['done','incomplete']]);
+        replacements.set(bId,{...b,items:[merged]});
+      }
+      if(aId!==bId)dropped.add(aId);
+    }
+    return next.sessions.filter(s=>!dropped.has(s.id)).map(s=>replacements.get(s.id)||s);
+  }
   function mergePlans(base,local,disk){
     const settings=({tasks,sessions,markers,groups,...rest})=>rest;
     const next=fields(settings(base),settings(local),settings(disk));
     const groups=plan=>plan.groups===undefined?model.initial().groups:plan.groups;
     next.groups=rows(groups(base),groups(local),groups(disk),'group');
     next.tasks=rows(base.tasks,local.tasks,disk.tasks,'task');
-    // When a task reopens from inherited task-level done/incomplete to unmarked,
-    // normalize unmarked session items to their effective outcome on any snapshot
-    // that still carries the inherited top-level outcome so concurrent per-occurrence
-    // unchecks merge cleanly instead of re-adding each other's materialized marks.
-    const taskMap=plan=>new Map(plan.tasks.map(t=>[t.id,t]));
-    const baseTasks=taskMap(base), localTasks=taskMap(local), diskTasks=taskMap(disk);
+    const [before,mine,theirs]=[base,local,disk].map(snapshot);
+    // Normalize inherited results on all three sides so independent
+    // unchecks do not restore each other's materialized marks.
     const reopened=new Set();
     for(const t of next.tasks){
-      const bt=baseTasks.get(t.id);
-      if(!bt||model.outcome(bt)==='unmarked'||model.outcome(t)!=='unmarked')continue;
-      const baseSlots=(base.sessions||[]).filter(s=>s.items.some(i=>i.taskId===t.id));
-      const ordinarySingle=bt.extendable===false&&!bt.start&&baseSlots.length===1&&baseSlots[0].items.length===1;
-      if(!ordinarySingle&&baseSlots.length)reopened.add(t.id);
+      const original=before.tasks.get(t.id);
+      if(model.outcome(original)==='unmarked'||model.outcome(t)!=='unmarked')continue;
+      const slots=before.slots.get(t.id);
+      if(slots.length&&!model.isOrdinarySingle(original,slots))reopened.add(t.id);
     }
-    const expandInherited=(plan,tasksById)=>!reopened.size?plan.sessions:(plan.sessions||[]).map(s=>{
-      let changed=false;
-      const items=s.items.map(i=>{
-        if(!reopened.has(i.taskId)||i.done||i.incomplete)return i;
-        const owner=tasksById.get(i.taskId);
-        const inherited=owner?model.outcome(owner):'unmarked';
-        if(inherited==='unmarked')return i;
-        changed=true;
-        return {...i,[inherited]:true};
-      });
-      return changed?{...s,items}:s;
-    });
-    next.sessions=rows(expandInherited(base,baseTasks),expandInherited(local,localTasks),expandInherited(disk,diskTasks),'session');
+    const expanded=side=>reopened.size
+      ?model.expandInherited(side.sessions,id=>reopened.has(id)?side.tasks.get(id):null)
+      :side.sessions;
+    next.sessions=rows(expanded(before),expanded(mine),expanded(theirs),'session');
     next.markers=rows(base.markers,local.markers,disk.markers,'marker');
-    // Two offline clients can concurrently convert the same unscheduled task into an
-    // ordinary date-only task (or concurrently migrate the same fixed task.start into a
-    // session) with different generated session IDs. Deduplicate/merge identical migrations
-    // (preferring the persisted disk ID) and flag conflicting concurrent conversions.
-    const dropSessionIds=new Set();
-    const replaceSessions=new Map();
-    for(const t of next.tasks){
-      const baseTask=baseTasks.get(t.id), localTask=localTasks.get(t.id), diskTask=diskTasks.get(t.id);
-      const baseIds=new Set((base.sessions||[]).filter(s=>s.items.some(i=>i.taskId===t.id)).map(s=>s.id));
-      const localAdded=(local.sessions||[]).filter(s=>!baseIds.has(s.id)&&s.items.some(i=>i.taskId===t.id));
-      const diskAdded=(disk.sessions||[]).filter(s=>!baseIds.has(s.id)&&s.items.some(i=>i.taskId===t.id));
-      if(baseTask?.start&&!localTask?.start&&!diskTask?.start){
-        if(!localAdded.length&&!diskAdded.length)continue;
-        if(!localAdded.length||!diskAdded.length)
-          throw new Conflict('同一事项的日程安排在其他应用中已有修改，无法自动合并。');
-        if(localAdded.length===1&&diskAdded.length===1){
-          const a=localAdded[0], b=diskAdded[0];
-          const {id:aId,...aRest}=a, {id:bId,...bRest}=b;
-          if(a.items.length===1&&b.items.length===1){
-            if(same(aRest,bRest)){
-              if(aId!==bId)dropSessionIds.add(aId);
-              continue;
-            }
-            if(!a.day&&!b.day&&a.start===baseTask.start&&a.end===baseTask.end&&
-               b.start===baseTask.start&&b.end===baseTask.end&&a.title===b.title){
-              const baseItem={taskId:t.id,...(baseTask.progress?{progress:baseTask.progress}:{}),
-                ...(baseTask.done?{done:true}:{}),...(baseTask.incomplete?{incomplete:true}:{})};
-              const mergedItem=fields(baseItem,a.items[0],b.items[0],[['done','incomplete']]);
-              replaceSessions.set(bId,{...b,items:[mergedItem]});
-              if(aId!==bId)dropSessionIds.add(aId);
-              continue;
-            }
-          }
-        }
-        throw new Conflict('同一事项的日程安排在其他应用中已有修改，无法自动合并。');
-      }
-      if(t.extendable!==false||t.start)continue;
-      if(!localAdded.length||!diskAdded.length)continue;
-      if(localAdded.length===1&&diskAdded.length===1){
-        const a=localAdded[0],b=diskAdded[0];
-        const {id:aId,...aRest}=a,{id:bId,...bRest}=b;
-        const bothPlain=localTask?.extendable===false&&diskTask?.extendable===false;
-        if(bothPlain&&a.day&&b.day&&a.items.length===1&&b.items.length===1&&same(aRest,bRest)){
-          if(aId!==bId)dropSessionIds.add(aId);
-          continue;
-        }
-      }
-      throw new Conflict('同一事项的日程安排在其他应用中已有修改，无法自动合并。');
-    }
-    if(replaceSessions.size)next.sessions=next.sessions.map(s=>replaceSessions.get(s.id)||s);
-    if(dropSessionIds.size)next.sessions=next.sessions.filter(s=>!dropSessionIds.has(s.id));
+    next.sessions=mergeConversions(next,before,mine,theirs);
     // A concurrent group removal or session edit can break a reference even
     // when no single field conflicted.
     try{return model.validate(next);}

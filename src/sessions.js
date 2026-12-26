@@ -10,7 +10,7 @@ const canContinue=t=>Planner.canContinue(t,sessionsFor(t));
 const slotFor=(t,now)=>Planner.nextSlot(t,sessionsFor(t),now);
 const slotText=s=>!s?'待安排':s.day?pretty(s.day)+' · 当天清单':rangeText(s);
 function indexSessions(){
-  Planner.indexSessions(data,true,sessionIndex);
+  Planner.indexSessions(data,{chronological:true,index:sessionIndex});
 }
 function showSlot(s){
   if(mobile.matches)toggleSide(false);

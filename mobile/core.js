@@ -19,7 +19,7 @@ window.Mobile = (() => {
     tasks.clear();groups.clear();
     for(const g of data.groups)groups.set(g.id,g);
     for(const t of data.tasks)tasks.set(t.id,t);
-    P.indexSessions(data,true,history);
+    P.indexSessions(data,{chronological:true,index:history});
     $('#readError').hidden=!protectedRead;
     if(missingBridge)$('#readError').textContent='无法连接本机存储，已暂停写入。轻点重新载入';
     document.documentElement.dataset.theme=data.theme;

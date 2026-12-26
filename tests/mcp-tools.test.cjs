@@ -656,6 +656,10 @@ test('可延长/续排事项单次完成与整项结案：周六完成不影响�
   const mix = run('create_task',{title:'混合周日固定',start:'2026-12-20T14:00',end:'2026-12-20T17:00'}).task;
   const mixCont = run('continue_task',{taskId:mix.id,start:'2026-12-19T14:00',end:'2026-12-19T17:00'}).task;
   const mixSatId = mixCont.placements[0].placementId;
+  assert.equal(mixCont.placements[1].placementId,mix.id);
+  assert.deepEqual(run('list_tasks',{taskId:mix.id}).tasks[0].placements,mixCont.placements);
+  assert.throws(()=>run('set_outcome',{taskId:mix.id,placementId:satId,outcome:'done'}),/不属于/);
+  assert.deepEqual(run('set_outcome',{taskId:mix.id,outcome:'unmarked'}).task.placements,mixCont.placements);
   run('set_outcome',{taskId:mix.id,placementId:mixSatId,outcome:'done'});
   const mixUnext = run('update_task',{taskId:mix.id,placementId:mixSatId,extendable:false}).task;
   assert.equal(mixUnext.outcome,'unmarked');

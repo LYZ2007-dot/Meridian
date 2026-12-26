@@ -140,49 +140,41 @@ function placementRange({day,start,end}) {
 function paginate(list, {offset = 0, limit = 50}, key) {
   return {total:list.length, offset, [key]:list.slice(offset,offset+limit)};
 }
-function byTime(a,b) {
-  const at = s => s.day ? P.columnPoint(s.day,0) : s.start;
-  return at(a).localeCompare(at(b));
-}
 function byMarkerTime(a,b) {
   return a.at.localeCompare(b.at) || a.id.localeCompare(b.id);
 }
 
 // A placement identifies one appearance. Fixed appointments use their task ID.
 // A shared session has one ID, but each task in it owns its own progress.
-function indexSessions(plan) {
-  const index = new Map();
-  for (const s of plan.sessions || []) for (const item of s.items) {
-    if (!index.has(item.taskId)) index.set(item.taskId,[]);
-    index.get(item.taskId).push({
-      placementId:s.id,...timingOf(s),shared:s.items.length>1,progress:item.progress || '',
-      ...(item.done?{done:true}:{}),
-      ...(item.incomplete?{incomplete:true}:{})
-    });
-  }
-  return index;
-}
+// Project once per member so listing a large shared session stays linear.
+const taskIndex = plan => P.indexSessions(plan,{
+  project:(s,item)=>({id:s.id,...timingOf(s),shared:s.items.length>1,...item})
+});
 function describeTask(t, index, now, includeNotes) {
   const sessions = index.get(t.id) || [];
   const taskOut = P.outcome(t);
-  const placements = [
-    ...(t.start ? [{placementId:t.id,...timingOf(t),shared:false,progress:t.progress || '',outcome:taskOut}] : []),
-    ...sessions.map(s => ({...s,outcome:P.itemOutcome(t,s)}))
-  ];
+  const placements = P.placements(t,sessions).sort(P.byStart).map(s => {
+    const item = s === t ? null : s;
+    return {
+      placementId:s.id,...timingOf(s),shared:!!s.shared,progress:s.progress || '',
+      ...(item?.done?{done:true}:{}),...(item?.incomplete?{incomplete:true}:{}),
+      outcome:P.itemOutcome(t,item)
+    };
+  });
   return {
     id:t.id,title:t.title,groupId:t.color,location:t.location,starred:!!t.starred,
-    extendable:!!(t.extendable === true || (sessions.length > 0 && t.extendable !== false)),
+    extendable:P.isExtendable(t,sessions),
     outcome:taskOut,taskOutcome:taskOut,deadline:t.deadline || null,overdue:P.deadlineState(t,now) === 'late',
     missed:!!P.missedAt(t,now,P.nextSlot(t,sessions,now)),
     ...(!t.start && t.progress ? {progress:t.progress} : {}),
-    ...(includeNotes ? {notes:t.notes} : {}),placements:placements.sort(byTime)
+    ...(includeNotes ? {notes:t.notes} : {}),placements
   };
 }
 function listTasks(plan, a) {
   const {deadlineFrom,deadlineBefore} = a;
   if ([deadlineFrom,deadlineBefore].some(d=>d !== undefined && !P.validDate(d)) ||
       (deadlineFrom && deadlineBefore && deadlineFrom >= deadlineBefore)) throw Error('截止日期筛选区间无效。');
-  const index = indexSessions(plan), now = P.nowKey(), query = a.query?.trim().toLowerCase();
+  const index = taskIndex(plan), now = P.nowKey(), query = a.query?.trim().toLowerCase();
   const results = [];
   for (const t of plan.tasks) {
     if (a.taskId && a.taskId !== t.id || a.groupId !== undefined && a.groupId !== t.color ||
@@ -324,7 +316,7 @@ function schedule(plan, name, a) {
   const {point,bound} = intervalBounds(a);
   const {start,end} = range(bound(a.start),bound(a.end));
   const tasks = new Map(plan.tasks.map(t=>[t.id,t]));
-  const blocks = [...plan.tasks.filter(t=>t.start),...(plan.sessions || [])].filter(s=>
+  const blocks = P.scheduledBlocks(plan).filter(s=>
     s.day ? name === 'get_schedule' && point(s.day) < end && point(P.shift(s.day,1)) > start
           : s.start < end && s.end > start
   ).sort((a,b)=>(a.start || point(a.day)).localeCompare(b.start || point(b.day)));
@@ -439,18 +431,20 @@ function editFields(t,a) {
   for (const key of ['starred','notes','location']) if (a[key] !== undefined) next[key] = a[key];
   return next;
 }
-function replaceTask(plan,task) {
-  return {...plan,tasks:plan.tasks.map(t=>t.id === task.id ? task : t)};
+function selectPlacement(previous,id) {
+  if (!id) return previous[0];
+  const selected = previous.find(s=>s.id === id);
+  if (!selected) throw Error('这次安排不存在或不属于该事项，请刷新后重试。');
+  return selected;
 }
 function changePlacement(plan, t, name, a) {
-  const sessions = (plan.sessions || []).filter(s=>s.items.some(i=>i.taskId === t.id));
-  const previous = t.start ? [t,...sessions] : sessions;
+  const sessions = P.sessionsFor(plan,t.id);
+  const previous = P.placements(t,sessions);
   const when = placementRange(a);
-  const selected = a.placementId ? previous.find(s=>s.id === a.placementId) : previous[0];
-  if (a.placementId && !selected) throw Error('这次安排不存在或不属于该事项，请刷新后重试。');
+  const selected = selectPlacement(previous,a.placementId);
   if (name === 'update_task' && !when && a.progress === undefined && a.extendable === undefined) {
     if (!Object.keys(fields).some(key=>a[key] !== undefined)) throw Error('请提供要修改的字段。');
-    return replaceTask(plan,t);
+    return P.replaceTask(plan,t);
   }
   const adding = name === 'continue_task';
   if (!adding && !a.placementId && previous.length > 1) throw Error('该事项有多次安排，请指定 placementId。');
@@ -459,24 +453,20 @@ function changePlacement(plan, t, name, a) {
   if (adding) {
     if (!when) throw Error('请指定续排时段或日期。');
     if (P.outcome(t) !== 'unmarked') throw Error('请先将事项恢复为未标记状态再续排。');
-    // Append to the current plan even if a legacy fixed appointment still exists.
-    const next = t.extendable === false ? replaceTask(plan,{...t,extendable:undefined}) : plan;
-    return P.putSession(next,{id:P.id(),title:'',...when,items:[{taskId:t.id,progress:a.progress?.trim()}]});
+    return P.appendPlacement(plan,t,when,a.progress?.trim());
   }
   const source = selected?.items ? selected : null;
-  const sourceItem = source ? source.items.find(i=>i.taskId === t.id) : null;
-  const isPlainDay = !!sourceItem && !t.start && t.extendable === false && source.items.length === 1;
   const oldProgress = P.occurrenceProgress(t,source);
   if (name === 'cancel_placement') {
     if (!selected) throw Error('此事项没有可取消的安排。');
     if (oldProgress && !a.discardProgress) throw Error('这次安排有进度，需用户确认移除后再传 discardProgress=true。');
-    const next = (!source || isPlainDay) && oldProgress ? replaceTask(plan,{...t,progress:undefined}) : plan;
+    const next = (!source || (!t.start && P.isPlainSession(t,source))) && oldProgress ? P.replaceTask(plan,{...t,progress:undefined}) : plan;
     return P.cancelPlacement(next,source,t.id);
   }
   if (!when && !selected) {
     if (a.progress !== undefined) throw Error('填写进度前请先指定安排的时间或日期。');
     if (a.extendable !== undefined) {
-      return replaceTask(plan,a.extendable ? {...t,extendable:true} : {...t,extendable:undefined});
+      return P.replaceTask(plan,a.extendable ? {...t,extendable:true} : {...t,extendable:undefined});
     }
     throw Error('填写进度前请先指定安排的时间或日期。');
   }
@@ -488,13 +478,29 @@ function changePlacement(plan, t, name, a) {
   const extend = a.extendable !== undefined
     ? a.extendable
     : !!(wasExtendable || a.progress?.trim());
-  const otherSessions = sessions.filter(s => s !== source);
-  const hasOtherPlacements = otherSessions.length > 0 || (!!source && !!t.start);
-  const sourceMark = sourceItem?.done ? 'done' : sourceItem?.incomplete ? 'incomplete' : undefined;
-  const taskForArrange = !extend && !hasOtherPlacements && !t.done && sourceMark
-    ? P.withOutcome(t,sourceMark)
-    : t;
-  return P.arrangeTask(plan,taskForArrange,source,target,extend,progress,!extend && hasOtherPlacements ? sourceMark : undefined);
+  return P.rearrangePlacement(plan,t,source,target,extend,progress);
+}
+function setOutcome(plan,t,a) {
+  if (!outcome.enum.includes(a.outcome)) throw Error('无效的完成状态。');
+  if (a.scope === 'task') {
+    if (a.placementId) throw Error('设置整项状态（scope="task"）时不能同时指定 placementId。');
+    return P.setTaskOutcome(plan,t.id,a.outcome);
+  }
+  const sessions = P.sessionsFor(plan,t.id);
+  const previous = P.placements(t,sessions);
+  if (a.scope === 'occurrence' && !previous.length)
+    throw Error('该事项尚未安排时间，无法按单次安排标记。');
+  if (!a.placementId && previous.length > 1) {
+    if (a.scope === 'occurrence') throw Error('该事项有多次安排，按单次安排标记时请指定 placementId。');
+    if (a.outcome === 'done') throw Error('该事项有多次安排，标记单次完成请指定 placementId，标记整项完成请传 scope="task"。');
+    if (a.outcome === 'incomplete') throw Error('可延长事项有多次安排，标记「没完成」时请指定 placementId。');
+    if (P.outcome(t) !== 'unmarked')
+      throw Error('该事项有多次安排，清除单次标记请指定 placementId，恢复整项未标记请传 scope="task"。');
+    if (sessions.some(s=>P.itemMarked(t,s))) throw Error('该事项有多次安排，请指定要清除标记的 placementId。');
+    return plan;
+  }
+  const selected = selectPlacement(previous,a.placementId);
+  return P.setOccurrenceOutcome(plan,selected?.items ? selected : null,t.id,a.outcome);
 }
 function write(plan, name, a) {
   if (name === 'create_marker' || name === 'update_marker' || name === 'delete_marker')
@@ -516,46 +522,9 @@ function write(plan, name, a) {
     switch (name) {
       case 'delete_task':
         return {plan:P.validate(P.removeTask(plan,t.id)),result:{deletedTaskId:t.id}};
-      case 'set_outcome': {
-        if (!outcome.enum.includes(a.outcome)) throw Error('无效的完成状态。');
-        if (a.scope === 'task' && a.placementId) throw Error('设置整项状态（scope="task"）时不能同时指定 placementId。');
-        const sessions = (plan.sessions || []).filter(s=>s.items.some(i=>i.taskId === t.id));
-        const previous = t.start ? [t,...sessions] : sessions;
-        const ordinaryDay = !P.isExtendable(t,sessions) && !t.start && sessions.length === 1 && sessions[0].items.length === 1;
-        if (a.scope === 'task') {
-          next = P.setTaskOutcome(plan,t.id,a.outcome);
-          break;
-        }
-        if (a.scope === 'occurrence' && !previous.length) {
-          throw Error('该事项尚未安排时间，无法按单次安排标记。');
-        }
-        let source = null;
-        if (a.placementId) {
-          source = sessions.find(s=>s.id === a.placementId) || null;
-          if (!source && !(t.start && a.placementId === t.id)) throw Error('这次安排不存在或不属于该事项，请刷新后重试。');
-        } else if (sessions.length && !ordinaryDay) {
-          if (previous.length === 1 && !t.start) {
-            source = sessions[0];
-          } else if (a.scope === 'occurrence') {
-            throw Error('该事项有多次安排，按单次安排标记时请指定 placementId。');
-          } else if (a.outcome === 'done') {
-            throw Error('该事项有多次安排，标记单次完成请指定 placementId，标记整项完成请传 scope="task"。');
-          } else if (a.outcome === 'incomplete') {
-            throw Error('可延长事项有多次安排，标记「没完成」时请指定 placementId。');
-          } else if (a.outcome === 'unmarked') {
-            if (P.outcome(t) === 'unmarked') {
-              if (sessions.some(s=>s.items.some(i=>i.taskId === t.id && (i.done || i.incomplete))))
-                throw Error('该事项有多次安排，请指定要清除标记的 placementId。');
-            } else {
-              throw Error('该事项有多次安排，清除单次标记请指定 placementId，恢复整项未标记请传 scope="task"。');
-            }
-          }
-        } else if (ordinaryDay) {
-          source = sessions[0];
-        }
-        next = P.setOccurrenceOutcome(plan,source,t.id,a.outcome);
+      case 'set_outcome':
+        next = setOutcome(plan,t,a);
         break;
-      }
       case 'update_task':
       case 'continue_task':
       case 'cancel_placement':
@@ -566,7 +535,7 @@ function write(plan, name, a) {
   }
   const validated = P.validate(next);
   const saved = validated.tasks.find(task=>task.id === t.id);
-  return {plan:validated,result:{task:describeTask(saved,indexSessions(validated),P.nowKey(),true)}};
+  return {plan:validated,result:{task:describeTask(saved,taskIndex(validated),P.nowKey(),true)}};
 }
 
 // The MCP adapter validates inputSchema and handles revisions and confirmations.

@@ -87,12 +87,12 @@ const Planner = (() => {
   }
   // UI histories are chronological. Sync and MCP retain file order for ties
   // and for selecting the original occurrence.
-  function indexSessions(plan,chronological=false,index=new Map()){
+  function indexSessions(plan,{chronological=false,index=new Map(),project=s=>s}={}){
     index.clear();
     for(const t of plan.tasks)index.set(t.id,[]);
     const slots=plan.sessions||[];
     for(const s of chronological?slots.slice().sort(byStart):slots){
-      for(const i of s.items)index.get(i.taskId).push(s);
+      for(const i of s.items)index.get(i.taskId).push(project(s,i));
     }
     return index;
   }
@@ -392,14 +392,23 @@ const Planner = (() => {
   }
   // Expand inherited marks only on untouched rows. The caller decides once
   // whether the fixed slot is being edited, retained or moved into history.
+  function expandInherited(sessions,ownerFor,excludeId){
+    return sessions?.map(s=>{
+      if(s.id===excludeId)return s;
+      let changed=false;
+      const items=s.items.map(i=>{
+        if(outcome(i)!=='unmarked')return i;
+        const mark=outcome(ownerFor(i.taskId));
+        if(mark==='unmarked')return i;
+        changed=true;
+        return withItemOutcome(i,mark);
+      });
+      return changed?{...s,items}:s;
+    });
+  }
   function materializeInheritedOutcome(plan,task,source){
-    const mark=outcome(task);
-    if(mark==='unmarked'||!plan.sessions?.length)return plan;
-    return {...plan,sessions:plan.sessions.map(s=>{
-      const item=sessionItem(s,task.id);
-      if(s.id===source?.id||!item||outcome(item)!=='unmarked')return s;
-      return {...s,items:s.items.map(i=>i===item?withItemOutcome(i,mark):i)};
-    })};
+    const sessions=expandInherited(plan.sessions,id=>id===task.id?task:null,source?.id);
+    return {...plan,sessions};
   }
   function setTaskOutcome(plan,taskId,mark){
     const task=plan.tasks.find(t=>t.id===taskId);
@@ -451,7 +460,15 @@ const Planner = (() => {
     return putSession(plan,{id:source.id,title:source.title,...range,
       items:source.items.map(i=>i.taskId===item.taskId?item:i)});
   }
-  function arrangeTask(plan,task,source,range,extend,progress='',occurrenceMark){
+  // A partial schedule update carries the existing item mark. Editors pass
+  // their own selection instead, including an intentional uncheck.
+  function rearrangePlacement(plan,task,source,range,extend,progress){
+    return editPlacement(plan,task,source,range,{extend,progress,keepMark:true});
+  }
+  function arrangeTask(plan,task,source,range,extend,progress,occurrenceMark){
+    return editPlacement(plan,task,source,range,{extend,progress,occurrenceMark});
+  }
+  function editPlacement(plan,task,source,range,{extend,progress='',occurrenceMark,keepMark}){
     const previous=plan.tasks.find(t=>t.id===task.id);
     const slots=sessionsFor(plan,task.id);
     const ordinary=isOrdinarySingle(task,slots);
@@ -472,6 +489,10 @@ const Planner = (() => {
     }
 
     const prior=sessionItem(source,task.id);
+    if(keepMark&&!extend&&outcome(prior)!=='unmarked'){
+      if(others)occurrenceMark=outcome(prior);
+      else if(!task.done)task=withOutcome(task,outcome(prior));
+    }
     const requested=requestedMark(occurrenceMark);
     const selected=extend?requested:requested??outcome(task);
     const wasClosed=previous?.done&&(others||extend&&source&&!ordinary);
@@ -566,7 +587,7 @@ const Planner = (() => {
     DEFAULT_MARKER_COLOR,markerColors,validHexColor,putMarker,removeMarker,
     sessionItem,sessionsFor,placements,isOrdinarySingle,isPlainSession,sameRange,effectiveOutcome,
     slotStart,byStart,scheduledBlocks,hasPlacement,hasHistory,hasLinkedSessions,canContinue,ordinaryDay,isContinuation,indexSessions,
-    appendPlacement,preservedMark,sharedDraft,arrangeSession,
+    expandInherited,rearrangePlacement,appendPlacement,preservedMark,sharedDraft,arrangeSession,
     staysClosed,explicitMark,withItemOutcome,fixedItem,replaceTask,
     nextSlot,putSession,removeTask,arrangeTask,moveMember,cancelPlacement};
 })();
