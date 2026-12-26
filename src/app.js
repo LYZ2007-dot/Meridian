@@ -6,7 +6,7 @@ for(const el of $$('[data-i]')) el.innerHTML=icon(el.dataset.i);
 const esc = s => String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const {dateKey,dateObj,shift,monday,validDate,time,minute,stamp,nowKey,blank,blankMarker,toPoint,offset,duration,scheduled,unscheduled,missed,validate,layout,placeBlocks,conflicts,initial}=Planner;
 const {START_MINUTE,columnDate,columnPoint,columnOffset,columnLabel,scrollMinute}=Planner;
-const {outcome,itemOutcome,itemDone,itemIncomplete,itemMarked,isExtendable,withOutcome,setTaskOutcome,setOccurrenceOutcome,deadlineAt,deadlineState,doneStyle,markerColors,DEFAULT_MARKER_COLOR}=Planner;
+const {outcome,itemOutcome,effectiveOutcome,itemMarked,isExtendable,withOutcome,setTaskOutcome,setOccurrenceOutcome,deadlineAt,deadlineState,doneStyle,markerColors,DEFAULT_MARKER_COLOR}=Planner;
 const isSlashDone=()=>doneStyle(data)==='slash';
 const marks={unmarked:'未标记',done:'已完成',incomplete:'没完成'};
 const markIcons={unmarked:'Circle',done:'Check',incomplete:'X'};
@@ -302,19 +302,17 @@ function toggleDone(id,mark='done',slotId=null,scope='occurrence') {
     const current=outcome(t);
     const next=current===mark?'unmarked':mark;
     const nextPlan=setTaskOutcome(data,id,next);
-    const linked=sessionsFor(t).length>0&&t.extendable!==false;
+    const linked=Planner.hasLinkedSessions(t,sessionsFor(t));
     const msg=next==='unmarked'?'已清除完成标记':linked?'整项已标记为「'+marks[next]+'」':'已标记为「'+marks[next]+'」';
     updateFromButton(id,mark,nextPlan,msg,null);
     if(next!=='unmarked')$$('.event[data-id="'+id+'"],[data-member="'+id+'"]').forEach(el=>el.classList.add('just-marked'));
     return;
   }
   const s=slotId?sessionById(slotId):null;
-  const item=s?.items.find(i=>i.taskId===id);
-  const current=s?itemOutcome(t,item):outcome(t);
+  const current=effectiveOutcome(t,s);
   const next=current===mark?'unmarked':mark;
   const nextPlan=setOccurrenceOutcome(data,s,id,next);
-  const ordinary=!s?(sessionsFor(t).length===0&&!isExtendable(t,[])):
-    (t.extendable===false&&!t.start&&s.items.length===1&&sessionsFor(t).length===1);
+  const ordinary=Planner.isOrdinarySingle(t,sessionsFor(t));
   const msg=next==='unmarked'?(ordinary?'已清除完成标记':'已清除本次安排标记')
     :!ordinary?'已标记本次安排为「'+marks[next]+'」':'已标记为「'+marks[next]+'」';
   updateFromButton(id,mark,nextPlan,msg,s?.id||null);
@@ -339,9 +337,8 @@ function toast(msg,allowUndo=false,timeout=3200){
   toastTimer=setTimeout(()=>box.hidden=true,timeout);
 }
 function check(t,s=null){
-  const item=s?.items.find(i=>i.taskId===t.id);
-  const done=s?itemOutcome(t,item)==='done':t.done;
-  const occ=!!s&&!(t.extendable===false&&!t.start&&s.items.length===1&&sessionsFor(t).length===1);
+  const done=effectiveOutcome(t,s)==='done';
+  const occ=!!s&&!Planner.isOrdinarySingle(t,sessionsFor(t));
   const label=done?(occ?'清除本次完成标记':'清除完成标记'):(occ?'本次标为已完成':'标为已完成');
   return `<button class="task-check" data-done="${t.id}"${s?` data-slot="${s.id}"`:''} title="${label}" aria-pressed="${done}" aria-label="${esc(label+' '+t.title)}">${icon('Check',15)}</button>`;
 }
@@ -351,9 +348,8 @@ function highlightFrame(t,inList=false){
   return inList?'<span class="frame-area">'+frame+'</span>':frame;
 }
 function markControls(t,s=null){
-  const item=s?.items.find(i=>i.taskId===t.id);
-  const incomplete=itemOutcome(t,item)==='incomplete';
-  const occ=!!s&&!(t.extendable===false&&!t.start&&s.items.length===1&&sessionsFor(t).length===1);
+  const incomplete=effectiveOutcome(t,s)==='incomplete';
+  const occ=!!s&&!Planner.isOrdinarySingle(t,sessionsFor(t));
   const label=incomplete?(occ?'清除本次没完成标记':'清除没完成标记'):(occ?'本次标为没完成':'标为没完成');
   return `<div class="mark-controls" role="group" aria-label="完成情况">
     ${check(t,s)}
@@ -548,7 +544,7 @@ function timeGrid(){
     return `<span style="top:${i*h}px" class="${night?'night':''}">${columnLabel(y)}${y+START_MINUTE===1440?'<small>次日</small>':''}</span>`;
   }).join('')}</div>`;
   renderDayLists();
-  const calendarItems=data.tasks.concat(sessions().filter(s=>!s.day));
+  const calendarItems=Planner.scheduledBlocks(data);
   grid.innerHTML=side+days.map(day=>{
     const blocks=layout(calendarItems,day);
     const placed=placeBlocks(blocks,{scale:h/60,minHeight:titleLine()+6,compactHeight:14,inset:2,gap:1});
@@ -694,7 +690,7 @@ function eventHtml({t,start,end,lane,count,top,height,tight},day){
     ${progress?`<div class="event-progress">${esc(progress)}</div>`:''}
     ${t.location?`<div class="event-where">${icon('MapPin',13)}<span>${esc(t.location)}</span></div>`:''}
     ${deadlineNote(t)}
-    ${slot||t.extendable!==false?continuationMark(t,slot||t):''}
+    ${continuationMark(t,slot||t)}
     ${isBottom?'<span class="handle bottom" data-edge="end"></span>':''}
     ${markControls(t,slot)}
   </div>`;

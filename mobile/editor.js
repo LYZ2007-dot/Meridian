@@ -3,7 +3,7 @@
   'use strict';
   const P = Planner;
   const marks = {unmarked:'未标记',done:'已完成',incomplete:'没完成'};
-  const at = s => s.day ? P.columnPoint(s.day, 0) : s.start;
+  const at = P.slotStart;
   const plus = (s, mins) => P.toPoint(s.slice(0, 10), P.minute(s.slice(11)) + mins);
   const nextDate = s => P.shift(s.slice(0, 10), 1) + s.slice(10);
   const tomorrow = r => r.day ? {day:nextDate(r.day)} : {start:nextDate(r.start), end:nextDate(r.end)};
@@ -11,7 +11,7 @@
   const when = s => s.day ? dateText(s.day) + ' · 当天清单' :
     dateText(s.start) + ' ' + s.start.slice(11) + '–' + (dateText(s.start) === dateText(s.end) ? '' :
       (P.daysBetween(s.start.slice(0,10), s.end.slice(0,10)) === 1 ? '次日 ' : dateText(s.end) + ' ')) + s.end.slice(11);
-  const entry = (s,id) => s?.items.find(item => item.taskId === id);
+  const entry = P.sessionItem;
   const dateInput = (key, label, value) => `<input id="${key}" aria-label="${label}" type="date" min="1900-01-01" max="2199-12-31" value="${value}">`;
   const timeInput = (key, label, value) => `<input id="${key}" aria-label="${label}" type="time" value="${value}">`;
   const groupOptions = (groups,id) => groups.map(g =>
@@ -20,9 +20,9 @@
     (mins % 60 ? (mins >= 60 ? ' ' : '') + mins % 60 + ' 分钟' : '');
 
   function historyHTML(task, sessions, current) {
-    if (!sessions.length || (!task.start && sessions.length === 1 && task.extendable === false)) return '';
+    if (!P.hasHistory(task,sessions)) return '';
     const {esc, icon} = Mobile;
-    const slots = (task.start ? [task,...sessions] : sessions).slice().sort((a,b) => at(b).localeCompare(at(a)));
+    const slots = P.placements(task,sessions).sort((a,b) => P.byStart(b,a));
     return `<details class="te-block te-history">
       <summary>${icon('History',18)}历次安排<span>${slots.length} 次</span>${icon('ChevronDown',16)}</summary>
       ${slots.map(s => {
@@ -60,7 +60,7 @@
     const fixedExtension = groupOnly || continueTask;
     let mode = !start && base?.day ? 'day' : start || base || fixedExtension ? 'time' : 'none';
     let mark = continueTask ? 'unmarked' : P.itemOutcome(t,sourceItem), starred = !!t.starred, deadline = !!t.deadline;
-    let extended = !!(fixedExtension || (source ? t.extendable !== false : t.extendable === true));
+    let extended = !!(fixedExtension || P.isExtendable(t,source));
     let together = groupOnly, dirty = false, busy = false;
     const current = source?.id || (!continueTask && t.id);
     const dates = [['day','只定日期'],['time','指定时段']];
@@ -175,8 +175,7 @@
         const member = tasks.get(i.taskId);
         return {task:member,progress:i.progress || '',mark:P.itemOutcome(member,i)};
       });
-    const staysClosed = (task,itemMark,origItem) =>
-      !!task.done && (itemMark === 'done' || (itemMark === 'incomplete' && !!origItem?.incomplete));
+    const staysClosed = P.staysClosed;
     const carry = () => {
       const primaryOpen = !groupOnly && (flexible() ? !staysClosed(t,mark,sourceItem) : mark === 'unmarked');
       if (!together) return primaryOpen ? [t.id] : [];
@@ -216,7 +215,7 @@
       let length = issue;
       if (!issue && timed) {
         const separate = shared && !together && (!flexible() || r.start !== source.start || r.end !== source.end);
-        const overlap = [...plan.tasks,...(plan.sessions || [])].filter(s =>
+        const overlap = P.scheduledBlocks(plan).filter(s =>
           (s.id !== current || separate) && s.start && s.start < r.end && s.end > r.start).length;
         length = '共 ' + durationText(P.duration(r.start,r.end)) +
           (overlap ? ' · 与 ' + overlap + ' 项重叠，仍可保存' : '');
@@ -383,68 +382,9 @@
     on('createMember', addTyped);
 
     function sharedPlan(task,r,note) {
-      let basePlan = plan;
-      const selected = new Map();
-      const items = rows.map(row => {
-        let member = row.task, rowMark = row.mark;
-        const orig = tasks.get(member.id);
-        const origItem = source ? entry(source,member.id) : null;
-        if (orig?.done && rowMark !== 'done' && !(rowMark === 'incomplete' && origItem?.incomplete)) {
-          basePlan = P.setOccurrenceOutcome(basePlan,source,member.id,rowMark);
-          member = basePlan.tasks.find(x => x.id === member.id) || P.withOutcome(member,'unmarked');
-        } else if (orig?.done) {
-          member = P.withOutcome(member,'done');
-        } else if (member.done || member.incomplete) {
-          member = P.withOutcome(member,'unmarked');
-        }
-        if (member.extendable === false) {
-          const {extendable,...rest} = member;
-          member = rest;
-        }
-        selected.set(member.id,member);
-        const itemMark = member.done ? (rowMark === 'incomplete' ? 'incomplete' : (origItem?.done || origItem?.incomplete) ? 'done' : 'unmarked') : rowMark;
-        return {taskId:member.id,progress:row.progress.trim(),
-          ...(itemMark === 'done' ? {done:true} : {}),
-          ...(itemMark === 'incomplete' ? {incomplete:true} : {})};
-      });
-      if (!groupOnly) {
-        const orig = tasks.get(task.id);
-        const origItem = source ? entry(source,task.id) : null;
-        let primary = task;
-        if (orig?.done && mark !== 'done' && !(mark === 'incomplete' && origItem?.incomplete)) {
-          basePlan = P.setOccurrenceOutcome(basePlan,source,task.id,mark);
-          const refreshed = basePlan.tasks.find(x => x.id === task.id);
-          primary = P.withOutcome({...primary,start:refreshed?.start ?? null,end:refreshed?.end ?? null},'unmarked');
-        } else if (orig?.done && source && orig.extendable !== false) {
-          primary = P.withOutcome(primary,'done');
-        } else {
-          primary = P.withOutcome(primary,'unmarked');
-        }
-        // Converting a fixed slot to a shared one replaces that slot. Appending
-        // a continuation must leave any existing fixed slot and progress intact.
-        if (!source && !continueTask) primary = P.unscheduled({...primary,progress:undefined,extendable:undefined});
-        else if (primary.extendable === false) primary = {...primary,extendable:undefined,...(source && !primary.start ? {progress:undefined} : {})};
-        if (r.start && !primary.start && (r.start !== source?.start || r.end !== source?.end))
-          primary.duration = P.duration(r.start,r.end);
-        selected.set(primary.id,primary);
-        const index = source ? source.items.slice(0,source.items.findIndex(item => item.taskId === primary.id))
-          .filter(item => selected.has(item.taskId)).length : 0;
-        const primaryMark = primary.done ? (mark === 'incomplete' ? 'incomplete' : (origItem?.done || origItem?.incomplete) ? 'done' : 'unmarked') : mark;
-        items.splice(index,0,{taskId:primary.id,progress:note,
-          ...(primaryMark === 'done' ? {done:true} : {}),
-          ...(primaryMark === 'incomplete' ? {incomplete:true} : {})});
-      }
-      const additions = [...selected.values()].filter(x => !basePlan.tasks.some(y => y.id === x.id));
-      const updated = [...additions,...basePlan.tasks.map(x => selected.get(x.id) || x)];
-      const slot = {id:source?.id || P.id(),title:source?.title || '',...r,items};
-      const next = P.putSession({...basePlan,tasks:updated},slot);
-      if (source) {
-        const detached = new Set(source.items.map(i => i.taskId));
-        for (const item of items) detached.delete(item.taskId);
-        for (const other of next.sessions || []) for (const i of other.items) detached.delete(i.taskId);
-        if (detached.size) next.tasks = next.tasks.map(x => detached.has(x.id) && !x.start ? {...x,extendable:true} : x);
-      }
-      return next;
+      const slot = {id:source?.id || P.id(),title:source?.title || '',...r};
+      const primary = groupOnly ? null : {task,mark,progress:note,append:continueTask};
+      return P.arrangeSession(plan,source,slot,rows,primary);
     }
     async function commit(next,message,r,again=false) {
       if (busy) return;
@@ -480,12 +420,12 @@
       }
       if (!r && source && (progress || $('taskProgress').value) &&
           !await M.confirm('取消这次安排？','这次记录的进度也会移除，其他安排和进度会保留。','取消这次')) return;
-      if (source && !flexible() && r?.start && t.start === r.start && t.end === r.end) {
+      if (source && !flexible() && r?.start && P.sameRange(t,r)) {
         return fail('startTime','此时段已有同一事项的普通安排。请改期，或保留可延长以免覆盖进度。');
       }
       if (r && (continueTask || together)) {
         const members = [...(groupOnly ? [] : [t]),...rows.map(row => row.task)];
-        const same = s => r.day ? r.day === s.day : r.start === s.start && r.end === s.end;
+        const same = s => P.sameRange(r,s);
         const duplicate = members.find(item => {
           if (source && same(source) && entry(source,item.id)) return false;
           const keepFixed = item !== t || source || continueTask;
@@ -502,7 +442,7 @@
       // Editing notes on a historical slot must not change the duration of
       // the next drop. Only an actual time edit updates this default.
       if (source && !groupOnly && !together && flexible() && r.start &&
-          r.start === source.start && r.end === source.end && !t.start) {
+          P.sameRange(r,source) && !t.start) {
         next.tasks = next.tasks.map(item => item.id === t.id ? {...item,duration:t.duration} : item);
       }
       return commit(next,continueTask ? '已续排' : r ? '已保存安排' : '已保存事项',r,again);
@@ -518,7 +458,7 @@
       const task = P.withOutcome({...t,title,color:+$('color').value,starred,
         deadline:due(),location:$('location').value.trim(),notes:notes === t.notes.replace(/\r\n?/g,'\n') ? t.notes : notes},'unmarked');
       const note = $('taskProgress')?.value.trim() || '';
-      const preserveMark = sourceItem?.incomplete && mark === 'incomplete' ? 'incomplete' : sourceItem?.done && mark === 'done' ? 'done' : undefined;
+      const preserveMark = P.preservedMark(sourceItem,mark);
       const arranged = together ? sharedPlan(task,r,note) :
         P.arrangeTask(plan,task,source,r,flexible(),!r && source ? '' : note,preserveMark);
       const next = P.setTaskOutcome(arranged,t.id,'done');
@@ -536,7 +476,7 @@
     on('saveAndContinue', () => save(true));
     on('cancelOccurrence',cancelOccurrence);
     on('delete',async () => {
-      const count = sessions.length + Number(!!t.start);
+      const count = P.placements(t,sessions).length;
       const text = '将删除「' + t.title + '」' + (count ? '和全部 ' + count + ' 次安排及进度' : '') + '。其他事项会保留。';
       if (await M.confirm('删除整个事项？',text,'删除')) return commit(P.removeTask(plan,t.id),'已删除事项');
     });

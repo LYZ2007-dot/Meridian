@@ -4,19 +4,13 @@ const sessions=()=>data.sessions||[];
 const sessionById=id=>sessions().find(s=>s.id===id);
 const sessionName=s=>s.items.map(i=>byId(i.taskId)?.title).filter(Boolean).join('、')||'待添加事项';
 const sessionDate=s=>s.day||columnDate(s.start);
-const sessionStart=s=>s.day?columnPoint(s.day,0):s.start;
+const sessionStart=Planner.slotStart;
 const sessionsFor=t=>sessionIndex.get(t.id)||[];
-const canContinue=t=>outcome(t)==='unmarked'&&t.extendable!==false&&sessionsFor(t).length>0;
+const canContinue=t=>Planner.canContinue(t,sessionsFor(t));
 const slotFor=(t,now)=>Planner.nextSlot(t,sessionsFor(t),now);
 const slotText=s=>!s?'待安排':s.day?pretty(s.day)+' · 当天清单':rangeText(s);
 function indexSessions(){
-  sessionIndex.clear();
-  for(const s of sessions().slice().sort((a,b)=>sessionStart(a).localeCompare(sessionStart(b)))){
-    for(const {taskId} of s.items){
-      if(!sessionIndex.has(taskId))sessionIndex.set(taskId,[]);
-      sessionIndex.get(taskId).push(s);
-    }
-  }
+  Planner.indexSessions(data,true,sessionIndex);
 }
 function showSlot(s){
   if(mobile.matches)toggleSide(false);
@@ -27,9 +21,9 @@ function showSlot(s){
 }
 function sessionHistory(t){
   const slots=sessionsFor(t);
-  if(!slots.length||(!t.start&&slots.length===1&&t.extendable===false))return '';
+  if(!Planner.hasHistory(t,slots))return '';
   return `<details class="session-history"><summary>历次安排 · ${slots.length} 次</summary>${slots.map(s=>{
-    const entry=s.items.find(i=>i.taskId===t.id);
+    const entry=Planner.sessionItem(s,t.id);
     const mark=itemOutcome(t,entry);
     const tag=mark==='done'?' · 已完成':mark==='incomplete'?' · 没完成':'';
     return `<p>${esc(slotText(s))}${s.title?' · '+esc(s.title):''}${tag}${entry.progress?'<br>'+esc(entry.progress):''}</p>`;
@@ -40,7 +34,7 @@ function previousProgress(t,before,excludeId){
   for(let i=history.length-1;i>=0;i--){
     const s=history[i];
     if(s.id===excludeId||sessionStart(s)>=before)continue;
-    const row=s.items.find(item=>item.taskId===t.id);
+    const row=Planner.sessionItem(s,t.id);
     if(row?.progress)return row.progress;
   }
   return '';
@@ -51,9 +45,7 @@ function sessionProgress(s,item){
   return previous?'上次 · '+previous:'';
 }
 function continuationMark(t,s){
-  if(t.extendable===false)return '';
-  const at=sessionStart(s);
-  if(!(t.start&&t.start<at)&&!sessionsFor(t).some(other=>sessionStart(other)<at))return '';
+  if(!Planner.isContinuation(t,s,sessionsFor(t)))return '';
   return '<span class="continue-mark" aria-label="续排">续</span>';
 }
 function sessionClasses(s){
@@ -105,7 +97,7 @@ function sessionEditButton(s){
   return `<button class="session-edit" data-open-session="${s.id}" title="${label}" aria-label="${label}">${icon('Pencil',14)}</button>`;
 }
 function isOrdinaryDaySession(s){
-  return !!s?.day&&s.items.length===1&&byId(s.items[0].taskId)?.extendable===false;
+  return !!s?.day&&Planner.isPlainSession(byId(s.items[0]?.taskId),s);
 }
 function renderDayLists(){
   const area=$('#dayLists');
@@ -145,7 +137,7 @@ function sessionPeek(s){
     }).join('')+`<p>${icon('Clock3',15)}${esc(rangeText(s))}</p>`;
 }
 function continueByDrop(t,{start,end}){
-  if(t.start===start||sessionsFor(t).some(s=>s.start===start)){
+  if(Planner.placements(t,sessionsFor(t)).some(s=>s.start===start)){
     toast('这个时间已经安排了「'+t.title+'」');return;
   }
   // Only the dragged task continues. The original group and each progress note stay in place.
@@ -160,14 +152,9 @@ function continueByDropDay(t,day){
   change(Planner.putSession(data,next),(canContinue(t)?'已续排至 ':'已放到 ')+slotText(next));
 }
 function joinSession(s,t){
-  if(s.items.some(i=>i.taskId===t.id)){toast('这个安排里已有「'+t.title+'」');return;}
+  if(Planner.sessionItem(s,t.id)){toast('这个安排里已有「'+t.title+'」');return;}
   const message=canContinue(t)?'已续排至 '+slotText(s):'已加入「'+sessionName(s)+'」';
-  let next=Planner.putSession(data,{...s,items:[...s.items,{taskId:t.id}]});
-  if(t.extendable===false){
-    const clean={...t};delete clean.extendable;
-    next={...next,tasks:next.tasks.map(x=>x.id===t.id?clean:x)};
-  }
-  change(next,message);
+  change(Planner.appendPlacement(data,t,s),message);
 }
 function moveSessionItem(source,id,target){
   const t=byId(id);
@@ -246,8 +233,8 @@ function openSession(seed,backForm=null){
   }
   function showContinue(){
     if(seed.id)$('#continueSession').hidden=!rows.some(r=>{
-      const origItem=source?.items.find(i=>i.taskId===r.task.id);
-      return !(r.task.done&&(r.mark==='done'||(r.mark==='incomplete'&&!!origItem?.incomplete)));
+      const origItem=Planner.sessionItem(source,r.task.id);
+      return !Planner.staysClosed(r.task,r.mark,origItem);
     });
   }
   function drawRows(){
@@ -260,7 +247,7 @@ function openSession(seed,backForm=null){
     </div>`).join('');
     for(const b of $$('[data-detach]',form))b.onclick=()=>{
       const idx=+b.dataset.detach,row=rows[idx];
-      const orig=source?.items.find(i=>i.taskId===row.task.id);
+      const orig=Planner.sessionItem(source,row.task.id);
       const detach=()=>{
         removed.set(row.task.id,{progress:row.progress,mark:row.mark});
         rows.splice(idx,1);drawRows();choices();
@@ -294,7 +281,7 @@ function openSession(seed,backForm=null){
   }
   function add(t){
     if(t&&!rows.some(r=>r.task.id===t.id)){
-      const prior=removed.get(t.id)||source?.items.find(i=>i.taskId===t.id)||seed.items.find(i=>i.taskId===t.id);
+      const prior=removed.get(t.id)||Planner.sessionItem(source,t.id)||Planner.sessionItem(seed,t.id);
       const mark=prior?.mark??itemOutcome(t,prior);
       rows.push({task:t,progress:prior?.progress||'',mark});
     }
@@ -329,39 +316,8 @@ function openSession(seed,backForm=null){
       $('#deleteSession').click();return;
     }
     const {start,end}=values();
-    let basePlan=data;
-    const cleaned=rows.map(r=>{
-      let task=r.task,mark=r.mark;
-      const orig=byId(task.id);
-      const origItem=source?.items.find(i=>i.taskId===task.id);
-      if(orig?.done&&mark!=='done'&&!(mark==='incomplete'&&origItem?.incomplete)){
-        basePlan=setOccurrenceOutcome(basePlan,source,task.id,mark);
-        task=basePlan.tasks.find(x=>x.id===task.id)||withOutcome(task,'unmarked');
-      }else if(orig?.done){
-        task=withOutcome(task,'done');
-      }else if(task.done||task.incomplete){
-        task=withOutcome(task,'unmarked');
-      }
-      if(task.extendable===false){
-        const {extendable,...rest}=task;
-        task=rest;
-      }
-      const itemMark=task.done?(mark==='incomplete'?'incomplete':(origItem?.done||origItem?.incomplete)?'done':'unmarked'):mark;
-      return {task,progress:r.progress.trim(),mark:itemMark};
-    });
-    const s={id:seed.id||Planner.id(),title:seed.title||'',...(timed?{start,end}:{day:date.value}),
-      items:cleaned.map(r=>({taskId:r.task.id,progress:r.progress,
-        ...(r.mark==='done'?{done:true}:{}),...(r.mark==='incomplete'?{incomplete:true}:{})}))};
-    const selected=new Map(cleaned.map(r=>[r.task.id,r.task]));
-    const tasks=[...cleaned.filter(r=>!basePlan.tasks.some(x=>x.id===r.task.id)).map(r=>r.task),...basePlan.tasks.map(t=>selected.get(t.id)||t)];
-    const nextPlan=Planner.putSession({...basePlan,tasks},s);
-    if(seed.id){
-      const prev=sessionById(seed.id);
-      const detached=new Set((prev?.items||[]).map(i=>i.taskId));
-      for(const item of s.items)detached.delete(item.taskId);
-      for(const other of nextPlan.sessions||[])for(const i of other.items)detached.delete(i.taskId);
-      if(detached.size)nextPlan.tasks=nextPlan.tasks.map(t=>detached.has(t.id)&&!t.start?{...t,extendable:true}:t);
-    }
+    const s={id:seed.id||Planner.id(),title:seed.title||'',...(timed?{start,end}:{day:date.value})};
+    const nextPlan=Planner.arrangeSession(data,source,s,rows);
     if(!change(nextPlan,'已保存弹性安排'))return;
     const saved=sessionById(s.id);
     if(!saved){editor.close();return;}

@@ -14,7 +14,7 @@
   }
   function row(t,slot,all=false){
     const g=groups.get(t.color),mark=P.outcome(t);
-    const more=mark==='unmarked'&&history.get(t.id).length&&t.extendable!==false;
+    const more=P.canContinue(t,history.get(t.id));
     const waiting=more&&(slot.end<=P.nowKey()||P.itemMarked(t,slot));
     const progress=waiting&&slot.items?.find(i=>i.taskId===t.id)?.progress;
     const desc=slot?(waiting?'待续 · ':'')+(progress||rangeText(slot)):'未安排';
@@ -66,7 +66,7 @@
         case 'any':return true;
         case 'star':return t.starred;
         case 'due':return t.deadline;
-        case 'free':return !t.start&&!history.get(t.id).length;
+        case 'free':return !P.hasPlacement(t,history.get(t.id));
         default:return P.outcome(t)===S.filter;
       }
     });
@@ -87,7 +87,7 @@
     results();
   }
   function pickPending(){
-    const items=M.data.tasks.filter(t=>P.outcome(t)==='unmarked'&&!t.start&&!history.get(t.id).length);
+    const items=M.data.tasks.filter(t=>P.outcome(t)==='unmarked'&&!P.hasPlacement(t,history.get(t.id)));
     const form=M.sheet({title:'安排待办',action:'',html:`<div class="menu">${items.map(t=>{
       const g=groups.get(t.color);
       return `<button type="button" class="tone${g.tone}" data-choose="${t.id}">${icon(g.icon)}<span>${esc(t.title)}</span>${icon('ChevronRight',17)}</button>`;

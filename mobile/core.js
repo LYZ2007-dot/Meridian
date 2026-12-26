@@ -16,12 +16,10 @@ window.Mobile = (() => {
   let data=P.initial(), protectedRead=false, writing=false, saved=null;
 
   function index(){
-    tasks.clear();groups.clear();history.clear();
+    tasks.clear();groups.clear();
     for(const g of data.groups)groups.set(g.id,g);
-    for(const t of data.tasks){tasks.set(t.id,t);history.set(t.id,[]);}
-    const start=s=>s.day?P.columnPoint(s.day,0):s.start;
-    const sessions=[...(data.sessions||[])].sort((a,b)=>start(a).localeCompare(start(b)));
-    for(const s of sessions)for(const row of s.items)history.get(row.taskId).push(s);
+    for(const t of data.tasks)tasks.set(t.id,t);
+    P.indexSessions(data,true,history);
     $('#readError').hidden=!protectedRead;
     if(missingBridge)$('#readError').textContent='无法连接本机存储，已暂停写入。轻点重新载入';
     document.documentElement.dataset.theme=data.theme;
@@ -94,16 +92,14 @@ window.Mobile = (() => {
       const current=P.outcome(t);
       const nextMark=current==='unmarked'?'done':'unmarked';
       const next=P.setTaskOutcome(data,id,nextMark);
-      const linked=(history.get(id)?.length||0)>0&&t.extendable!==false;
+      const linked=P.hasLinkedSessions(t,history.get(id));
       return change(next,nextMark==='done'?(linked?'整项已完成':'已完成'):'已恢复为未标记');
     }
     const s=slotId?(data.sessions||[]).find(x=>x.id===slotId):null;
-    const item=s?.items.find(i=>i.taskId===id);
-    const current=s?P.itemOutcome(t,item):P.outcome(t);
+    const current=P.effectiveOutcome(t,s);
     const nextMark=current==='unmarked'?'done':'unmarked';
     const next=P.setOccurrenceOutcome(data,s,id,nextMark);
-    const ordinary=!s?!(history.get(id)?.length||P.isExtendable(t,[])):
-      (t.extendable===false&&!t.start&&s.items.length===1&&(history.get(id)?.length||0)===1);
+    const ordinary=P.isOrdinarySingle(t,history.get(id));
     return change(next,nextMark==='done'?(ordinary?'已完成':'本次安排已完成'):(ordinary?'已恢复为未标记':'已清除本次完成标记'));
   }
   function defaultTime(day=state.day){

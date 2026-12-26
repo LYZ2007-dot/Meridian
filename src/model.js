@@ -72,6 +72,30 @@ const Planner = (() => {
     ? !t.start&&slots.length===1&&isPlainSession(t,slots[0])
     : t.extendable!==true;
   const sameRange = (a,b) => a.day===b.day&&a.start===b.start&&a.end===b.end;
+  const slotStart = s => s.day?columnPoint(s.day,0):s.start;
+  const byStart = (a,b) => slotStart(a).localeCompare(slotStart(b));
+  const scheduledBlocks = plan => [...plan.tasks.filter(t=>t.start),...(plan.sessions||[])];
+  const hasPlacement = (t,slots) => !!t.start||slots.length>0;
+  const hasHistory = (t,slots) => slots.length>0&&(!!t.start||slots.length>1||t.extendable!==false);
+  const hasLinkedSessions = (t,slots) => slots.length>0&&t.extendable!==false;
+  const canContinue = (t,slots) => outcome(t)==='unmarked'&&hasLinkedSessions(t,slots);
+  const ordinaryDay = (t,slots) => slots[0]?.day&&isOrdinarySingle(t,slots)?slots[0]:null;
+  function isContinuation(t,s,slots){
+    if(!s||t.extendable===false)return false;
+    const at=slotStart(s);
+    return !!(t.start&&t.start<at)||slots.some(other=>slotStart(other)<at);
+  }
+  // UI histories are chronological. Sync and MCP retain file order for ties
+  // and for selecting the original occurrence.
+  function indexSessions(plan,chronological=false,index=new Map()){
+    index.clear();
+    for(const t of plan.tasks)index.set(t.id,[]);
+    const slots=plan.sessions||[];
+    for(const s of chronological?slots.slice().sort(byStart):slots){
+      for(const i of s.items)index.get(i.taskId).push(s);
+    }
+    return index;
+  }
   function occurrenceProgress(t,slot){
     const item=slotItem(t,slot);
     if(item?.progress)return item.progress;
@@ -344,12 +368,12 @@ const Planner = (() => {
     return putSession(detach(plan,source,taskId),next);
   }
   // Only the last cancellation changes the default for the next sidebar drop.
-  function rememberDetached(plan,removed){
+  function rememberDetached(plan,removed,fromGroup=false){
     for(const s of plan.sessions)for(const i of s.items)removed.delete(i.taskId);
     if(!removed.size)return plan;
     return {...plan,tasks:plan.tasks.map(t=>{
       if(!removed.has(t.id)||t.start)return t;
-      if(t.extendable===false){const {extendable,...rest}=t;return rest;}
+      if(!fromGroup&&t.extendable===false){const {extendable,...rest}=t;return rest;}
       return {...t,extendable:true};
     })};
   }
@@ -480,6 +504,60 @@ const Planner = (() => {
     }
     return save(task);
   }
+  function appendPlacement(plan,task,target,progress){
+    const item={taskId:task.id,...(progress?{progress}:{})};
+    const next=target.items?{...target,items:[...target.items,item]}:
+      {id:id(),title:'',...target,items:[item]};
+    if(task.extendable===false){
+      const {extendable,...rest}=task;
+      plan=replaceTask(plan,rest);
+    }
+    return putSession(plan,next);
+  }
+  const preservedMark = (item,mark) => mark!=='unmarked'&&outcome(item)===mark?mark:undefined;
+  function sharedDraft(task,source,append=false){
+    if(!source&&!append)return withoutFixed(task);
+    if(task.extendable!==false)return task;
+    return {...task,extendable:undefined,...(source&&!task.start?{progress:undefined}:{})};
+  }
+  // Both editors stage rows until Save. The phone may also edit a primary
+  // task's fields and time while editing its neighbours in the same sheet.
+  function arrangeSession(plan,source,slot,rows,primary){
+    const original=new Map(plan.tasks.map(t=>[t.id,t]));
+    const selected=new Map();
+    function prepare({task,mark,progress},main=false){
+      const owner=original.get(task.id);
+      const prior=sessionItem(source,task.id);
+      const reopen=owner?.done&&!staysClosed(owner,mark,prior);
+      if(reopen){
+        plan=setOccurrenceOutcome(plan,source,task.id,mark);
+        const refreshed=plan.tasks.find(t=>t.id===task.id);
+        task=main?{...task,start:refreshed.start,end:refreshed.end}:refreshed;
+      }
+      if(main){
+        const closed=!reopen&&owner?.done&&source&&owner.extendable!==false;
+        task=sharedDraft(withOutcome(task,closed?'done':'unmarked'),source,primary.append);
+        if(slot.start&&!task.start&&(!source||!sameRange(slot,source)))task.duration=duration(slot.start,slot.end);
+      }else{
+        if(!reopen)task=withOutcome(task,owner?.done?'done':'unmarked');
+        if(task.extendable===false){const {extendable,...rest}=task;task=rest;}
+      }
+      selected.set(task.id,task);
+      return withItemOutcome({taskId:task.id,progress:progress.trim()},explicitMark(mark,prior,task.done));
+    }
+    const items=rows.map(row=>prepare(row));
+    if(primary){
+      const before=source?source.items.slice(0,source.items.findIndex(i=>i.taskId===primary.task.id)):[];
+      const index=before.filter(i=>selected.has(i.taskId)).length;
+      items.splice(index,0,prepare(primary,true));
+    }
+    const added=[...selected.values()].filter(t=>!original.has(t.id));
+    const tasks=[...added,...plan.tasks.map(t=>selected.get(t.id)||t)];
+    const next=putSession({...plan,tasks},{...slot,items});
+    if(!source)return next;
+    const removed=new Set(source.items.map(i=>i.taskId).filter(id=>!selected.has(id)));
+    return rememberDetached(next,removed,true);
+  }
   function initial() {
     return {version:1,tasks:[],groups:defaultGroups(),showOverdue:true,zoom:60,theme:DEFAULT_THEME,titleSize:18,step:15,startHour:8};
   }
@@ -487,6 +565,8 @@ const Planner = (() => {
     START_MINUTE,columnDate,columnPoint,columnOffset,columnLabel,scrollMinute,outcome,itemOutcome,itemDone,itemIncomplete,itemMarked,occurrenceProgress,isExtendable,withOutcome,setTaskOutcome,setOccurrenceOutcome,deadlineAt,deadlineState,missedAt,doneStyle,academicCalendar,groupTones,groupSymbols,removeGroup,
     DEFAULT_MARKER_COLOR,markerColors,validHexColor,putMarker,removeMarker,
     sessionItem,sessionsFor,placements,isOrdinarySingle,isPlainSession,sameRange,effectiveOutcome,
+    slotStart,byStart,scheduledBlocks,hasPlacement,hasHistory,hasLinkedSessions,canContinue,ordinaryDay,isContinuation,indexSessions,
+    appendPlacement,preservedMark,sharedDraft,arrangeSession,
     staysClosed,explicitMark,withItemOutcome,fixedItem,replaceTask,
     nextSlot,putSession,removeTask,arrangeTask,moveMember,cancelPlacement};
 })();

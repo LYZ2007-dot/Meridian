@@ -9,7 +9,7 @@ function confirmAction(title, text, label, action){
   return box;
 }
 function deleteEntireTask(t){
-  const count=sessionsFor(t).length+Number(!!t.start);
+  const count=Planner.placements(t,sessionsFor(t)).length;
   const message=count?'将删除「'+t.title+'」和它的全部 '+count+' 次安排及进度。其他事项会保留。':'将从清单删除「'+t.title+'」。';
   confirmAction('删除整个事项？',message,'删除整个事项',()=>{
     if(change(Planner.removeTask(data,t.id),'已删除「'+t.title+'」及全部安排'))editor.close();
@@ -25,7 +25,7 @@ function cancelOccurrence(source,taskId,fromEditor=false){
     if(change(Planner.cancelPlacement(data,source,taskId),'已取消'+label+'的本次安排')&&fromEditor)editor.close();
   }
   if(!fromEditor&&!notes&&task){apply();return;}
-  const ordinaryDay=task&&source&&!isExtendable(task,sessionsFor(task))&&source.items.length===1;
+  const ordinaryDay=Planner.isPlainSession(task,source);
   const text=label+' · '+slotText(source||task)+'。'+(notes?'本次进度也会移除。':'')+
     (ordinaryDay?'事项本身会保留在待办清单中。':'事项本身、其他日期的安排和进度都会保留。')+(task&&source?.items.length>1?'同一时段的其他事项不受影响。':'');
   const box=confirmAction(task?'只取消这次安排？':'取消整组的这次安排？',text,'只取消这次',apply);
@@ -51,7 +51,7 @@ function bindTimes(a,id,onChange=()=>{}){
   }
   function showLength(){
     const {start,end,mins}=values(), valid=mins>0&&mins<=525600;
-    const overlapping=data.tasks.concat(sessions()).filter(o=>o.id!==id && o.start && o.start<end && o.end>start);
+    const overlapping=Planner.scheduledBlocks(data).filter(o=>o.id!==id && o.start && o.start<end && o.end>start);
     const len=(mins>=60?Math.floor(mins/60)+' 小时 ':'')+(mins%60?mins%60+' 分钟':'');
     const msg=mins>525600?'一次安排请控制在 365 天内':'结束时间应晚于开始时间';
     $('#length').textContent=valid?'共 '+len+(overlapping.length?' · 与 '+overlapping.length+' 项重叠，仍可保存':''):msg;
@@ -89,7 +89,7 @@ function openEditor(task=null,startTime=null,endTime=null,occurrence) {
   // A list opens the time it displays. A grid card always edits that specific occurrence.
   const source=occurrence===undefined?sessionById(slotFor(t)?.id):occurrence;
   const linked=!!source||!!sessionsFor(t).length;
-  const sourceItem=source?source.items.find(i=>i.taskId===t.id):null;
+  const sourceItem=Planner.sessionItem(source,t.id);
   const progress=Planner.occurrenceProgress(t,source);
   const initialOutcome=itemOutcome(t,sourceItem);
   const daySeed=!task&&typeof startTime==='string'&&validDate(startTime)?startTime:null;
@@ -97,7 +97,7 @@ function openEditor(task=null,startTime=null,endTime=null,occurrence) {
   const a=source?(source.start||source.day+'T09:00'):daySeed?daySeed+'T09:00':t.start||timedSeed||stamp(days.includes(columnDate())?columnDate():weekDay,Math.max(9,data.startHour)*60);
   const b=(source?source.end:t.end||endTime)||toPoint(a.slice(0,10),minute(clock(a))+t.duration);
   const initMode=(source?.day||daySeed)?'day':(source||t.start||timedSeed)?'time':'none';
-  const initExtend=source?t.extendable!==false:t.extendable===true;
+  const initExtend=isExtendable(t,source);
   editor.innerHTML=`<form id="editForm">
     ${titleBar(task?'编辑事项':'新建事项')}
     <div class="title-row">
@@ -209,7 +209,7 @@ function openEditor(task=null,startTime=null,endTime=null,occurrence) {
     $('#extensionHint').hidden=extending();
     $('#extensionHint').textContent=dayOnly?'显示在当天栏；勾选后可记进度或续排':'可以另选一天接着做';
     const chosen=form.elements.outcome.value;
-    const keptClosed=t.done&&(chosen==='done'||(chosen==='incomplete'&&!!sourceItem?.incomplete));
+    const keptClosed=Planner.staysClosed(t,chosen,sourceItem);
     $('#extensionDetails').hidden=!extending();
     $('#outcomeHead').hidden=!extending();
     $('#outcomeScope').textContent=keptClosed?'本次安排状态 · 整项已完成':'本次安排状态';
@@ -247,14 +247,11 @@ function openEditor(task=null,startTime=null,endTime=null,occurrence) {
     if(!valid)return;
     const chosen=form.elements.outcome.value;
     const result=readTask();
-    const keepWholeDone=t.done&&(chosen==='done'||(chosen==='incomplete'&&!!sourceItem?.incomplete));
+    const keepWholeDone=Planner.staysClosed(t,chosen,sourceItem);
     const clean=keepWholeDone?withOutcome(result,'done'):withOutcome(result,'unmarked');
-    const draft=!source?unscheduled({...clean,progress:undefined,extendable:undefined})
-      :clean.extendable===false?{...clean,extendable:undefined,...(!clean.start?{progress:undefined}:{})}:clean;
-    const keepExplicitDone=chosen==='done'&&(!keepWholeDone||!!sourceItem?.done||!!sourceItem?.incomplete);
-    const current={taskId:t.id,draft,progress:note.value,
-      ...(keepExplicitDone?{done:true}:{}),
-      ...(chosen==='incomplete'?{incomplete:true}:{})};
+    const draft=Planner.sharedDraft(clean,source);
+    const current=Planner.withItemOutcome({taskId:t.id,draft,progress:note.value},
+      Planner.explicitMark(chosen,sourceItem,keepWholeDone));
     const items=source?source.items.map(i=>i.taskId===t.id?current:i):result.title?[current]:[];
     openSession({id:source?.id,title:source?.title,...readRange(),items},form);
   };
@@ -264,7 +261,7 @@ function openEditor(task=null,startTime=null,endTime=null,occurrence) {
     if(!form.reportValidity())return;
     const result=readTask(),range=readRange();
     const chosen=form.elements.outcome.value;
-    const preserveMark=sourceItem?.incomplete&&chosen==='incomplete'?'incomplete':sourceItem?.done&&chosen==='done'?'done':undefined;
+    const preserveMark=Planner.preservedMark(sourceItem,chosen);
     const arranged=Planner.arrangeTask(data,withOutcome(result,'unmarked'),source,range,extending(),note.value,preserveMark);
     const next=setTaskOutcome(arranged,t.id,'done');
     if(!change(next,'整项已标记为「已完成」'))return;
@@ -287,7 +284,7 @@ function openEditor(task=null,startTime=null,endTime=null,occurrence) {
     editor.close();
     if(library.open)return;
     if(isScheduled()){
-      const slot=sessionsFor(t).find(s=>s.day===range.day&&s.start===range.start&&s.end===range.end)||byId(t.id);
+      const slot=sessionsFor(t).find(s=>Planner.sameRange(s,range))||byId(t.id);
       if(slot&&(slot.day||slot.start))showSlot(slot);
     }else if(folded.delete(result.color))renderSide();
   }

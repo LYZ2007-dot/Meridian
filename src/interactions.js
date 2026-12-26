@@ -101,7 +101,7 @@ function startMoving(){
   document.body.classList.add('moving');
   if(drag.kind==='move'||drag.kind==='part'){
     const group=drag.source&&!drag.member&&drag.source.items.length>1;
-    const plainDay=drag.source&&drag.t?.extendable===false&&drag.source.items.length===1;
+    const plainDay=Planner.isPlainSession(drag.t,drag.source);
     $('#returnZone b').textContent=group?'取消整组这次安排':drag.source&&!plainDay?'取消这次安排':'放回待办';
     $('#returnZone span:last-child').textContent=drag.source&&!plainDay?'保留事项和其他日期的安排':'保留分组、时长和备注';
     document.body.classList.add('can-return');
@@ -271,15 +271,10 @@ function finishDrag(e){
   else if(d.join)joinSession(d.join,d.t);
   else if(d.dayTarget){
     const day=d.dayTarget;
-    const ordinaryDayOf=t=>{
-      if(t.start||t.extendable!==false)return null;
-      const slots=sessionsFor(t);
-      return slots.length===1&&slots[0].day&&slots[0].items.length===1?slots[0]:null;
-    };
     if(d.kind==='inbox'){
       if(d.continuing||d.t.extendable===true)continueByDropDay(d.t,day);
       else{
-        const existingDay=ordinaryDayOf(d.t);
+        const existingDay=Planner.ordinaryDay(d.t,sessionsFor(d.t));
         if(existingDay&&existingDay.day===day)return;
         if(!existingDay&&sessionsFor(d.t).some(s=>s.day===day)){
           toast(pretty(day)+' 当天已经安排了「'+d.t.title+'」');return;
@@ -288,7 +283,7 @@ function finishDrag(e){
       }
     }else if(d.kind==='part'){
       if(d.source?.day===day&&d.source.items.length===1)return;
-      if(d.t.extendable===false&&d.source?.items.length===1){
+      if(Planner.isPlainSession(d.t,d.source)){
         change(Planner.arrangeTask(data,d.t,d.source,{day},false,Planner.occurrenceProgress(d.t,d.source)),'已将「'+d.t.title+'」移至 '+pretty(day)+' · 当天');
       }else if(sessionsFor(d.t).some(s=>s.id!==d.source.id&&s.day===day)){
         toast(pretty(day)+' 当天已经安排了「'+d.t.title+'」');
@@ -308,20 +303,19 @@ function finishDrag(e){
   }else if(d.returning&&d.source)cancelOccurrence(d.source,d.member||null);
   else if(d.returning){
     folded.delete(d.t.color);
-    updateTask(unscheduled(d.t),'已取消「'+groupAt(d.t.color).name+'」中的时间安排');
+    change(Planner.cancelPlacement(data,null,d.t.id),'已取消「'+groupAt(d.t.color).name+'」中的时间安排');
   }else if(d.result){
     const r=d.result;
     if(d.kind==='new')openEditor(null,r.start,r.end);
     else if(d.kind==='part'){
-      if(d.t.extendable===false&&d.source?.items.length===1){
+      if(Planner.isPlainSession(d.t,d.source)){
         change(Planner.arrangeTask(data,d.t,d.source,{start:r.start,end:r.end},false,Planner.occurrenceProgress(d.t,d.source)),'已安排在 '+rangeText(r));
       }else moveSessionItem(d.source,d.member,{start:r.start,end:r.end});
     }else if(r.items){
       if(d.t.start!==r.start||d.t.end!==r.end)change(Planner.putSession(data,r),'已调整弹性时段');
     }else if(d.continuing||d.t.extendable===true)continueByDrop(d.t,r);
     else{
-      const slots=d.kind==='inbox'&&!d.t.start&&d.t.extendable===false?sessionsFor(d.t):[];
-      const existingDay=slots.length===1&&slots[0].day&&slots[0].items.length===1?slots[0]:null;
+      const existingDay=d.kind==='inbox'&&Planner.ordinaryDay(d.t,sessionsFor(d.t));
       if(existingDay){
         change(Planner.arrangeTask(data,d.t,existingDay,{start:r.start,end:r.end},false,Planner.occurrenceProgress(d.t,existingDay)),'已安排在 '+rangeText(r));
       }else if(d.t.start!==r.start||d.t.end!==r.end)updateTask(r,'已安排在 '+rangeText(r));

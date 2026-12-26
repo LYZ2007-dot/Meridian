@@ -4,8 +4,6 @@
   const days='一二三四五六日';
   const label=day=>P.daysBetween(P.columnDate(),day);
   const dayName=day=>({'-1':'昨天',0:'今天',1:'明天'}[label(day)]||pretty(day));
-  const sessionDay=s=>s.day||P.columnDate(s.start);
-  const sessionStart=s=>s.day?P.columnPoint(s.day,0):s.start;
   const dates=(first,n)=>Array.from({length:n},(_,i)=>P.shift(first,i));
   const between=(time,start,end)=>time>=start&&time<end;
   const dayIcon=(on,name,description,draw)=>`<button data-display="${name}" aria-pressed="${on}" aria-label="${description}">${icon(draw,19)}</button>`;
@@ -76,9 +74,8 @@
     return '<svg class="done-stamp" viewBox="0 0 80 64" aria-hidden="true"><path d="M10 34L31 54L70 10" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/></svg>';
   }
   function member(t,s,progress){
-    const g=groups.get(t.color),item=s?.items.find(i=>i.taskId===t.id),mark=P.itemOutcome(t,item);
-    const at=s?sessionStart(s):null;
-    const past=!!(s&&t.extendable!==false&&(t.start&&t.start<at||M.history.get(t.id).some(other=>sessionStart(other)<at)));
+    const g=groups.get(t.color),mark=P.effectiveOutcome(t,s);
+    const past=P.isContinuation(t,s,M.history.get(t.id));
     return `<div class="agenda-item tone${g.tone} ${mark}${t.starred?' starred':''}">
       ${doneStamp(mark==='done')}
       <button class="entry" ${editAttr(t,s)}>
@@ -250,7 +247,7 @@
       </div><small class="next-day">次日 06:00</small></div></div>`;
   }
   function empty(){
-    const pending=M.data.tasks.filter(t=>P.outcome(t)==='unmarked'&&!t.start&&!M.history.get(t.id).length).length;
+    const pending=M.data.tasks.filter(t=>P.outcome(t)==='unmarked'&&!P.hasPlacement(t,M.history.get(t.id))).length;
     return `<div class="day-empty">
       <svg viewBox="0 0 240 114" width="215" height="103" fill="none" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">
         <circle cx="151" cy="37" r="19" fill="#dfa36d" stroke="none"/>
@@ -271,7 +268,7 @@
     const day=S.day,week=P.monday(day);
     const slots=M.data.sessions||[];
     const loose=slots.filter(s=>s.day===day);
-    const scheduled=[...M.data.tasks,...slots.filter(s=>!s.day)];
+    const scheduled=P.scheduledBlocks(M.data);
     const blocks=P.layout(scheduled,day);
     const due=dueOn(day);
     const markers=markersOn(day);
