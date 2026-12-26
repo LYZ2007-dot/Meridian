@@ -600,4 +600,29 @@ test('回归（复审 5 项边界）：固定+session 关可延长、两 session
   assert.equal(case5Prog.sessions.find(s=>s.id==='sat2').items[0].progress,'补记周六进度');
   assert.equal(case5Prog.sessions.find(s=>s.id==='sat2').items[0].done,true);
   assert.equal(P.itemOutcome(case5Prog.tasks[0],case5Prog.sessions.find(s=>s.id==='sun2').items[0]),'done');
+
+  // 6. 周日固定块 + 周六 session 整项结案后，编辑周六改为未标记并关闭可延长：指定时段与只定日期两种保存均不得重复迁移周日块
+  const closedSunFixed=P.withOutcome(P.scheduled({...P.blank(),title:'周日固定+周六session结案',color:2},sun+'T14:00',sun+'T17:00'),'done');
+  const closedSatSess={id:'sat6',title:'',start:sat+'T14:00',end:sat+'T17:00',items:[{taskId:closedSunFixed.id}]};
+  const case6Base=P.validate({...P.initial(),tasks:[closedSunFixed],sessions:[closedSatSess]});
+  // 6a. 指定时段保存
+  const case6Timed=P.validate(P.arrangeTask(case6Base,P.withOutcome(case6Base.tasks[0],'unmarked'),case6Base.sessions[0],{start:sat+'T14:00',end:sat+'T17:00'},false,''));
+  assert.equal(P.outcome(case6Timed.tasks[0]),'unmarked');
+  assert.equal(case6Timed.tasks[0].start,sat+'T14:00');
+  assert.equal(case6Timed.tasks[0].extendable,false);
+  assert.equal(case6Timed.sessions.length,1,'指定时段保存不得重复迁移周日固定块');
+  assert.equal(case6Timed.sessions[0].start,sun+'T14:00');
+  assert.equal(case6Timed.sessions[0].items[0].done,true);
+  // 6b. 只定日期保存
+  const case6Day=P.validate(P.arrangeTask(case6Base,P.withOutcome(case6Base.tasks[0],'unmarked'),case6Base.sessions[0],{day:sat},false,''));
+  assert.equal(P.outcome(case6Day.tasks[0]),'unmarked');
+  assert.equal(case6Day.tasks[0].start,null);
+  assert.equal(case6Day.tasks[0].extendable,false);
+  assert.equal(case6Day.sessions.length,2,'只定日期保存应仅保留周六当天块与唯一周日完成块');
+  const sunSessions=case6Day.sessions.filter(s=>s.start===sun+'T14:00');
+  assert.equal(sunSessions.length,1);
+  assert.equal(sunSessions[0].items[0].done,true);
+  const satDaySessions=case6Day.sessions.filter(s=>s.day===sat);
+  assert.equal(satDaySessions.length,1);
+  assert.equal(P.itemOutcome(case6Day.tasks[0],satDaySessions[0].items[0]),'unmarked');
 });

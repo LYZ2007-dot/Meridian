@@ -1369,6 +1369,7 @@ const Planner = (() => {
     const keepGroup=source&&(link||plainDay||preserveOccOnMulti)&&(source.items.length===1||
       (link&&source.day===range.day&&source.start===range.start&&source.end===range.end));
     let result=plan;
+    const fixedMigrated=(reopenWhole||reopenOnNonLink)&&hasOtherFixed;
     if(reopenWhole||reopenOnNonLink)result=materializeInheritedOutcome(result,task.id,source?.id,'done',!source);
     if(source&&!keepGroup)result=detach(result,source,task.id);
     if(link){
@@ -1386,7 +1387,7 @@ const Planner = (() => {
       else if(task.extendable===false)task={...task,progress:undefined,extendable:undefined};
       if(!range.day&&!task.start)task={...task,duration:duration(range.start,range.end)};
     }else if(preserveOccOnMulti){
-      if(hasOtherFixed&&!reopenOnNonLink){
+      if(hasOtherFixed&&!fixedMigrated){
         result=putSession(result,{id:id(),title:'',start:prevTask.start,end:prevTask.end,
           items:[{taskId:task.id,...(prevTask.progress?{progress:prevTask.progress}:{})}]});
       }
@@ -1397,7 +1398,7 @@ const Planner = (() => {
       task=withOutcome(unscheduled({...task,progress:undefined,extendable:false}),preserveExplicitClosed?'done':'unmarked');
       if(!range.day)task={...task,duration:duration(range.start,range.end)};
     }else if(plainDay){
-      if(source&&task.start){
+      if(source&&task.start&&!fixedMigrated){
         result=putSession(result,{id:id(),title:'',start:task.start,end:task.end,
           items:[{taskId:task.id,...(task.progress?{progress:task.progress}:{})}]});
       }
@@ -1407,7 +1408,7 @@ const Planner = (() => {
       result=putSession(result,next);
       task=unscheduled({...task,progress:item.progress||undefined,extendable:false});
     }else if(range){
-      if(source&&task.start&&(task.start!==range.start||task.end!==range.end)){
+      if(source&&task.start&&!fixedMigrated&&(task.start!==range.start||task.end!==range.end)){
         // Imported plans may already have a separate fixed occurrence. Preserve its time.
         result=putSession(result,{id:id(),title:'',start:task.start,end:task.end,
           items:[{taskId:task.id,...(task.progress?{progress:task.progress}:{})}]});
