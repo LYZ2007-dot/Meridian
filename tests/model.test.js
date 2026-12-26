@@ -605,6 +605,12 @@ test('回归（复审 5 项边界）：固定+session 关可延长、两 session
   const closedSunFixed=P.withOutcome(P.scheduled({...P.blank(),title:'周日固定+周六session结案',color:2},sun+'T14:00',sun+'T17:00'),'done');
   const closedSatSess={id:'sat6',title:'',start:sat+'T14:00',end:sat+'T17:00',items:[{taskId:closedSunFixed.id}]};
   const case6Base=P.validate({...P.initial(),tasks:[closedSunFixed],sessions:[closedSatSess]});
+  // 混合计划中两个来源都可见，继承的勾不等于显式标记。
+  const slots=P.sessionsFor(case6Base,closedSunFixed.id);
+  assert.deepEqual(P.placements(closedSunFixed,slots).map(s=>s.id),[closedSunFixed.id,'sat6']);
+  assert.equal(P.isOrdinarySingle(closedSunFixed,slots),false);
+  assert.equal(P.effectiveOutcome(closedSunFixed,slots[0]),'done');
+  assert.equal(P.itemMarked(closedSunFixed,slots[0]),false);
   // 6a. 指定时段保存
   const case6Timed=P.validate(P.arrangeTask(case6Base,P.withOutcome(case6Base.tasks[0],'unmarked'),case6Base.sessions[0],{start:sat+'T14:00',end:sat+'T17:00'},false,''));
   assert.equal(P.outcome(case6Timed.tasks[0]),'unmarked');
