@@ -399,7 +399,8 @@ const Planner = (() => {
       return putSession(plan,{...source,items:source.items.map(i=>{
         if(i.taskId!==taskId)return i;
         const {done,incomplete,...rest}=i;
-        return rest;
+        if(inherited==='done')return i.done||i.incomplete?{...rest,done:true}:rest;
+        return i.incomplete?{...rest,incomplete:true}:rest;
       })});
     }
     let nextPlan=inherited!=='unmarked'?materializeInheritedOutcome(plan,taskId,source.id,inherited):plan;
@@ -417,6 +418,7 @@ const Planner = (() => {
     const link=!!range&&extend;
     const plainDay=!!range&&!extend&&!!range.day;
     const prevItem=source?.items.find(i=>i.taskId===task.id);
+    const otherSessions=(plan.sessions||[]).filter(s=>s.id!==source?.id&&s.items.some(i=>i.taskId===task.id));
     const explicitOcc=occurrenceMark===true?'incomplete':occurrenceMark===false?'unmarked':
       (occurrenceMark==='done'||occurrenceMark==='incomplete'||occurrenceMark==='unmarked')?occurrenceMark:undefined;
     const keepWholeDone=link&&!!prevTask?.done&&!!source&&!wasOrdinary&&
@@ -425,7 +427,9 @@ const Planner = (() => {
     let occOutcome='unmarked';
     if(link){
       if(keepWholeDone){
-        if(explicitOcc!=='done'){
+        if(explicitOcc==='done'){
+          if(prevItem?.done||prevItem?.incomplete)occOutcome='done';
+        }else{
           if(prevItem?.incomplete)occOutcome='incomplete';
           else if(prevItem?.done)occOutcome='done';
         }
@@ -435,13 +439,16 @@ const Planner = (() => {
       else if(!task.done&&task.incomplete)occOutcome='incomplete';
       else if(task.done&&(!source||wasOrdinary))occOutcome='done';
     }
+    const nonLinkMark=explicitOcc!==undefined?explicitOcc:outcome(task);
+    const reopenOnNonLink=!link&&!!range&&!!prevTask?.done&&otherSessions.length>0&&nonLinkMark!=='done';
+    const preserveOccOnMulti=!link&&!!range&&otherSessions.length>0&&(!prevTask?.done||reopenOnNonLink)&&(nonLinkMark==='done'||nonLinkMark==='incomplete');
     const item={taskId:task.id,progress:progress.trim(),
-      ...(occOutcome==='done'?{done:true}:{}),
-      ...(occOutcome==='incomplete'?{incomplete:true}:{})};
-    const keepGroup=source&&(link||plainDay)&&(source.items.length===1||
+      ...(occOutcome==='done'||(preserveOccOnMulti&&nonLinkMark==='done')?{done:true}:{}),
+      ...(occOutcome==='incomplete'||(preserveOccOnMulti&&nonLinkMark==='incomplete')?{incomplete:true}:{})};
+    const keepGroup=source&&(link||plainDay||preserveOccOnMulti)&&(source.items.length===1||
       (link&&source.day===range.day&&source.start===range.start&&source.end===range.end));
     let result=plan;
-    if(reopenWhole)result=materializeInheritedOutcome(result,task.id,source.id,'done');
+    if(reopenWhole||reopenOnNonLink)result=materializeInheritedOutcome(result,task.id,source?.id,'done');
     if(source&&!keepGroup)result=detach(result,source,task.id);
     if(link){
       const curSource=keepGroup?(result.sessions||[]).find(s=>s.id===source.id)||source:null;
@@ -457,6 +464,17 @@ const Planner = (() => {
       if(!source||reopenWhole)task=unscheduled({...task,progress:undefined,extendable:undefined});
       else if(task.extendable===false)task={...task,progress:undefined,extendable:undefined};
       if(!range.day&&!task.start)task={...task,duration:duration(range.start,range.end)};
+    }else if(preserveOccOnMulti){
+      if(source&&task.start&&(!range.start||task.start!==range.start||task.end!==range.end)){
+        result=putSession(result,{id:id(),title:'',start:task.start,end:task.end,
+          items:[{taskId:task.id,...(task.progress?{progress:task.progress}:{})}]});
+      }
+      const curSource=keepGroup?(result.sessions||[]).find(s=>s.id===source.id)||source:null;
+      const next=keepGroup?{id:curSource.id,title:curSource.title,...range,items:[item]}:
+        {id:id(),title:'',...range,items:[item]};
+      result=putSession(result,next);
+      task=withOutcome(unscheduled({...task,progress:undefined,extendable:false}),'unmarked');
+      if(!range.day)task={...task,duration:duration(range.start,range.end)};
     }else if(plainDay){
       if(source&&task.start){
         result=putSession(result,{id:id(),title:'',start:task.start,end:task.end,
@@ -478,9 +496,11 @@ const Planner = (() => {
       // Only an explicit switch back to ordinary scheduling should disable further drops.
       if((source||wasOrdinary)&&result.sessions?.some(s=>s.items.some(i=>i.taskId===task.id)))task.extendable=false;
     }else if(!source||!task.start){
-      if(source&&!wasOrdinary&&task.incomplete)task=withOutcome(task,'unmarked');
+      if(source&&!wasOrdinary)task=withOutcome(task,prevTask?outcome(prevTask):'unmarked');
       task=unscheduled({...task,progress:item.progress,...(source&&wasOrdinary?{extendable:undefined}:{})});
       if(source&&!wasOrdinary&&!result.sessions?.some(s=>s.items.some(i=>i.taskId===task.id)))task.extendable=true;
+    }else if(source&&!wasOrdinary){
+      task=withOutcome(task,prevTask?outcome(prevTask):'unmarked');
     }
     const tasks=result.tasks.some(t=>t.id===task.id)?result.tasks.map(t=>t.id===task.id?task:t):[task,...result.tasks];
     return {...result,tasks};

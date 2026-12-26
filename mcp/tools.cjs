@@ -489,10 +489,11 @@ function changePlacement(plan, t, name, a) {
     ? a.extendable
     : !!(wasExtendable || a.progress?.trim());
   const otherSessions = sessions.filter(s => s !== source);
-  const taskForArrange = !extend && !otherSessions.length && !t.done
-    ? (sourceItem?.done ? P.withOutcome(t,'done') : sourceItem?.incomplete ? P.withOutcome(t,'incomplete') : t)
+  const sourceMark = sourceItem?.done ? 'done' : sourceItem?.incomplete ? 'incomplete' : undefined;
+  const taskForArrange = !extend && !otherSessions.length && !t.done && sourceMark
+    ? P.withOutcome(t,sourceMark)
     : t;
-  return P.arrangeTask(plan,taskForArrange,source,target,extend,progress);
+  return P.arrangeTask(plan,taskForArrange,source,target,extend,progress,!extend && otherSessions.length ? sourceMark : undefined);
 }
 function write(plan, name, a) {
   if (name === 'create_marker' || name === 'update_marker' || name === 'delete_marker')
@@ -534,6 +535,8 @@ function write(plan, name, a) {
         } else if (sessions.length && !ordinaryDay) {
           if (previous.length === 1 && !t.start) {
             source = sessions[0];
+          } else if (a.scope === 'occurrence') {
+            throw Error('该事项有多次安排，按单次安排标记时请指定 placementId。');
           } else if (a.outcome === 'done') {
             throw Error('该事项有多次安排，标记单次完成请指定 placementId，标记整项完成请传 scope="task"。');
           } else if (a.outcome === 'incomplete') {
@@ -543,8 +546,7 @@ function write(plan, name, a) {
               if (sessions.some(s=>s.items.some(i=>i.taskId === t.id && (i.done || i.incomplete))))
                 throw Error('该事项有多次安排，请指定要清除标记的 placementId。');
             } else {
-              next = P.setTaskOutcome(plan,t.id,'unmarked');
-              break;
+              throw Error('该事项有多次安排，清除单次标记请指定 placementId，恢复整项未标记请传 scope="task"。');
             }
           }
         } else if (ordinaryDay) {

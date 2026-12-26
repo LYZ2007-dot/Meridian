@@ -175,17 +175,20 @@
         const member = tasks.get(i.taskId);
         return {task:member,progress:i.progress || '',mark:P.itemOutcome(member,i)};
       });
+    const staysClosed = (task,itemMark,origItem) =>
+      !!task.done && (itemMark === 'done' || (itemMark === 'incomplete' && !!origItem?.incomplete));
     const carry = () => {
-      const primaryOpen = !groupOnly && (flexible() ? !(t.done && mark === 'done') : mark === 'unmarked');
+      const primaryOpen = !groupOnly && (flexible() ? !staysClosed(t,mark,sourceItem) : mark === 'unmarked');
       if (!together) return primaryOpen ? [t.id] : [];
+      const rowOpen = r => !staysClosed(r.task,r.mark,source ? entry(source,r.task.id) : null);
       const unfinished = [
         ...(primaryOpen && mark !== 'done' ? [t.id] : []),
-        ...rows.filter(r => r.mark !== 'done' && (!r.task.done || r.mark !== 'done')).map(r => r.task.id)
+        ...rows.filter(r => r.mark !== 'done' && rowOpen(r)).map(r => r.task.id)
       ];
       if (unfinished.length) return unfinished;
       return [
         ...(primaryOpen ? [t.id] : []),
-        ...rows.filter(r => !r.task.done || r.mark !== 'done').map(r => r.task.id)
+        ...rows.filter(rowOpen).map(r => r.task.id)
       ];
     };
     const prior = (history, id, before) => history.filter(s => s.id !== source?.id && at(s) < before && entry(s,id).progress)
@@ -204,7 +207,7 @@
       show('teExtend',mode !== 'none' && !fixedExtension && !together);
       show('teProgress',flexible());
       show('teOutcomeHead',!groupOnly && flexible());
-      if ($('teOutcomeScope')) $('teOutcomeScope').textContent = t.done && mark === 'done' ? '本次安排状态 · 整项已完成' : '本次安排状态';
+      if ($('teOutcomeScope')) $('teOutcomeScope').textContent = staysClosed(t,mark,sourceItem) ? '本次安排状态 · 整项已完成' : '本次安排状态';
       show('teMembers',together);
       show('teShared',shared && !together);
       show('saveAndContinue',flexible() && carry().length > 0);
@@ -399,7 +402,7 @@
           member = rest;
         }
         selected.set(member.id,member);
-        const itemMark = member.done ? (rowMark === 'incomplete' ? 'incomplete' : 'unmarked') : rowMark;
+        const itemMark = member.done ? (rowMark === 'incomplete' ? 'incomplete' : (origItem?.done || origItem?.incomplete) ? 'done' : 'unmarked') : rowMark;
         return {taskId:member.id,progress:row.progress.trim(),
           ...(itemMark === 'done' ? {done:true} : {}),
           ...(itemMark === 'incomplete' ? {incomplete:true} : {})};
@@ -426,7 +429,7 @@
         selected.set(primary.id,primary);
         const index = source ? source.items.slice(0,source.items.findIndex(item => item.taskId === primary.id))
           .filter(item => selected.has(item.taskId)).length : 0;
-        const primaryMark = primary.done ? (mark === 'incomplete' ? 'incomplete' : 'unmarked') : mark;
+        const primaryMark = primary.done ? (mark === 'incomplete' ? 'incomplete' : (origItem?.done || origItem?.incomplete) ? 'done' : 'unmarked') : mark;
         items.splice(index,0,{taskId:primary.id,progress:note,
           ...(primaryMark === 'done' ? {done:true} : {}),
           ...(primaryMark === 'incomplete' ? {incomplete:true} : {})});
@@ -452,9 +455,14 @@
         M.close();
         if (r) M.locate({...r,taskId:groupOnly ? rows[0]?.task.id : t.id});
         if (again) {
-          const ids = carry();
-          const following = {...tomorrow(r),items:ids.map(taskId => ({taskId}))};
-          editTask({id:ids.length === 1 ? ids[0] : undefined,continueTask:true,following});
+          const ids = carry().filter(cid => {
+            const savedTask = M.tasks.get(cid);
+            return savedTask && P.outcome(savedTask) === 'unmarked';
+          });
+          if (ids.length) {
+            const following = {...tomorrow(r),items:ids.map(taskId => ({taskId}))};
+            editTask({id:ids.length === 1 ? ids[0] : undefined,continueTask:true,following});
+          }
         }
       } finally { busy = false; }
     }
@@ -510,7 +518,7 @@
       const task = P.withOutcome({...t,title,color:+$('color').value,starred,
         deadline:due(),location:$('location').value.trim(),notes:notes === t.notes.replace(/\r\n?/g,'\n') ? t.notes : notes},'unmarked');
       const note = $('taskProgress')?.value.trim() || '';
-      const preserveMark = sourceItem?.incomplete && mark === 'incomplete' ? 'incomplete' : undefined;
+      const preserveMark = sourceItem?.incomplete && mark === 'incomplete' ? 'incomplete' : sourceItem?.done && mark === 'done' ? 'done' : undefined;
       const arranged = together ? sharedPlan(task,r,note) :
         P.arrangeTask(plan,task,source,r,flexible(),!r && source ? '' : note,preserveMark);
       const next = P.setTaskOutcome(arranged,t.id,'done');

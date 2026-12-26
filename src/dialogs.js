@@ -208,10 +208,12 @@ function openEditor(task=null,startTime=null,endTime=null,occurrence) {
     $('#extensionOptions').hidden=!on;
     $('#extensionHint').hidden=extending();
     $('#extensionHint').textContent=dayOnly?'显示在当天栏；勾选后可记进度或续排':'可以另选一天接着做';
+    const chosen=form.elements.outcome.value;
+    const keptClosed=t.done&&(chosen==='done'||(chosen==='incomplete'&&!!sourceItem?.incomplete));
     $('#extensionDetails').hidden=!extending();
     $('#outcomeHead').hidden=!extending();
-    $('#outcomeScope').textContent=t.done&&form.elements.outcome.value==='done'?'本次安排状态 · 整项已完成':'本次安排状态';
-    $('#saveAndContinue').hidden=!extending()||(t.done&&form.elements.outcome.value==='done');
+    $('#outcomeScope').textContent=keptClosed?'本次安排状态 · 整项已完成':'本次安排状态';
+    $('#saveAndContinue').hidden=!extending()||keptClosed;
     enable(on&&!dayOnly);
     $('#timing').hidden=!on;
     $('#timing').classList.toggle('date-only',dayOnly);
@@ -245,12 +247,13 @@ function openEditor(task=null,startTime=null,endTime=null,occurrence) {
     if(!valid)return;
     const chosen=form.elements.outcome.value;
     const result=readTask();
-    const keepWholeDone=t.done&&chosen==='done'&&!sourceItem?.incomplete;
-    const clean=keepWholeDone?result:withOutcome(result,'unmarked');
+    const keepWholeDone=t.done&&(chosen==='done'||(chosen==='incomplete'&&!!sourceItem?.incomplete));
+    const clean=keepWholeDone?withOutcome(result,'done'):withOutcome(result,'unmarked');
     const draft=!source?unscheduled({...clean,progress:undefined,extendable:undefined})
       :clean.extendable===false?{...clean,extendable:undefined,...(!clean.start?{progress:undefined}:{})}:clean;
+    const keepExplicitDone=chosen==='done'&&(!keepWholeDone||!!sourceItem?.done||!!sourceItem?.incomplete);
     const current={taskId:t.id,draft,progress:note.value,
-      ...(!keepWholeDone&&chosen==='done'?{done:true}:{}),
+      ...(keepExplicitDone?{done:true}:{}),
       ...(chosen==='incomplete'?{incomplete:true}:{})};
     const items=source?source.items.map(i=>i.taskId===t.id?current:i):result.title?[current]:[];
     openSession({id:source?.id,title:source?.title,...readRange(),items},form);
@@ -260,7 +263,8 @@ function openEditor(task=null,startTime=null,endTime=null,occurrence) {
     if(!title){$('#titleField').setCustomValidity('请填写事项名称');$('#titleField').reportValidity();return;}
     if(!form.reportValidity())return;
     const result=readTask(),range=readRange();
-    const preserveMark=sourceItem?.incomplete&&form.elements.outcome.value==='incomplete'?'incomplete':undefined;
+    const chosen=form.elements.outcome.value;
+    const preserveMark=sourceItem?.incomplete&&chosen==='incomplete'?'incomplete':sourceItem?.done&&chosen==='done'?'done':undefined;
     const arranged=Planner.arrangeTask(data,withOutcome(result,'unmarked'),source,range,extending(),note.value,preserveMark);
     const next=setTaskOutcome(arranged,t.id,'done');
     if(!change(next,'整项已标记为「已完成」'))return;
@@ -283,8 +287,8 @@ function openEditor(task=null,startTime=null,endTime=null,occurrence) {
     editor.close();
     if(library.open)return;
     if(isScheduled()){
-      const slot=(extending()||undatedHours())?sessionsFor(t).find(s=>s.day===range.day&&s.start===range.start&&s.end===range.end):byId(t.id);
-      if(slot)showSlot(slot);
+      const slot=sessionsFor(t).find(s=>s.day===range.day&&s.start===range.start&&s.end===range.end)||byId(t.id);
+      if(slot&&(slot.day||slot.start))showSlot(slot);
     }else if(folded.delete(result.color))renderSide();
   }
   if(!editor.open)editor.showModal();

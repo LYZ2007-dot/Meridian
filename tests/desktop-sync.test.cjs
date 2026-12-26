@@ -248,3 +248,52 @@ test('单次安排级完成字段支持兼容解析、双端周六/周天独立�
   assert.throws(()=>commit(store,file(base),satDone),Conflict);
   assert.equal(store.text,file(satIncomplete));
 });
+test('回归（盲审 P1-③/P1-④）：固定项续排后双端离线一勾一叉报冲突不重复；旧整项完成基线双端分取消周六/周天不互吞',()=>{
+  const satStart='2026-12-19T14:00', satEnd='2026-12-19T17:00';
+  const sunStart='2026-12-20T14:00', sunEnd='2026-12-20T17:00';
+
+  // P1-③: 固定周六 + 续排周天，双端离线对原固定周六一勾一叉 -> 必须报 Conflict，绝不静默生成两条重复周六记录
+  const fixedProj=P.scheduled({...P.blank(),id:'proj',title:'数电 project'},satStart,satEnd);
+  const fixedBase=P.validate({
+    ...P.initial(),
+    tasks:[fixedProj],
+    sessions:[{id:'sun',title:'',start:sunStart,end:sunEnd,items:[{taskId:'proj'}]}]
+  });
+  const devADone=P.validate(P.setOccurrenceOutcome(fixedBase,null,'proj','done'));
+  const devBInc=P.validate(P.setOccurrenceOutcome(fixedBase,null,'proj','incomplete'));
+  const conflictStore=memory(devBInc);
+  assert.throws(()=>commit(conflictStore,file(fixedBase),devADone),Conflict);
+  assert.equal(conflictStore.text,file(devBInc));
+  // 双端均对原固定周六标完成（随机 session ID 不同）-> 去重保留磁盘 ID，不产生重复周六
+  const devBDone=P.validate(P.setOccurrenceOutcome(fixedBase,null,'proj','done'));
+  assert.notEqual(devADone.sessions.find(s=>s.id!=='sun').id,devBDone.sessions.find(s=>s.id!=='sun').id);
+  const deduped=commit(memory(devBDone),file(fixedBase),devADone);
+  assert.equal(deduped.next.sessions.length,2);
+  assert.equal(deduped.next.sessions.find(s=>s.id!=='sun').id,devBDone.sessions.find(s=>s.id!=='sun').id);
+  // 一端取消原固定周六、另一端对原固定周六标完成 -> 报 Conflict
+  const devACancel=P.validate(P.cancelPlacement(fixedBase,null,'proj'));
+  assert.throws(()=>commit(memory(devBDone),file(fixedBase),devACancel),Conflict);
+
+  // P1-④: 旧基线整项已完成且周六/周天无显式标记 -> 双端分别取消周六和取消周天，合并后两天均为未标记且整项恢复待办
+  const legacyBase=P.validate({
+    ...plan(task('proj',{done:true})),
+    sessions:[
+      {id:'sat',title:'',start:satStart,end:satEnd,items:[{taskId:'proj'}]},
+      {id:'sun',title:'',start:sunStart,end:sunEnd,items:[{taskId:'proj'}]}
+    ]
+  });
+  const uncheckSat=P.validate(P.setOccurrenceOutcome(legacyBase,legacyBase.sessions[0],'proj','unmarked'));
+  const uncheckSun=P.validate(P.setOccurrenceOutcome(legacyBase,legacyBase.sessions[1],'proj','unmarked'));
+  const mergedUnchecks=commit(memory(uncheckSun),file(legacyBase),uncheckSat);
+  assert.equal(P.outcome(mergedUnchecks.next.tasks[0]),'unmarked');
+  assert.equal(P.itemOutcome(mergedUnchecks.next.tasks[0],mergedUnchecks.next.sessions[0].items[0]),'unmarked');
+  assert.equal(P.itemOutcome(mergedUnchecks.next.tasks[0],mergedUnchecks.next.sessions[1].items[0]),'unmarked');
+  // 设备 A 取消周天完成 + 设备 B 将周六标没完成 -> 合并为周六没完成、周天未标记
+  const incSat=P.validate(P.setOccurrenceOutcome(legacyBase,legacyBase.sessions[0],'proj','incomplete'));
+  const mergedMix=commit(memory(incSat),file(legacyBase),uncheckSun);
+  assert.equal(P.outcome(mergedMix.next.tasks[0]),'unmarked');
+  assert.equal(P.itemOutcome(mergedMix.next.tasks[0],mergedMix.next.sessions[0].items[0]),'incomplete');
+  assert.equal(P.itemOutcome(mergedMix.next.tasks[0],mergedMix.next.sessions[1].items[0]),'unmarked');
+  // 设备 A 取消周六完成 vs 设备 B 将周六标没完成 -> 同一块有效状态冲突，抛 Conflict
+  assert.throws(()=>commit(memory(incSat),file(legacyBase),uncheckSat),Conflict);
+});

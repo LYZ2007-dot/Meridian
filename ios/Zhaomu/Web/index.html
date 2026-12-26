@@ -1312,7 +1312,8 @@ const Planner = (() => {
       return putSession(plan,{...source,items:source.items.map(i=>{
         if(i.taskId!==taskId)return i;
         const {done,incomplete,...rest}=i;
-        return rest;
+        if(inherited==='done')return i.done||i.incomplete?{...rest,done:true}:rest;
+        return i.incomplete?{...rest,incomplete:true}:rest;
       })});
     }
     let nextPlan=inherited!=='unmarked'?materializeInheritedOutcome(plan,taskId,source.id,inherited):plan;
@@ -1330,6 +1331,7 @@ const Planner = (() => {
     const link=!!range&&extend;
     const plainDay=!!range&&!extend&&!!range.day;
     const prevItem=source?.items.find(i=>i.taskId===task.id);
+    const otherSessions=(plan.sessions||[]).filter(s=>s.id!==source?.id&&s.items.some(i=>i.taskId===task.id));
     const explicitOcc=occurrenceMark===true?'incomplete':occurrenceMark===false?'unmarked':
       (occurrenceMark==='done'||occurrenceMark==='incomplete'||occurrenceMark==='unmarked')?occurrenceMark:undefined;
     const keepWholeDone=link&&!!prevTask?.done&&!!source&&!wasOrdinary&&
@@ -1338,7 +1340,9 @@ const Planner = (() => {
     let occOutcome='unmarked';
     if(link){
       if(keepWholeDone){
-        if(explicitOcc!=='done'){
+        if(explicitOcc==='done'){
+          if(prevItem?.done||prevItem?.incomplete)occOutcome='done';
+        }else{
           if(prevItem?.incomplete)occOutcome='incomplete';
           else if(prevItem?.done)occOutcome='done';
         }
@@ -1348,13 +1352,16 @@ const Planner = (() => {
       else if(!task.done&&task.incomplete)occOutcome='incomplete';
       else if(task.done&&(!source||wasOrdinary))occOutcome='done';
     }
+    const nonLinkMark=explicitOcc!==undefined?explicitOcc:outcome(task);
+    const reopenOnNonLink=!link&&!!range&&!!prevTask?.done&&otherSessions.length>0&&nonLinkMark!=='done';
+    const preserveOccOnMulti=!link&&!!range&&otherSessions.length>0&&(!prevTask?.done||reopenOnNonLink)&&(nonLinkMark==='done'||nonLinkMark==='incomplete');
     const item={taskId:task.id,progress:progress.trim(),
-      ...(occOutcome==='done'?{done:true}:{}),
-      ...(occOutcome==='incomplete'?{incomplete:true}:{})};
-    const keepGroup=source&&(link||plainDay)&&(source.items.length===1||
+      ...(occOutcome==='done'||(preserveOccOnMulti&&nonLinkMark==='done')?{done:true}:{}),
+      ...(occOutcome==='incomplete'||(preserveOccOnMulti&&nonLinkMark==='incomplete')?{incomplete:true}:{})};
+    const keepGroup=source&&(link||plainDay||preserveOccOnMulti)&&(source.items.length===1||
       (link&&source.day===range.day&&source.start===range.start&&source.end===range.end));
     let result=plan;
-    if(reopenWhole)result=materializeInheritedOutcome(result,task.id,source.id,'done');
+    if(reopenWhole||reopenOnNonLink)result=materializeInheritedOutcome(result,task.id,source?.id,'done');
     if(source&&!keepGroup)result=detach(result,source,task.id);
     if(link){
       const curSource=keepGroup?(result.sessions||[]).find(s=>s.id===source.id)||source:null;
@@ -1370,6 +1377,17 @@ const Planner = (() => {
       if(!source||reopenWhole)task=unscheduled({...task,progress:undefined,extendable:undefined});
       else if(task.extendable===false)task={...task,progress:undefined,extendable:undefined};
       if(!range.day&&!task.start)task={...task,duration:duration(range.start,range.end)};
+    }else if(preserveOccOnMulti){
+      if(source&&task.start&&(!range.start||task.start!==range.start||task.end!==range.end)){
+        result=putSession(result,{id:id(),title:'',start:task.start,end:task.end,
+          items:[{taskId:task.id,...(task.progress?{progress:task.progress}:{})}]});
+      }
+      const curSource=keepGroup?(result.sessions||[]).find(s=>s.id===source.id)||source:null;
+      const next=keepGroup?{id:curSource.id,title:curSource.title,...range,items:[item]}:
+        {id:id(),title:'',...range,items:[item]};
+      result=putSession(result,next);
+      task=withOutcome(unscheduled({...task,progress:undefined,extendable:false}),'unmarked');
+      if(!range.day)task={...task,duration:duration(range.start,range.end)};
     }else if(plainDay){
       if(source&&task.start){
         result=putSession(result,{id:id(),title:'',start:task.start,end:task.end,
@@ -1391,9 +1409,11 @@ const Planner = (() => {
       // Only an explicit switch back to ordinary scheduling should disable further drops.
       if((source||wasOrdinary)&&result.sessions?.some(s=>s.items.some(i=>i.taskId===task.id)))task.extendable=false;
     }else if(!source||!task.start){
-      if(source&&!wasOrdinary&&task.incomplete)task=withOutcome(task,'unmarked');
+      if(source&&!wasOrdinary)task=withOutcome(task,prevTask?outcome(prevTask):'unmarked');
       task=unscheduled({...task,progress:item.progress,...(source&&wasOrdinary?{extendable:undefined}:{})});
       if(source&&!wasOrdinary&&!result.sessions?.some(s=>s.items.some(i=>i.taskId===task.id)))task.extendable=true;
+    }else if(source&&!wasOrdinary){
+      task=withOutcome(task,prevTask?outcome(prevTask):'unmarked');
     }
     const tasks=result.tasks.some(t=>t.id===task.id)?result.tasks.map(t=>t.id===task.id?task:t):[task,...result.tasks];
     return {...result,tasks};
@@ -1504,22 +1524,76 @@ const DesktopSync = (model=>{
     const groups=plan=>plan.groups===undefined?model.initial().groups:plan.groups;
     next.groups=rows(groups(base),groups(local),groups(disk),'group');
     next.tasks=rows(base.tasks,local.tasks,disk.tasks,'task');
-    next.sessions=rows(base.sessions,local.sessions,disk.sessions,'session');
+    // When a task reopens from inherited task-level done/incomplete to unmarked,
+    // normalize unmarked session items to their effective outcome on any snapshot
+    // that still carries the inherited top-level outcome so concurrent per-occurrence
+    // unchecks merge cleanly instead of re-adding each other's materialized marks.
+    const taskMap=plan=>new Map(plan.tasks.map(t=>[t.id,t]));
+    const baseTasks=taskMap(base), localTasks=taskMap(local), diskTasks=taskMap(disk);
+    const reopened=new Set();
+    for(const t of next.tasks){
+      const bt=baseTasks.get(t.id);
+      if(!bt||model.outcome(bt)==='unmarked'||model.outcome(t)!=='unmarked')continue;
+      const baseSlots=(base.sessions||[]).filter(s=>s.items.some(i=>i.taskId===t.id));
+      const ordinarySingle=bt.extendable===false&&!bt.start&&baseSlots.length===1&&baseSlots[0].items.length===1;
+      if(!ordinarySingle&&baseSlots.length)reopened.add(t.id);
+    }
+    const expandInherited=(plan,tasksById)=>!reopened.size?plan.sessions:(plan.sessions||[]).map(s=>{
+      let changed=false;
+      const items=s.items.map(i=>{
+        if(!reopened.has(i.taskId)||i.done||i.incomplete)return i;
+        const owner=tasksById.get(i.taskId);
+        const inherited=owner?model.outcome(owner):'unmarked';
+        if(inherited==='unmarked')return i;
+        changed=true;
+        return {...i,[inherited]:true};
+      });
+      return changed?{...s,items}:s;
+    });
+    next.sessions=rows(expandInherited(base,baseTasks),expandInherited(local,localTasks),expandInherited(disk,diskTasks),'session');
     next.markers=rows(base.markers,local.markers,disk.markers,'marker');
     // Two offline clients can concurrently convert the same unscheduled task into an
-    // ordinary date-only task with different session IDs. Deduplicate identical day-only
-    // additions (preferring the persisted disk ID) and flag differing concurrent schedules.
+    // ordinary date-only task (or concurrently migrate the same fixed task.start into a
+    // session) with different generated session IDs. Deduplicate/merge identical migrations
+    // (preferring the persisted disk ID) and flag conflicting concurrent conversions.
     const dropSessionIds=new Set();
+    const replaceSessions=new Map();
     for(const t of next.tasks){
-      if(t.extendable!==false||t.start)continue;
+      const baseTask=baseTasks.get(t.id), localTask=localTasks.get(t.id), diskTask=diskTasks.get(t.id);
       const baseIds=new Set((base.sessions||[]).filter(s=>s.items.some(i=>i.taskId===t.id)).map(s=>s.id));
       const localAdded=(local.sessions||[]).filter(s=>!baseIds.has(s.id)&&s.items.some(i=>i.taskId===t.id));
       const diskAdded=(disk.sessions||[]).filter(s=>!baseIds.has(s.id)&&s.items.some(i=>i.taskId===t.id));
+      if(baseTask?.start&&!localTask?.start&&!diskTask?.start){
+        if(!localAdded.length&&!diskAdded.length)continue;
+        if(!localAdded.length||!diskAdded.length)
+          throw new Conflict('同一事项的日程安排在其他应用中已有修改，无法自动合并。');
+        if(localAdded.length===1&&diskAdded.length===1){
+          const a=localAdded[0], b=diskAdded[0];
+          const {id:aId,...aRest}=a, {id:bId,...bRest}=b;
+          if(a.items.length===1&&b.items.length===1){
+            if(same(aRest,bRest)){
+              if(aId!==bId)dropSessionIds.add(aId);
+              continue;
+            }
+            if(!a.day&&!b.day&&a.start===baseTask.start&&a.end===baseTask.end&&
+               b.start===baseTask.start&&b.end===baseTask.end&&a.title===b.title){
+              const baseItem={taskId:t.id,...(baseTask.progress?{progress:baseTask.progress}:{}),
+                ...(baseTask.done?{done:true}:{}),...(baseTask.incomplete?{incomplete:true}:{})};
+              const mergedItem=fields(baseItem,a.items[0],b.items[0],[['done','incomplete']]);
+              replaceSessions.set(bId,{...b,items:[mergedItem]});
+              if(aId!==bId)dropSessionIds.add(aId);
+              continue;
+            }
+          }
+        }
+        throw new Conflict('同一事项的日程安排在其他应用中已有修改，无法自动合并。');
+      }
+      if(t.extendable!==false||t.start)continue;
       if(!localAdded.length||!diskAdded.length)continue;
       if(localAdded.length===1&&diskAdded.length===1){
         const a=localAdded[0],b=diskAdded[0];
         const {id:aId,...aRest}=a,{id:bId,...bRest}=b;
-        const bothPlain=local.tasks.find(x=>x.id===t.id)?.extendable===false&&disk.tasks.find(x=>x.id===t.id)?.extendable===false;
+        const bothPlain=localTask?.extendable===false&&diskTask?.extendable===false;
         if(bothPlain&&a.day&&b.day&&a.items.length===1&&b.items.length===1&&same(aRest,bRest)){
           if(aId!==bId)dropSessionIds.add(aId);
           continue;
@@ -1527,6 +1601,7 @@ const DesktopSync = (model=>{
       }
       throw new Conflict('同一事项的日程安排在其他应用中已有修改，无法自动合并。');
     }
+    if(replaceSessions.size)next.sessions=next.sessions.map(s=>replaceSessions.get(s.id)||s);
     if(dropSessionIds.size)next.sessions=next.sessions.filter(s=>!dropSessionIds.has(s.id));
     // A concurrent group removal or session edit can break a reference even
     // when no single field conflicted.
@@ -3544,17 +3619,20 @@ window.Mobile = (() => {
         const member = tasks.get(i.taskId);
         return {task:member,progress:i.progress || '',mark:P.itemOutcome(member,i)};
       });
+    const staysClosed = (task,itemMark,origItem) =>
+      !!task.done && (itemMark === 'done' || (itemMark === 'incomplete' && !!origItem?.incomplete));
     const carry = () => {
-      const primaryOpen = !groupOnly && (flexible() ? !(t.done && mark === 'done') : mark === 'unmarked');
+      const primaryOpen = !groupOnly && (flexible() ? !staysClosed(t,mark,sourceItem) : mark === 'unmarked');
       if (!together) return primaryOpen ? [t.id] : [];
+      const rowOpen = r => !staysClosed(r.task,r.mark,source ? entry(source,r.task.id) : null);
       const unfinished = [
         ...(primaryOpen && mark !== 'done' ? [t.id] : []),
-        ...rows.filter(r => r.mark !== 'done' && (!r.task.done || r.mark !== 'done')).map(r => r.task.id)
+        ...rows.filter(r => r.mark !== 'done' && rowOpen(r)).map(r => r.task.id)
       ];
       if (unfinished.length) return unfinished;
       return [
         ...(primaryOpen ? [t.id] : []),
-        ...rows.filter(r => !r.task.done || r.mark !== 'done').map(r => r.task.id)
+        ...rows.filter(rowOpen).map(r => r.task.id)
       ];
     };
     const prior = (history, id, before) => history.filter(s => s.id !== source?.id && at(s) < before && entry(s,id).progress)
@@ -3573,7 +3651,7 @@ window.Mobile = (() => {
       show('teExtend',mode !== 'none' && !fixedExtension && !together);
       show('teProgress',flexible());
       show('teOutcomeHead',!groupOnly && flexible());
-      if ($('teOutcomeScope')) $('teOutcomeScope').textContent = t.done && mark === 'done' ? '本次安排状态 · 整项已完成' : '本次安排状态';
+      if ($('teOutcomeScope')) $('teOutcomeScope').textContent = staysClosed(t,mark,sourceItem) ? '本次安排状态 · 整项已完成' : '本次安排状态';
       show('teMembers',together);
       show('teShared',shared && !together);
       show('saveAndContinue',flexible() && carry().length > 0);
@@ -3768,7 +3846,7 @@ window.Mobile = (() => {
           member = rest;
         }
         selected.set(member.id,member);
-        const itemMark = member.done ? (rowMark === 'incomplete' ? 'incomplete' : 'unmarked') : rowMark;
+        const itemMark = member.done ? (rowMark === 'incomplete' ? 'incomplete' : (origItem?.done || origItem?.incomplete) ? 'done' : 'unmarked') : rowMark;
         return {taskId:member.id,progress:row.progress.trim(),
           ...(itemMark === 'done' ? {done:true} : {}),
           ...(itemMark === 'incomplete' ? {incomplete:true} : {})};
@@ -3795,7 +3873,7 @@ window.Mobile = (() => {
         selected.set(primary.id,primary);
         const index = source ? source.items.slice(0,source.items.findIndex(item => item.taskId === primary.id))
           .filter(item => selected.has(item.taskId)).length : 0;
-        const primaryMark = primary.done ? (mark === 'incomplete' ? 'incomplete' : 'unmarked') : mark;
+        const primaryMark = primary.done ? (mark === 'incomplete' ? 'incomplete' : (origItem?.done || origItem?.incomplete) ? 'done' : 'unmarked') : mark;
         items.splice(index,0,{taskId:primary.id,progress:note,
           ...(primaryMark === 'done' ? {done:true} : {}),
           ...(primaryMark === 'incomplete' ? {incomplete:true} : {})});
@@ -3821,9 +3899,14 @@ window.Mobile = (() => {
         M.close();
         if (r) M.locate({...r,taskId:groupOnly ? rows[0]?.task.id : t.id});
         if (again) {
-          const ids = carry();
-          const following = {...tomorrow(r),items:ids.map(taskId => ({taskId}))};
-          editTask({id:ids.length === 1 ? ids[0] : undefined,continueTask:true,following});
+          const ids = carry().filter(cid => {
+            const savedTask = M.tasks.get(cid);
+            return savedTask && P.outcome(savedTask) === 'unmarked';
+          });
+          if (ids.length) {
+            const following = {...tomorrow(r),items:ids.map(taskId => ({taskId}))};
+            editTask({id:ids.length === 1 ? ids[0] : undefined,continueTask:true,following});
+          }
         }
       } finally { busy = false; }
     }
@@ -3879,7 +3962,7 @@ window.Mobile = (() => {
       const task = P.withOutcome({...t,title,color:+$('color').value,starred,
         deadline:due(),location:$('location').value.trim(),notes:notes === t.notes.replace(/\r\n?/g,'\n') ? t.notes : notes},'unmarked');
       const note = $('taskProgress')?.value.trim() || '';
-      const preserveMark = sourceItem?.incomplete && mark === 'incomplete' ? 'incomplete' : undefined;
+      const preserveMark = sourceItem?.incomplete && mark === 'incomplete' ? 'incomplete' : sourceItem?.done && mark === 'done' ? 'done' : undefined;
       const arranged = together ? sharedPlan(task,r,note) :
         P.arrangeTask(plan,task,source,r,flexible(),!r && source ? '' : note,preserveMark);
       const next = P.setTaskOutcome(arranged,t.id,'done');

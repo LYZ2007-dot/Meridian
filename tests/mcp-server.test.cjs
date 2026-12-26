@@ -416,6 +416,9 @@ test('MCP per-occurrence done vs whole-task scope, undo and unknown-field protec
   assert.equal(closed.task.outcome,'done');
   assert.equal(closed.task.taskOutcome,'done');
   assert.equal(closed.task.placements[1].outcome,'done');
+  // P1-⑤: closed multi-placement with scope="occurrence" and unmarked without placementId must reject.
+  assert.ok((await raw('set_outcome',{taskId,outcome:'unmarked',scope:'occurrence',revision:closed.revision})).isError);
+  assert.ok((await raw('set_outcome',{taskId,outcome:'unmarked',revision:closed.revision})).isError);
   const undoneClose = await call('undo_last_change',{revision:closed.revision});
   assert.equal(undoneClose.undone,'set_outcome');
   const afterUndo = (await call('list_tasks',{taskId})).tasks[0];

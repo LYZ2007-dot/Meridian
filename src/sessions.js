@@ -245,7 +245,10 @@ function openSession(seed,backForm=null){
     }
   }
   function showContinue(){
-    if(seed.id)$('#continueSession').hidden=!rows.some(r=>!r.task.done||r.mark!=='done');
+    if(seed.id)$('#continueSession').hidden=!rows.some(r=>{
+      const origItem=source?.items.find(i=>i.taskId===r.task.id);
+      return !(r.task.done&&(r.mark==='done'||(r.mark==='incomplete'&&!!origItem?.incomplete)));
+    });
   }
   function drawRows(){
     $('#sessionRows').innerHTML=rows.map(({task:t,progress,mark},i)=>`<div class="session-row c${toneOf(t)}">
@@ -343,7 +346,7 @@ function openSession(seed,backForm=null){
         const {extendable,...rest}=task;
         task=rest;
       }
-      const itemMark=task.done?(mark==='incomplete'?'incomplete':'unmarked'):mark;
+      const itemMark=task.done?(mark==='incomplete'?'incomplete':(origItem?.done||origItem?.incomplete)?'done':'unmarked'):mark;
       return {task,progress:r.progress.trim(),mark:itemMark};
     });
     const s={id:seed.id||Planner.id(),title:seed.title||'',...(timed?{start,end}:{day:date.value}),

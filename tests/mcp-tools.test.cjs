@@ -633,4 +633,16 @@ test('可延长/续排事项单次完成与整项结案：周六完成不影响�
   assert.equal(reopened.outcome,'unmarked');
   assert.equal(reopened.placements[0].outcome,'done');
   assert.equal(reopened.placements[1].outcome,'incomplete');
+  // 6. 回归（P1-①/P1-⑤）：多安排已结案时 scope="occurrence" 或省略 scope/placementId 传 unmarked 必须拒绝；两安排对已完成周六传 extendable:false 不丢周六勾且不误结案周天
+  run('set_outcome',{taskId:single.id,outcome:'done',scope:'task'});
+  assert.throws(()=>run('set_outcome',{taskId:single.id,outcome:'unmarked',scope:'occurrence'}),/placementId/);
+  assert.throws(()=>run('set_outcome',{taskId:single.id,outcome:'unmarked'}),/placementId|scope/);
+  run('set_outcome',{taskId:single.id,outcome:'unmarked',scope:'task'});
+  run('set_outcome',{taskId:single.id,placementId:sunId,outcome:'unmarked'});
+  const unextended = run('update_task',{taskId:single.id,placementId:satId,extendable:false}).task;
+  assert.equal(unextended.outcome,'unmarked');
+  assert.equal(unextended.extendable,false);
+  assert.equal(unextended.placements[0].outcome,'done');
+  assert.equal(unextended.placements[0].done,true);
+  assert.equal(unextended.placements[1].outcome,'unmarked');
 });

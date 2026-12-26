@@ -124,7 +124,37 @@ const dir=process.env.SHIYU_TEST||os.tmpdir();
     assert.equal(await slot('fri').locator('.incomplete-stamp').count(),1);
     assert.equal(await slot('sun').locator('.done-stamp').count(),1);
 
-    console.log('PASS 桌面端单次完成闭环（周六不连带周天、对勾/斜线并列卡片、过期过滤、编辑弹层与侧栏整项结案保留红叉）');
+    // Regression P1-① & P1-② (Desktop UI):
+    // 1. Editing done Saturday -> switching to 待安排 or unchecking 可延长 must NOT close Sunday.
+    const rProj={...P.blank(),title:'回归项目',color:2};
+    const rSat={id:'rsat',title:'',start:'2026-12-19T14:00',end:'2026-12-19T17:00',items:[{taskId:rProj.id,done:true}]};
+    const rSun={id:'rsun',title:'',start:'2026-12-20T14:00',end:'2026-12-20T17:00',items:[{taskId:rProj.id}]};
+    await setPlan(page,{...P.initial(),tasks:[rProj],sessions:[rSat,rSun]});
+    await slot('rsat').dblclick();
+    await $('[data-timed="0"]').click();
+    await $('#editForm .primary').click();
+    assert.equal(await row(rProj.id).count(),1,'已完成周六切待安排不得误结案整项');
+    assert.equal(await slot('rsun').locator('.done-stamp').count(),0,'已完成周六切待安排不得误结案周天');
+    await page.keyboard.press('Control+z');
+    await slot('rsat').dblclick();
+    await $('#extendable').uncheck();
+    await $('#editForm .primary').click();
+    assert.equal(await row(rProj.id).count(),1,'已完成周六取消可延长不得误结案整项');
+    assert.equal(await slot('rsat').locator('.done-stamp').count(),1,'已完成周六取消可延长应保留周六完成');
+    assert.equal(await slot('rsun').locator('.done-stamp').count(),0,'已完成周六取消可延长不得误结案周天');
+    // 2. Explicit item.done preserved when editing progress after whole-task close, then reopening whole task.
+    await setPlan(page,{...P.initial(),tasks:[{...rProj,done:true}],sessions:[rSat,rSun]});
+    await slot('rsat').dblclick();
+    await $('#taskProgress').fill('补记进度');
+    await $('#editForm .primary').click();
+    assert.equal((await read()).sessions[0].items[0].done,true,'整项结案后改周六进度不得抹除显式 item.done');
+    await $('#allBtn').click();
+    await $('.result .task-check').click();
+    await $('#library [data-close]').click();
+    assert.equal(await slot('rsat').locator('.done-stamp').count(),1,'重开整项后周六显式完成仍保留');
+    assert.equal(await slot('rsun').locator('.done-stamp').count(),0,'重开整项后周天恢复未标记');
+
+    console.log('PASS 桌面端单次完成闭环（周六不连带周天、对勾/斜线并列卡片、过期过滤、编辑弹层与侧栏整项结案保留红叉、P1-①/② 回归）');
     await page.close();
 
     // 2. Mobile E2E: day-only + timed continuation, check/slash styles, todo tab whole-task completion
@@ -157,8 +187,44 @@ const dir=process.env.SHIYU_TEST||os.tmpdir();
     await page.locator('[data-day="2026-12-20"]').tap();
     assert.equal(await page.locator('.agenda-item.done').count(),1);
 
+    // Regression P1-① & P2 (Mobile UI):
+    // 1. Switching done Saturday to 待安排 or toggling extendable off must NOT close Sunday.
+    const mReg={...P.blank(),title:'手机回归项',color:2};
+    const mRegSat={id:'mrsat',title:'',start:'2026-12-19T14:00',end:'2026-12-19T17:00',items:[{taskId:mReg.id,done:true}]};
+    const mRegSun={id:'mrsun',title:'',start:'2026-12-20T14:00',end:'2026-12-20T17:00',items:[{taskId:mReg.id}]};
+    await setPlan(page,{...P.initial(),tasks:[mReg],sessions:[mRegSat,mRegSun]});
+    await page.locator('[data-day="2026-12-19"]').tap();
+    await page.locator('[data-edit="'+mReg.id+'"][data-slot="mrsat"]').tap();
+    await page.locator('[data-mode="none"]').tap();
+    await page.locator('#sheetSave').tap();
+    await page.locator('#sheet').waitFor({state:'hidden'});
+    let mData=await page.evaluate(()=>JSON.parse(localStorage.getItem('shiyu.planner.v1')));
+    assert.equal(mData.tasks[0].done,false,'手机端已完成周六切待安排不得误结案整项');
+    assert.equal(mData.sessions.length,1);
+    assert.equal(mData.sessions[0].id,'mrsun');
+    // 2. P2: Group sheet with closed task carrying historical red X must NOT show/carry it in 保存并续排.
+    const closedRed={...P.blank(),title:'已结案历史红叉',color:2,done:true};
+    const openPeer={...P.blank(),title:'仍未完成同伴',color:0};
+    const closedOnlySess={id:'m-closed-only',title:'',start:'2026-12-19T09:00',end:'2026-12-19T10:00',
+      items:[{taskId:closedRed.id,incomplete:true}]};
+    const mixedGroupSess={id:'m-mixed-group',title:'',start:'2026-12-19T11:00',end:'2026-12-19T12:00',
+      items:[{taskId:closedRed.id,incomplete:true},{taskId:openPeer.id}]};
+    await setPlan(page,{...P.initial(),tasks:[closedRed,openPeer],sessions:[closedOnlySess,mixedGroupSess]});
+    await page.locator('[data-day="2026-12-19"]').tap();
+    await page.locator('[data-edit="'+closedRed.id+'"][data-slot="m-closed-only"]').tap();
+    assert.ok(await page.locator('#saveAndContinue').isHidden(),'仅含已结案历史红叉项不应显示保存并续排');
+    await page.locator('#sheetCancel').tap();
+    await page.locator('[data-joint="m-mixed-group"]').tap();
+    assert.ok(await page.locator('#saveAndContinue').isVisible());
+    await page.locator('#saveAndContinue').tap();
+    await page.locator('#titleField').waitFor();
+    assert.equal(await page.locator('#titleField').inputValue(),'仍未完成同伴','整组保存并续排不得带入已结案历史红叉成员');
+    await page.locator('#sheetCancel').tap();
+    mData=await page.evaluate(()=>JSON.parse(localStorage.getItem('shiyu.planner.v1')));
+    assert.equal(mData.tasks.find(t=>t.id===closedRed.id).done,true,'已结案历史红叉成员不得被意外重开');
+
     assert.deepEqual(errors,[]);
-    console.log('PASS 手机端当天+续排单次完成、待办整项结案与历史红叉保留闭环');
+    console.log('PASS 手机端当天+续排单次完成、待办整项结案、历史红叉保留与 P1-①/P2 回归闭环');
   }catch(e){
     if(page)await page.screenshot({path:path.join(dir,'per-occurrence-done-failure.png')}).catch(()=>{});
     throw e;
