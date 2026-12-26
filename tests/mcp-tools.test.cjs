@@ -645,4 +645,23 @@ test('可延长/续排事项单次完成与整项结案：周六完成不影响�
   assert.equal(unextended.placements[0].outcome,'done');
   assert.equal(unextended.placements[0].done,true);
   assert.equal(unextended.placements[1].outcome,'unmarked');
+  // 7. 回归（复审场景 5 & 场景 1）：先关可延长再结案，随后 MCP 补周六进度不得误重开整项；固定周日+已勾周六 session 关周六可延长不得误结案周日
+  run('set_outcome',{taskId:single.id,outcome:'done',scope:'task'});
+  const afterProg = run('update_task',{taskId:single.id,placementId:satId,progress:'MCP 补记周六进度'}).task;
+  assert.equal(afterProg.outcome,'done');
+  assert.equal(afterProg.taskOutcome,'done');
+  assert.equal(afterProg.placements[0].progress,'MCP 补记周六进度');
+  assert.equal(afterProg.placements[0].done,true);
+  assert.equal(afterProg.placements[1].outcome,'done');
+  const mix = run('create_task',{title:'混合周日固定',start:'2026-12-20T14:00',end:'2026-12-20T17:00'}).task;
+  const mixCont = run('continue_task',{taskId:mix.id,start:'2026-12-19T14:00',end:'2026-12-19T17:00'}).task;
+  const mixSatId = mixCont.placements[0].placementId;
+  run('set_outcome',{taskId:mix.id,placementId:mixSatId,outcome:'done'});
+  const mixUnext = run('update_task',{taskId:mix.id,placementId:mixSatId,extendable:false}).task;
+  assert.equal(mixUnext.outcome,'unmarked');
+  assert.equal(mixUnext.extendable,false);
+  assert.equal(mixUnext.placements.length,2);
+  assert.equal(mixUnext.placements[0].outcome,'done');
+  assert.equal(mixUnext.placements[0].done,true);
+  assert.equal(mixUnext.placements[1].outcome,'unmarked');
 });

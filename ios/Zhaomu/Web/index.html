@@ -1255,11 +1255,11 @@ const Planner = (() => {
       return {...t,extendable:true};
     })};
   }
-  function materializeInheritedOutcome(plan,taskId,excludeSessionId,inherited){
+  function materializeInheritedOutcome(plan,taskId,excludeSessionId,inherited,skipFixed=false){
     if(inherited==='unmarked')return plan;
     const task=plan.tasks.find(t=>t.id===taskId);
     let nextPlan=plan;
-    if(task?.start){
+    if(task?.start&&!skipFixed){
       const migrated={id:id(),title:'',start:task.start,end:task.end,
         items:[{taskId,...(task.progress?{progress:task.progress}:{}),[inherited]:true}]};
       const clean=withOutcome(unscheduled({...task,progress:undefined,extendable:undefined}),'unmarked');
@@ -1332,11 +1332,14 @@ const Planner = (() => {
     const plainDay=!!range&&!extend&&!!range.day;
     const prevItem=source?.items.find(i=>i.taskId===task.id);
     const otherSessions=(plan.sessions||[]).filter(s=>s.id!==source?.id&&s.items.some(i=>i.taskId===task.id));
+    const hasOtherFixed=!!source&&!!prevTask?.start;
+    const hasOthers=otherSessions.length>0||hasOtherFixed;
+    const isOrdinarySingle=wasOrdinary&&!hasOthers&&(!source||source.items.length===1);
     const explicitOcc=occurrenceMark===true?'incomplete':occurrenceMark===false?'unmarked':
       (occurrenceMark==='done'||occurrenceMark==='incomplete'||occurrenceMark==='unmarked')?occurrenceMark:undefined;
-    const keepWholeDone=link&&!!prevTask?.done&&!!source&&!wasOrdinary&&
+    const keepWholeDone=link&&!!prevTask?.done&&((!!source&&!isOrdinarySingle)||(!source&&otherSessions.length>0))&&
       (explicitOcc===undefined||explicitOcc==='done'||(explicitOcc==='incomplete'&&!!prevItem?.incomplete));
-    const reopenWhole=link&&!!prevTask?.done&&!!source&&!wasOrdinary&&!keepWholeDone;
+    const reopenWhole=link&&!!prevTask?.done&&((!!source&&!isOrdinarySingle)||(!source&&otherSessions.length>0))&&!keepWholeDone;
     let occOutcome='unmarked';
     if(link){
       if(keepWholeDone){
@@ -1350,18 +1353,23 @@ const Planner = (() => {
       else if(prevItem?.done)occOutcome='done';
       else if(prevItem?.incomplete)occOutcome='incomplete';
       else if(!task.done&&task.incomplete)occOutcome='incomplete';
-      else if(task.done&&(!source||wasOrdinary))occOutcome='done';
+      else if(task.done&&(!source||isOrdinarySingle))occOutcome='done';
     }
     const nonLinkMark=explicitOcc!==undefined?explicitOcc:outcome(task);
-    const reopenOnNonLink=!link&&!!range&&!!prevTask?.done&&otherSessions.length>0&&nonLinkMark!=='done';
-    const preserveOccOnMulti=!link&&!!range&&otherSessions.length>0&&(!prevTask?.done||reopenOnNonLink)&&(nonLinkMark==='done'||nonLinkMark==='incomplete');
+    const keepClosedOnNonLink=!link&&!!range&&!!prevTask?.done&&hasOthers&&
+      (nonLinkMark==='done'||(nonLinkMark==='incomplete'&&!!prevItem?.incomplete));
+    const reopenOnNonLink=!link&&!!range&&!!prevTask?.done&&hasOthers&&!keepClosedOnNonLink;
+    const preserveExplicitClosed=keepClosedOnNonLink&&(!!prevItem?.done||!!prevItem?.incomplete);
+    const preserveOccOnMulti=!link&&!!range&&hasOthers&&
+      (preserveExplicitClosed||((!prevTask?.done||reopenOnNonLink)&&(nonLinkMark==='done'||nonLinkMark==='incomplete')));
+    const occFlag=link?occOutcome:(preserveOccOnMulti?nonLinkMark:'unmarked');
     const item={taskId:task.id,progress:progress.trim(),
-      ...(occOutcome==='done'||(preserveOccOnMulti&&nonLinkMark==='done')?{done:true}:{}),
-      ...(occOutcome==='incomplete'||(preserveOccOnMulti&&nonLinkMark==='incomplete')?{incomplete:true}:{})};
+      ...(occFlag==='done'?{done:true}:{}),
+      ...(occFlag==='incomplete'?{incomplete:true}:{})};
     const keepGroup=source&&(link||plainDay||preserveOccOnMulti)&&(source.items.length===1||
       (link&&source.day===range.day&&source.start===range.start&&source.end===range.end));
     let result=plan;
-    if(reopenWhole||reopenOnNonLink)result=materializeInheritedOutcome(result,task.id,source?.id,'done');
+    if(reopenWhole||reopenOnNonLink)result=materializeInheritedOutcome(result,task.id,source?.id,'done',!source);
     if(source&&!keepGroup)result=detach(result,source,task.id);
     if(link){
       const curSource=keepGroup?(result.sessions||[]).find(s=>s.id===source.id)||source:null;
@@ -1378,20 +1386,20 @@ const Planner = (() => {
       else if(task.extendable===false)task={...task,progress:undefined,extendable:undefined};
       if(!range.day&&!task.start)task={...task,duration:duration(range.start,range.end)};
     }else if(preserveOccOnMulti){
-      if(source&&task.start&&(!range.start||task.start!==range.start||task.end!==range.end)){
-        result=putSession(result,{id:id(),title:'',start:task.start,end:task.end,
-          items:[{taskId:task.id,...(task.progress?{progress:task.progress}:{})}]});
+      if(hasOtherFixed&&!reopenOnNonLink){
+        result=putSession(result,{id:id(),title:'',start:prevTask.start,end:prevTask.end,
+          items:[{taskId:task.id,...(prevTask.progress?{progress:prevTask.progress}:{})}]});
       }
       const curSource=keepGroup?(result.sessions||[]).find(s=>s.id===source.id)||source:null;
       const next=keepGroup?{id:curSource.id,title:curSource.title,...range,items:[item]}:
         {id:id(),title:'',...range,items:[item]};
       result=putSession(result,next);
-      task=withOutcome(unscheduled({...task,progress:undefined,extendable:false}),'unmarked');
+      task=withOutcome(unscheduled({...task,progress:undefined,extendable:false}),preserveExplicitClosed?'done':'unmarked');
       if(!range.day)task={...task,duration:duration(range.start,range.end)};
     }else if(plainDay){
       if(source&&task.start){
         result=putSession(result,{id:id(),title:'',start:task.start,end:task.end,
-          items:[{taskId:task.id,progress:task.progress}]});
+          items:[{taskId:task.id,...(task.progress?{progress:task.progress}:{})}]});
       }
       const dayItem={taskId:task.id};
       const next=keepGroup?{id:source.id,title:source.title,day:range.day,items:[dayItem]}:
@@ -1402,17 +1410,17 @@ const Planner = (() => {
       if(source&&task.start&&(task.start!==range.start||task.end!==range.end)){
         // Imported plans may already have a separate fixed occurrence. Preserve its time.
         result=putSession(result,{id:id(),title:'',start:task.start,end:task.end,
-          items:[{taskId:task.id,progress:task.progress}]});
+          items:[{taskId:task.id,...(task.progress?{progress:task.progress}:{})}]});
       }
       task=scheduled({...task,progress:item.progress,extendable:undefined},range.start,range.end);
       // Older versions sometimes stored a sidebar drop as a fixed time too.
       // Only an explicit switch back to ordinary scheduling should disable further drops.
       if((source||wasOrdinary)&&result.sessions?.some(s=>s.items.some(i=>i.taskId===task.id)))task.extendable=false;
     }else if(!source||!task.start){
-      if(source&&!wasOrdinary)task=withOutcome(task,prevTask?outcome(prevTask):'unmarked');
-      task=unscheduled({...task,progress:item.progress,...(source&&wasOrdinary?{extendable:undefined}:{})});
+      if(source&&!isOrdinarySingle)task=withOutcome(task,prevTask?outcome(prevTask):'unmarked');
+      task=unscheduled({...task,progress:item.progress,...(source&&isOrdinarySingle?{extendable:undefined}:{})});
       if(source&&!wasOrdinary&&!result.sessions?.some(s=>s.items.some(i=>i.taskId===task.id)))task.extendable=true;
-    }else if(source&&!wasOrdinary){
+    }else if(source&&!isOrdinarySingle){
       task=withOutcome(task,prevTask?outcome(prevTask):'unmarked');
     }
     const tasks=result.tasks.some(t=>t.id===task.id)?result.tasks.map(t=>t.id===task.id?task:t):[task,...result.tasks];

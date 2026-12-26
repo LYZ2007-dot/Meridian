@@ -489,11 +489,12 @@ function changePlacement(plan, t, name, a) {
     ? a.extendable
     : !!(wasExtendable || a.progress?.trim());
   const otherSessions = sessions.filter(s => s !== source);
+  const hasOtherPlacements = otherSessions.length > 0 || (!!source && !!t.start);
   const sourceMark = sourceItem?.done ? 'done' : sourceItem?.incomplete ? 'incomplete' : undefined;
-  const taskForArrange = !extend && !otherSessions.length && !t.done && sourceMark
+  const taskForArrange = !extend && !hasOtherPlacements && !t.done && sourceMark
     ? P.withOutcome(t,sourceMark)
     : t;
-  return P.arrangeTask(plan,taskForArrange,source,target,extend,progress,!extend && otherSessions.length ? sourceMark : undefined);
+  return P.arrangeTask(plan,taskForArrange,source,target,extend,progress,!extend && hasOtherPlacements ? sourceMark : undefined);
 }
 function write(plan, name, a) {
   if (name === 'create_marker' || name === 'update_marker' || name === 'delete_marker')

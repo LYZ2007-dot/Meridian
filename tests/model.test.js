@@ -540,3 +540,64 @@ test('回归（盲审 P1-①/P1-②）：单次切待安排或取消可延长不
   assert.equal(P.itemOutcome(reopened.tasks[0],reopened.sessions[0].items[0]),'done');
   assert.equal(P.itemOutcome(reopened.tasks[0],reopened.sessions[1].items[0]),'unmarked');
 });
+test('回归（复审 5 项边界）：固定+session 关可延长、两 session 关可延长再切待安排、已结案混合项改固定块不重复、结案后关可延长再重开保留显式勾、先关可延长再结案补进度不误重开',()=>{
+  const sat='2026-12-19', sun='2026-12-20';
+  // 1. 固定周日 + 已勾周六 session，关周六「可延长」不误结案周日
+  const fixedSun=P.scheduled({...P.blank(),title:'固定周日+周六勾',color:2},sun+'T14:00',sun+'T17:00');
+  const satDoneSess={id:'sat-done',title:'',start:sat+'T14:00',end:sat+'T17:00',items:[{taskId:fixedSun.id,done:true}]};
+  const case1Base=P.validate({...P.initial(),tasks:[fixedSun],sessions:[satDoneSess]});
+  const case1After=P.validate(P.arrangeTask(case1Base,P.withOutcome(case1Base.tasks[0],'done'),case1Base.sessions[0],{start:satDoneSess.start,end:satDoneSess.end},false,''));
+  assert.equal(P.outcome(case1After.tasks[0]),'unmarked');
+  assert.equal(case1After.tasks[0].extendable,false);
+  assert.equal(case1After.sessions.length,2);
+  assert.equal(case1After.sessions.find(s=>s.id==='sat-done').items[0].done,true);
+  assert.equal(P.itemOutcome(case1After.tasks[0],case1After.sessions.find(s=>s.id!=='sat-done').items[0]),'unmarked');
+
+  // 2. 两个 session：先关周六「可延长」，再把周六切「待安排」-> 不误结案周日
+  const twoTask={...P.blank(),title:'双安排切待安排',color:2};
+  const sSat={id:'sat2',title:'',start:sat+'T14:00',end:sat+'T17:00',items:[{taskId:twoTask.id,done:true}]};
+  const sSun={id:'sun2',title:'',start:sun+'T14:00',end:sun+'T17:00',items:[{taskId:twoTask.id}]};
+  const case2Base=P.validate({...P.initial(),tasks:[twoTask],sessions:[sSat,sSun]});
+  const case2Unext=P.validate(P.arrangeTask(case2Base,P.withOutcome(case2Base.tasks[0],'done'),case2Base.sessions[0],{start:sSat.start,end:sSat.end},false,''));
+  assert.equal(case2Unext.tasks[0].extendable,false);
+  const case2Inbox=P.validate(P.arrangeTask(case2Unext,P.withOutcome(case2Unext.tasks[0],'done'),case2Unext.sessions[0],null,false,''));
+  assert.equal(P.outcome(case2Inbox.tasks[0]),'unmarked');
+  assert.equal(case2Inbox.sessions.length,1);
+  assert.equal(case2Inbox.sessions[0].id,'sun2');
+  assert.equal(P.itemOutcome(case2Inbox.tasks[0],case2Inbox.sessions[0].items[0]),'unmarked');
+
+  // 3. 已结案混合项（固定周六 + 周日 session）在编辑器把固定周六改为未标记或红叉 -> 物化跳过正在编辑的固定块，不产生重复块
+  const closedMixed=P.withOutcome(P.scheduled({...P.blank(),title:'已结案混合项',color:2},sat+'T10:00',sat+'T12:00'),'done');
+  const mixedBase=P.validate({...P.initial(),tasks:[closedMixed],sessions:[{id:'msun',title:'',start:sun+'T10:00',end:sun+'T12:00',items:[{taskId:closedMixed.id}]}]});
+  const fixedUnmarked=P.validate(P.arrangeTask(mixedBase,P.withOutcome(mixedBase.tasks[0],'unmarked'),null,{start:closedMixed.start,end:closedMixed.end},false,''));
+  assert.equal(P.outcome(fixedUnmarked.tasks[0]),'unmarked');
+  assert.equal(fixedUnmarked.tasks[0].start,sat+'T10:00');
+  assert.equal(fixedUnmarked.sessions.length,1,'改固定块为未标记不得产生重复周六块');
+  assert.equal(fixedUnmarked.sessions[0].id,'msun');
+  assert.equal(fixedUnmarked.sessions[0].items[0].done,true);
+  const fixedIncomplete=P.validate(P.arrangeTask(mixedBase,P.withOutcome(mixedBase.tasks[0],'incomplete'),null,{start:closedMixed.start,end:closedMixed.end},false,''));
+  assert.equal(P.outcome(fixedIncomplete.tasks[0]),'unmarked');
+  assert.equal(fixedIncomplete.tasks[0].start,null);
+  assert.equal(fixedIncomplete.sessions.length,2,'改固定块为红叉不得产生重复周六块');
+  assert.equal(fixedIncomplete.sessions.find(s=>s.id==='msun').items[0].done,true);
+  assert.equal(fixedIncomplete.sessions.find(s=>s.id!=='msun').items[0].incomplete,true);
+
+  // 4. 整项结案后对显式 item.done=true 的周六关「可延长」，再重开整项 -> 周六显式勾仍保留，周日恢复未标记
+  const case4Closed=P.validate(P.setTaskOutcome(case2Base,twoTask.id,'done'));
+  const case4Unext=P.validate(P.arrangeTask(case4Closed,P.withOutcome(case4Closed.tasks[0],'done'),case4Closed.sessions[0],{start:sSat.start,end:sSat.end},false,''));
+  assert.equal(case4Unext.tasks[0].done,true);
+  assert.equal(case4Unext.tasks[0].extendable,false);
+  assert.equal(case4Unext.sessions.find(s=>s.id==='sat2').items[0].done,true);
+  const case4Reopen=P.validate(P.setTaskOutcome(case4Unext,twoTask.id,'unmarked'));
+  assert.equal(P.outcome(case4Reopen.tasks[0]),'unmarked');
+  assert.equal(P.itemOutcome(case4Reopen.tasks[0],case4Reopen.sessions.find(s=>s.id==='sat2').items[0]),'done');
+  assert.equal(P.itemOutcome(case4Reopen.tasks[0],case4Reopen.sessions.find(s=>s.id==='sun2').items[0]),'unmarked');
+
+  // 5. 先关「可延长」再结案，随后补周六进度（extend=true, occurrenceMark=undefined）-> 保持整项结案、周日继承勾不丢、周六显式勾保留
+  const case5Closed=P.validate(P.setTaskOutcome(case2Unext,twoTask.id,'done'));
+  const case5Prog=P.validate(P.arrangeTask(case5Closed,case5Closed.tasks[0],case5Closed.sessions[0],{start:sSat.start,end:sSat.end},true,'补记周六进度'));
+  assert.equal(case5Prog.tasks[0].done,true);
+  assert.equal(case5Prog.sessions.find(s=>s.id==='sat2').items[0].progress,'补记周六进度');
+  assert.equal(case5Prog.sessions.find(s=>s.id==='sat2').items[0].done,true);
+  assert.equal(P.itemOutcome(case5Prog.tasks[0],case5Prog.sessions.find(s=>s.id==='sun2').items[0]),'done');
+});
