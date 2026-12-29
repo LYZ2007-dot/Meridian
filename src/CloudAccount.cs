@@ -27,12 +27,19 @@ namespace Shiyu {
       {"sendResetCode","auth/send-reset-code"},{"resetPassword","auth/reset-password"},
       {"sendVerifyCode","auth/send-verify-code"},{"verifyEmail","auth/verify-email"}
     };
-    static readonly string[] Errors=("invalid_json invalid_request invalid_username invalid_email weak_password "+
-      "invalid_code invalid_reset invalid_plan invalid_precondition invalid_upgrade unauthorized invalid_credentials "+
-      "invalid_ticket invalid_invite forbidden_origin legacy_read_only realtime_forbidden admin_forbidden not_found "+
-      "empty method_not_allowed registration_unavailable email_disabled already_verified bootstrap_unavailable "+
-      "state_changed payload_too_large unsupported_media_type upgrade_required precondition_required rate_limited "+
-      "internal_error unavailable too_many_streams").Split(' ');
+    // Match CloudSync.authRequest. A known code at a different status is not
+    // a valid explanation for a failed request (e.g. 503 invalid_credentials).
+    static readonly Dictionary<int,string[]> Errors=new Dictionary<int,string[]>{
+      {400,new[]{"invalid_json","invalid_request","invalid_username","invalid_email","weak_password",
+        "invalid_code","invalid_reset","invalid_plan","invalid_precondition","invalid_upgrade"}},
+      {401,new[]{"unauthorized","invalid_credentials","invalid_ticket"}},
+      {403,new[]{"invalid_invite","forbidden_origin","legacy_read_only","realtime_forbidden","admin_forbidden"}},
+      {404,new[]{"not_found","empty"}},{405,new[]{"method_not_allowed"}},
+      {409,new[]{"registration_unavailable","email_disabled","already_verified","bootstrap_unavailable","state_changed"}},
+      {413,new[]{"payload_too_large"}},{415,new[]{"unsupported_media_type"}},{426,new[]{"upgrade_required"}},
+      {428,new[]{"precondition_required"}},{429,new[]{"rate_limited"}},{500,new[]{"internal_error"}},
+      {503,new[]{"unavailable","too_many_streams"}}
+    };
     static object Field(Map data,string key){
       object value;
       return data!=null&&data.TryGetValue(key,out value)?value:null;
@@ -249,7 +256,8 @@ namespace Shiyu {
             success=true;
           }else{
             string error=Field(body,"error") as string;
-            if(!Exact(body,"error")||!Errors.Contains(error))error="invalid_response";
+            string[] allowed;
+            if(!Exact(body,"error")||!Errors.TryGetValue(status,out allowed)||!allowed.Contains(error))error="invalid_response";
             if(rejected&&!(checkPassword&&error=="invalid_credentials")){
               Unauthorized(state);
               error="unauthorized";

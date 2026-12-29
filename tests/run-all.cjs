@@ -20,7 +20,13 @@ function modulePath(){
   if(main && path.resolve(main)!==root){
     dirs.push(path.join(main,'node_modules'),path.join(main,'mcp','node_modules'));
   }
-  return dirs.filter(dir=>dir && fs.existsSync(dir)).map(dir=>path.resolve(dir)).join(path.delimiter);
+  // The dedicated Windows browser install can live outside every worktree.
+  // Use the per-user location even with an isolated TEMP for verify.exe.
+  if(process.platform==='win32' && process.env.LOCALAPPDATA){
+    const browser = path.join(process.env.LOCALAPPDATA,'Temp','meridian-mobile-playwright','node_modules');
+    if(fs.existsSync(path.join(browser,'playwright','package.json'))) dirs.push(browser);
+  }
+  return [...new Set(dirs.filter(dir=>dir && fs.existsSync(dir)).map(dir=>path.resolve(dir)))].join(path.delimiter);
 }
 
 const env = {...process.env,NODE_PATH:modulePath()};
@@ -57,17 +63,22 @@ function ui(){
   const shots = process.env.SHIYU_TEST || fs.mkdtempSync(path.join(os.tmpdir(),'meridian-ui-'));
   fs.mkdirSync(shots,{recursive:true});
   console.log('Screenshots: '+shots);
+  run('auth-desktop.cjs --visual',['tests/auth-desktop.cjs','--visual'],process.execPath,{SHIYU_TEST:shots});
   for(const file of files){
     if(!file.endsWith('.js') || file.endsWith('.test.js')) continue;
     const script = path.join(__dirname,file);
     if(!/\brequire\(['"]playwright['"]\)/.test(fs.readFileSync(script,'utf8'))) continue;
     const engines = ['mobile.js','cloud-sync-mobile.js'].includes(file) ? ['msedge','webkit'] : [null];
     for(const engine of engines){
-      run(file+(engine?' ('+engine+')':''),[script],process.execPath,{SHIYU_TEST:shots,SHIYU_BROWSER:engine||'msedge'});
+      const folder = engine ? path.join(shots,engine) : shots;
+      fs.mkdirSync(folder,{recursive:true});
+      run(file+(engine?' ('+engine+')':''),[script],process.execPath,{SHIYU_TEST:folder,SHIYU_BROWSER:engine||'msedge'});
     }
   }
 }
 function desktop(){
+  // The three-client test serves the actual PWA, including the shared client.
+  if(mode==='--desktop' && !run('build-ios.js',['build-ios.js'])) return false;
   if(!build('-Verify')) return false;
   for(const file of files.filter(name=>name.endsWith('-desktop.cjs'))) run(file,[path.join(__dirname,file)]);
   return true;

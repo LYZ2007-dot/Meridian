@@ -57,11 +57,13 @@ Meridian（原名「朝暮」）是一款手账风的离线时间管理与日程
 
 ### 启用跨设备云同步
 
-**跨设备自动云同步（可选，默认纯离线）**。 想在手机上安排时间、回到 Windows 后接着做，可让两端连接自己的同步服务。离线时仍能编辑，恢复连接后会重试。独立改动会自动合并。如果首次绑定时两端计划不同，或同一字段发生冲突，请先备份再选择保留哪一份计划。
+**默认离线，登录后也需手动开启同步。** 这份源码支持多人共用一台同步服务器，每个账号有自己的日程。使用账号功能时，请配套使用同一版桌面端、手机 PWA、MCP 和同步服务。
 
-1. 按[部署指南](sync-server/README.md)用 Cloudflare Workers 和自定义域名自部署。手机 PWA 与同步 API 由同一 HTTPS 域名托管。
-2. 在 Windows 版「设置与备份」中输入服务器根地址和同步密钥，测试连接后开启「启用云同步」。
-3. 在手机 Safari 中打开该域名，选择「添加到主屏幕」。从主屏幕打开 PWA，在设置里保留默认同源地址，填入同一密钥并启用同步。
+1. 按[部署指南](sync-server/README.md)托管同步服务与同源手机 PWA，或向站长领取网址和邀请码。
+2. 在 Windows「设置与备份」中点「使用账号」，输入服务器根地址，选择「邀请码注册」。若站点启用了邮件验证，输入邮箱收到的 6 位验证码。妥善保存只显示一次的恢复码，确认账号后勾选「启用云同步」。
+3. 在 iPhone 上用 Safari 打开同一网址，添加到主屏幕。从主屏幕打开 PWA，点「使用账号」，用用户名或邮箱和密码登录。新设备选「空白开始」并开启同步，即可拉取云端日程。
+
+账号通过 WebSocket 接收日程变更通知，再按修订号拉取计划。Cloudflare 的 PlanSync 对象空闲时可休眠，唤醒后继续通知。旧版单人密钥服务仍使用 SSE。离线时可以继续编辑，重连后会尝试合并。首次绑定计划不同或同一处修改冲突时，请先分别备份，再选择保留哪份计划。
 
 [Muse MCP](mcp/README.md) 现有 **19 个工具**。`get_sync_status` 只读取本机同步状态。启用同步后，窗口打开时由桌面端联网，窗口关闭时由 MCP 在查询日程前和本机写入后尝试同步。
 
@@ -91,14 +93,14 @@ Meridian（原名「朝暮」）是一款手账风的离线时间管理与日程
 
 ## 本地数据与隐私
 
-- **Windows** 自动保存到 `%LOCALAPPDATA%\ShiyuPlanner\plan.json`，同目录的 `plan.previous.json` 保留上一版。「朝暮」用户可沿用原有数据。
-- **云同步** 会把整份计划和外观设置发送到所选服务器，服务端可以读取这些内容。请只使用可信服务。Windows 用当前用户的 DPAPI 保护密钥，手机 PWA 在本站点的浏览器存储中保存密钥。同步配置与密钥不写入计划备份。
+- **本地档案** 按服务器和账号分开保存日程、上一版与同步基线。Windows 离线和旧密钥模式沿用 `%LOCALAPPDATA%\ShiyuPlanner\plan.json`，账号副本保存在该目录的 `profiles` 子目录中。切换账号会清空窗口中的撤销记录。退出后本机副本仍在。
+- **云同步** 会把整份计划和外观设置发送到所选服务器，服务端可以读取这些内容。请只使用可信服务。Windows 用当前用户的 DPAPI 保护凭据，手机 PWA 在本站点的 IndexedDB 中保存账号会话，同源脚本可以读取。计划备份不包含同步配置或登录凭据。
 - **独立的 Meridian.html 和原生 iOS 应用** 仍各自保存数据，通过 JSON 备份转移计划。清除浏览器数据、移动 HTML 文件或切换设备前，请先导出 JSON 备份。**导入会替换目标端的现有计划**，请先备份目标端。
 - **可选的 Muse MCP 接口** 与 Windows 桌面端共用本地计划。除时间点和校历外，还能查空档和冲突、编辑事项、续排及撤销最近一次写入。接入需另按 [Muse 配置说明](mcp/README.md) 安装服务。工具返回的日程内容可能进入所选模型的上下文，请只在可信工作区启用并保留写入审批。
 
 ## 从源码构建与测试
 
-建议使用 Node.js 22 或更新版本。在仓库根目录执行以下命令。桌面网页和移动网页的构建只依赖 Node.js 内置模块。
+账号服务与测试需要支持内置 SQLite 的 Node.js 22.13 或更新版本。在仓库根目录执行以下命令。桌面网页和移动网页的构建只依赖 Node.js 内置模块。
 
 ```sh
 node build.js       # 生成 Meridian.html
@@ -117,12 +119,14 @@ node build-ios.js   # 更新 ios/Zhaomu/Web，供 PWA 和 Xcode 共用
 npm.cmd ci --prefix mcp --ignore-scripts
 node tests/run-all.cjs            # 等同于 --fast
 node tests/run-all.cjs --ui       # 重建双端网页，运行 Playwright（Edge 与 WebKit）
-node tests/run-all.cjs --desktop  # build.ps1 -Verify、云同步和 MCP 桌面集成
+node tests/run-all.cjs --desktop  # 原生验证、桌面与 PWA、MCP 三端联调及旧计划迁移演练
 node tests/run-all.cjs --muse     # 使用真实 Muse CLI 和回环服务，只读查询隔离计划
 node tests/run-all.cjs --full     # 按上述顺序运行全部测试
 ```
 
-UI 测试需要安装 Microsoft Edge、Playwright 和对应的 WebKit（`npx.cmd playwright install webkit`）。截图默认写入新建的临时目录，也可用 `SHIYU_TEST` 指定。子工作树可用 `NODE_PATH` 指向已有的 `node_modules`，测试入口还会只读查找 Git 主工作树及其 `mcp` 子目录中的依赖。
+三端联调需要 Microsoft Edge 和 Playwright。UI 测试还需要对应的 WebKit（`npx.cmd playwright install webkit`），手机回归按引擎分别报告。截图默认写入新建的临时目录，也可用 `SHIYU_TEST` 指定。子工作树可用 `NODE_PATH` 指向已有的 `node_modules`，测试入口还会只读查找 Git 主工作树及其 `mcp` 子目录中的依赖，以及 Windows 用户临时目录下的 `meridian-mobile-playwright/node_modules`。
+
+另用 `npm.cmd ci --prefix sync-server` 安装服务端开发依赖，运行 `node sync-server/verify-local.cjs` 在临时目录验证 Wrangler dry-run、本地 D1、AuthKdf 和 PlanSync 休眠唤醒。云端用量与 CPU 需另行实测。
 
 ## 更多文档
 

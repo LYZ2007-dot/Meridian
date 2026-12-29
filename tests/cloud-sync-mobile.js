@@ -845,8 +845,32 @@ async function accountRaces(browser,mobile){
     await tap('#confirmOK');await $('#cloudToken').waitFor();
     await detached();
     assert.deepEqual(await page.evaluate(()=>Mobile.data),offline);
-    assert.deepEqual(errors,[]);
     console.log('PASS two-window sign-out commits before the response and handles a peer publishing 4401 first');
+    await listener.close();
+    await login();
+    const change=probe=>page.evaluate(async probe=>{
+      const original=window.fetch;
+      if(probe)window.fetch=(url,options)=>url.endsWith('/api/auth/change-password')?
+        Promise.resolve(Response.json({error:probe.error},{status:probe.status})):original(url,options);
+      try{
+        await Mobile.sync.request('changePassword',{currentPassword:'incorrect',newPassword:'unused new password'});
+      }catch(e){return [e.httpStatus,e.code,Mobile.sync.settings.needsLogin];}
+      finally{window.fetch=original;}
+    },probe);
+    assert.deepEqual(await change(null),[401,'invalid_credentials',false]);
+    for(const [status,error] of [[403,'invalid_credentials'],[401,'unavailable']]){
+      await until(()=>server.meridian.socketCount()===1,'missing socket before password probe');
+      assert.deepEqual(await change({status,error}),[status,'invalid_response',true]);
+      await until(()=>server.meridian.socketCount()===0,'authorization rejection left a socket open');
+      const stopped=requests.length;
+      await page.reload();
+      await page.waitForFunction(()=>Mobile.sync.settings.needsLogin);
+      assert.equal(requests.length,stopped);
+      assert.deepEqual(await page.evaluate(()=>Mobile.data),copy);
+      if(status===403)await login();
+    }
+    assert.deepEqual(errors,[]);
+    console.log('PASS only a real wrong-password response preserves login. Mismatched 401/403 stop sync across reload');
   }finally{await context.close();await f.close();}
 }
 

@@ -387,7 +387,17 @@ namespace Shiyu {
         Select(target.key);
       }
     }
-    static string QuarantinePath(string path){return path+"."+Guid.NewGuid().ToString("N")+".corrupt";}
+    static string QuarantinePath(string path){
+      string backup=path+"."+Guid.NewGuid().ToString("N")+".corrupt";
+      if(backup.Length<260)return backup;
+      // Framework File.Replace also applies MAX_PATH to the backup. Keep it
+      // in this profile and no longer than the corresponding .writing file.
+      string prefix=Path.GetFileName(path)=="sync-state.json"?"s-":"b-";
+      do{
+        backup=Path.Combine(Path.GetDirectoryName(path),prefix+Path.GetRandomFileName()+".corrupt");
+      }while(File.Exists(backup));
+      return backup;
+    }
     void LeaveAccount(){
       SyncState state=null;
       try{state=ReadState(true);}

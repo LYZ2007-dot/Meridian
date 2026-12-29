@@ -144,12 +144,9 @@ namespace Shiyu {
         await web.ExecuteScriptAsync("window.confirm=()=>true;$('[data-auth=copy]').click()");
       }else await web.ExecuteScriptAsync("$('#accountForm').requestSubmit()");
     }
-    internal static async Task Auth(PlannerWindow window){
-      int port=Int32.Parse(Environment.GetCommandLineArgs()[3]);
-      var web=window.Page;
-      var input=new StreamReader(Console.OpenStandardInput(),PlanFiles.Utf8);
+    static async Task<string> BeginRegistration(WebView2 web,int port,StreamReader input,int offlineTasks){
       await web.ExecuteScriptAsync("openSettings()");
-      await Expect(web,"cloudState.authMode==='none' && !cloudState.enabled && data.tasks.length===1","Offline root");
+      await Expect(web,"cloudState.authMode==='none' && !cloudState.enabled && data.tasks.length==="+offlineTasks,"Offline root");
       Signal("idle");
       await WaitSignal("register");
       string invite=await input.ReadLineAsync();
@@ -160,6 +157,12 @@ namespace Shiyu {
       });
       $('#accountUse').click();$('#accountForm input').value='http://127.0.0.1:"+port+"';$('#accountForm').requestSubmit()");
       await Expect(web,"!!$('[data-auth=register]')","Health did not enable registration");
+      return invite;
+    }
+    static async Task TestRecovery(WebView2 web,int port,StreamReader input){
+      await web.ExecuteScriptAsync("cloudCall('login',{url:'http://127.0.0.1:"+port+"',payload:{identifier:'probe',password:'unused'}})"+
+        ".then(r=>window.statusChecked=!r.ok&&r.httpStatus===503&&r.error==='invalid_response')");
+      await Expect(web,"window.statusChecked","Accepted a mismatched HTTP status and error");
       string recovery=await input.ReadLineAsync();
       if(!System.Text.RegularExpressions.Regex.IsMatch(recovery??"",@"\Amr_[a-zA-Z0-9_-]{32}\z"))throw new Exception("Recovery fixture unavailable");
       await web.ExecuteScriptAsync(@"$('[data-auth=forgot]').click();
@@ -179,6 +182,8 @@ namespace Shiyu {
       await Expect(web,"!$('#accountDialog') && !cloudReplies.size","Candidate cancellation failed");
       await web.ExecuteScriptAsync("$('#accountUse').click();$('#accountForm input').value='http://127.0.0.1:"+port+"';$('#accountForm').requestSubmit()");
       await Expect(web,"!!$('[data-auth=register]')","No registration after cancellation");
+    }
+    static async Task Register(WebView2 web,StreamReader input,string invite){
       await web.ExecuteScriptAsync(@"$('[data-auth=register]').click();
         $('#accountForm [name=username]').value='DeskOne';
         $('#accountForm [name=email]').value='one@example.test';
@@ -194,6 +199,44 @@ namespace Shiyu {
       await Expect(web,"!!$('#recoveryDisplay') && !cloudState.enabled","Skipped recovery acknowledgement");
       await web.ExecuteScriptAsync("$('#accountForm input').click();$('#accountForm').requestSubmit()");
       await Expect(web,"!$('#recoveryDisplay') && !document.body.innerText.includes('mr_') && !!$('[data-auth=copy]')","Recovery was retained");
+    }
+    internal static async Task CrossDevice(PlannerWindow window){
+      int port=Int32.Parse(Environment.GetCommandLineArgs()[3]);
+      var web=window.Page;
+      using(var input=new StreamReader(Console.OpenStandardInput(),PlanFiles.Utf8)){
+        var invite=await BeginRegistration(web,port,input,0);
+        await Register(web,input,invite);
+      }
+      await Expect(web,"$('#accountForm').innerText.includes('邮箱已验证')","Registration email not verified");
+      // Cancel the registration candidate and exercise a fresh password login.
+      await web.ExecuteScriptAsync("$('#accountDialog').close()");
+      await Expect(web,"!$('#accountDialog') && !cloudReplies.size","Registration candidate not cancelled");
+      await Login(web,"DeskOne",port,false);
+      web=await Reloaded(window,web,"cloudState.username==='DeskOne' && !cloudState.enabled && !data.tasks.length");
+      await web.ExecuteScriptAsync(@"window.wakes=0;
+        chrome.webview.addEventListener('message',e=>{if(e.data.cloudWake)window.wakes++});
+        $('#cloudEnabled').click();$('#settings').close()");
+      await Expect(web,"window.wakes>0 && cloudStatus==='已同步' && !cloudBusy","Initial WS handshake");
+      await web.ExecuteScriptAsync(@"openEditor(null,'2030-05-21T09:00','2030-05-21T09:30');
+        $('#titleField').value='桌面日程';$('#editForm').requestSubmit()");
+      await Expect(web,"!editor.open && $('#inbox').innerText.includes('桌面日程')","Desktop schedule missing");
+      Signal("created");
+      await WaitSignal("watch");
+      await Expect(web,"!cloudBusy && !cloudPending && cloudStatus==='已同步'","Desktop upload pending");
+      await web.ExecuteScriptAsync("window.wakes=0");
+      Signal("watching");
+      await Expect(web,@"window.wakes>0 && cloudRealtime && !cloudBusy && cloudStatus==='已同步' &&
+        data.tasks.length===2 && $('#inbox').innerText.includes('手机日程') &&
+        data.tasks.some(t=>t.title==='手机日程' && t.start==='2030-05-21T10:00')","Missing WS wake or mobile schedule");
+      Signal("pushed");
+    }
+    internal static async Task Auth(PlannerWindow window){
+      int port=Int32.Parse(Environment.GetCommandLineArgs()[3]);
+      var web=window.Page;
+      var input=new StreamReader(Console.OpenStandardInput(),PlanFiles.Utf8);
+      var invite=await BeginRegistration(web,port,input,1);
+      await TestRecovery(web,port,input);
+      await Register(web,input,invite);
       await web.ExecuteScriptAsync(@"cloudCall('activateAccount',{payload:{candidateId:'expired',copyOffline:false}})
         .then(r=>window.expired=r.error==='candidate_expired')");
       await Expect(web,"window.expired","Foreign candidate accepted");

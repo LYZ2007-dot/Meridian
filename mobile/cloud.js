@@ -703,7 +703,10 @@
       location.reload();
     }catch(error){
       switching=false;
-      if(passwordChanged||error.code==='unauthorized')await checkAuthorization(401);
+      // Only a validated 401/invalid_credentials means the current password
+      // was wrong. A malformed 401 or a 403 must not restart automatic sync.
+      const rejected=action==='changePassword'&&[401,403].includes(error.httpStatus)&&error.code!=='invalid_credentials';
+      if(passwordChanged||rejected)await checkAuthorization(passwordChanged?401:error.httpStatus);
       else resume();
       throw error;
     }

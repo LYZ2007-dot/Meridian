@@ -9,7 +9,9 @@ using Microsoft.Web.WebView2.Core;
 namespace Shiyu{
   static class SmokeTests {
     static void CheckProfilePublication(){
-      string root=Path.Combine(Program.Folder,"publication");
+      // A normal profile fits here but a full GUID quarantine suffix exceeds
+      // the .NET Framework path limit, as it can in nested worktree test runs.
+      string root=Path.Combine(Program.Folder,"publication").PadRight(144,'x');
       var files=new PlanFiles(root);
       const string url="http://127.0.0.1:1",plan="{\"version\":1,\"tasks\":[]}";
       string id=Guid.NewGuid().ToString("D"),token="ms_"+new string('A',43);
@@ -46,6 +48,14 @@ namespace Shiyu{
         throw new Exception("Accepted a target changed after validation");
       }catch(InvalidDataException){}
       if(account.State().needsLogin||new PlanFiles(root).Epoch!=account.Epoch)throw new Exception("Stale switch lost the current account");
+      File.WriteAllText(source,plan);
+      File.WriteAllText(Path.Combine(folder,"sync-state.json"),"{");
+      File.WriteAllText(Path.Combine(folder,"sync-base.json"),"[");
+      account.Leave(plan);
+      new PlanFiles(root).Enter(url,id,"Account",token,null,plan);
+      var saved=Directory.GetFiles(folder,"*.corrupt");
+      if(saved.Length!=2||!Array.Exists(saved,p=>File.ReadAllText(p)=="{")||!Array.Exists(saved,p=>File.ReadAllText(p)=="[")||
+         new PlanFiles(root).ReadLocked()!=plan)throw new Exception("Long-path quarantine lost data");
     }
     [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr window,int message,IntPtr w,IntPtr l);
     static void CheckClosing(PlannerWindow form){
@@ -119,6 +129,10 @@ namespace Shiyu{
       form.WindowState=FormWindowState.Normal;
     }
     internal static async Task Run(WebView2 web,PlanStore storage) {
+      if(Environment.GetCommandLineArgs()[2]=="v2-e2e"){
+        await SyncTests.CrossDevice((PlannerWindow)web.FindForm());
+        return;
+      }
       if(Environment.GetCommandLineArgs()[2]=="auth"){
         await SyncTests.Auth((PlannerWindow)web.FindForm());
         return;

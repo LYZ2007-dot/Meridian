@@ -1,7 +1,6 @@
 'use strict';
 // Run after build.ps1 -Verify. No live server, real email, or user workspace.
 const {startAuthFixture}=require('./helpers/auth-fixture.cjs');
-const {profile,connect,cache}=require('./mcp-client.cjs');
 const {createAuthClient}=require('../src/cloud-sync.js');
 const {revisionOf}=require('../mcp/storage.cjs');
 const P=require('../src/model.js');
@@ -14,6 +13,7 @@ const path=require('node:path');
 const assert=require('node:assert/strict');
 
 async function run(){
+  const {profile,connect,cache}=require('./mcp-client.cjs');
   const {id,dir}=profile(),file=(...parts)=>path.join(dir,...parts);
   const read=(...parts)=>JSON.parse(fs.readFileSync(file(...parts),'utf8'));
   const signal=name=>fs.writeFileSync(file(name),'ok');
@@ -27,7 +27,7 @@ async function run(){
   trap.listen(0,'127.0.0.1');
   await once(trap,'listening');
   let output='',app,requests=0,tickets=0,upgrades=0,puts=0,gets=0,held,hold=false;
-  let failTickets=false,denyTicket=false;
+  let failTickets=false,denyTicket=false,checkedStatus=false;
   const failures=[];
   const {client,call,raw}=await connect(id,{},bytes=>output+=bytes);
   const auth=token=>createAuthClient({baseUrl:origin,token});
@@ -56,6 +56,13 @@ async function run(){
     const requestHandlers=server.listeners('request');
     server.removeAllListeners('request');
     server.on('request',(req,res)=>{
+      // The first login is a malformed error probe before the recovery flow.
+      if(req.url==='/api/auth/login'&&!checkedStatus){
+        checkedStatus=true;
+        req.resume();
+        res.writeHead(503,{'Content-Type':'application/json'}).end('{"error":"invalid_credentials"}');
+        return;
+      }
       if(denyTicket&&req.url==='/api/ws-ticket'){
         res.writeHead(401,{'Content-Length':2*1024*1024+1}).flushHeaders();
         return;
@@ -109,6 +116,7 @@ async function run(){
     assert.ok(code);
     app.stdin.end(code+'\n');
     await wait('candidate');
+    assert.ok(checkedStatus);
     assert.equal(fs.existsSync(file('active-profile.json')),false);
     await assert.rejects(auth(recovery.token).me(),e=>e.httpStatus===401);
     assert.ok(!output.includes(recovery.recoveryCode));
@@ -245,7 +253,7 @@ async function run(){
     assert.equal(read('active-profile.json').profileKey,null);
     assert.equal(fs.readFileSync(file('plan.json'),'utf8'),root);
     assert.equal(fs.readFileSync(copy,'utf8'),'{');
-    const corrupt=fs.readdirSync(path.dirname(config)).filter(name=>/^sync-state\.json\..+\.corrupt$/.test(name));
+    const corrupt=fs.readdirSync(path.dirname(config)).filter(name=>/^(sync-state\.json\.|s-).+\.corrupt$/.test(name));
     assert.equal(corrupt.length,1);
     assert.equal(fs.readFileSync(path.join(path.dirname(config),corrupt[0]),'utf8'),'{');
     fs.writeFileSync(copy,accountPlan);
@@ -297,7 +305,7 @@ async function run(){
 async function visual(){
   const {chromium}=require('playwright');
   const {pathToFileURL}=require('node:url');
-  const folder=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'meridian-account-ui-'));
+  const folder=fs.mkdtempSync(path.join(process.env.SHIYU_TEST||require('node:os').tmpdir(),'meridian-account-ui-'));
   const browser=await chromium.launch({channel:'msedge',headless:true});
   try{
     for(const colorScheme of ['light','dark']){
