@@ -1,6 +1,6 @@
 {
   "name": "zhaomu-mcp",
-  "version": "1.9.6",
+  "version": "1.9.7",
   "private": true,
   "description": "Local Windows stdio MCP for Meridian",
   "engines": { "node": ">=20" },
