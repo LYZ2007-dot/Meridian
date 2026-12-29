@@ -73,6 +73,7 @@
         hint='修改成功后，所有设备都需要重新登录。';
         break;
       case 'recovery':
+        if(info.stale)hint='本机档案已变化。请先保存恢复码并确认，再刷新页面登录。';
         content=`<h2>仅显示这一次</h2><p>请将恢复码保存在安全的地方，找回密码时可以使用。请勿分享给他人。</p>
           <code id="recoveryCode" tabindex="0"></code>`;
         break;
@@ -148,7 +149,10 @@
     async function submit(){
       if(mode==='recovery'){
         $('#recoveryCode').textContent='';
-        if(info.username)show('activate',info);
+        if(info.stale||!M.sync.currentOnDisk()){
+          M.sync.cancelAccount();
+          show('login',{},'本机档案已变化，请刷新页面后重新登录。');
+        }else if(info.username)show('activate',info);
         else show('login',{},'密码已重置，请重新登录。');
         return;
       }

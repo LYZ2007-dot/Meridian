@@ -31,6 +31,34 @@ async function until(check,message,ms=8000){
     await new Promise(resolve=>setTimeout(resolve,35));
   }
 }
+// Hold a real read/write lock or a completed HTTP response at an exact
+// boundary. Neither helper needs to inspect bearer tokens or recovery codes.
+const holdProfileLock=page=>page.evaluate(()=>new Promise(ready=>{
+  navigator.locks.request('meridian-profiles-v2',()=>new Promise(release=>{
+    window.releaseProfileLock=release;
+    ready();
+  }));
+}));
+const holdResponse=(page,path)=>page.evaluate(path=>{
+  const original=window.fetch;
+  window.fetch=async(url,options)=>{
+    if(new URL(url).pathname!==path)return original(url,options);
+    window.fetch=original;
+    const response=await original(url,options);
+    await new Promise(release=>window.deliver=()=>{delete window.deliver;release();});
+    return response;
+  };
+},path);
+const sessionRows=page=>page.evaluate(async()=>{
+  const req=indexedDB.open('meridian-auth-v2');
+  const db=await new Promise((resolve,reject)=>{req.onsuccess=()=>resolve(req.result);req.onerror=reject;});
+  const query=db.transaction('sessions').objectStore('sessions').getAll();
+  const values=await new Promise((resolve,reject)=>{query.onsuccess=()=>resolve(query.result);query.onerror=reject;});
+  db.close();
+  return values.map(x=>({keys:Object.keys(x).sort(),valid:/^ms_[\w-]{43}$/.test(x.token),
+    origin:x.serverUrl===location.origin,id:x.profileKey}));
+});
+
 async function accountScenarios(browser,mobile,engine,screenshots){
   const f=await startAuthFixture({assetsDir});
   const {origin,server,mailer}=f;
@@ -108,15 +136,7 @@ async function accountScenarios(browser,mobile,engine,screenshots){
     await settings();await tap('#'+action);await tap('#confirmOK');
     await $('#cloudToken').waitFor();await status('off');
   };
-  const sessions=()=>page.evaluate(async()=>{
-    const req=indexedDB.open('meridian-auth-v2');
-    const db=await new Promise((resolve,reject)=>{req.onsuccess=()=>resolve(req.result);req.onerror=reject;});
-    const query=db.transaction('sessions').objectStore('sessions').getAll();
-    const values=await new Promise((resolve,reject)=>{query.onsuccess=()=>resolve(query.result);query.onerror=reject;});
-    db.close();
-    return values.map(x=>({keys:Object.keys(x).sort(),valid:/^ms_[\w-]{43}$/.test(x.token),
-      origin:x.serverUrl===location.origin,id:x.profileKey}));
-  });
+  const sessions=()=>sessionRows(page);
   async function shot(name){
     const panel=name==='conflict'?'#cloudConflict':'#sheetBody';
     for(const [width,height] of [[390,844],[320,568],[844,390]]){
@@ -297,6 +317,24 @@ async function accountScenarios(browser,mobile,engine,screenshots){
     snapshot=await remote(a.token).sync();
     assert.ok(snapshot.plan.tasks.some(t=>t.title==='本机未保存草稿'));
     console.log('PASS account registration, masked recovery, failed activation rollback, isolated IDB and real WS draft merge');
+
+    // A direct checkbox has no sheet close event to drain a pending GET.
+    await holdResponse(page,'/api/plan');
+    await push('勾选期间的远端修改',phone.id);
+    await page.waitForFunction(()=>!!window.deliver);
+    await holdProfileLock(page);
+    await tap('[data-check="'+desk.id+'"]');
+    await page.waitForFunction(()=>Mobile.busy);
+    await page.evaluate(()=>window.deliver());
+    await page.waitForFunction(()=>Mobile.busy&&Mobile.sync.status.kind==='pending');
+    await page.evaluate(()=>window.releaseProfileLock());
+    await seen('勾选期间的远端修改');await ready();
+    snapshot=await remote(a.token).sync();
+    assert.equal(snapshot.plan.tasks.find(t=>t.id===desk.id).done,true);
+    assert.deepEqual(snapshot.plan,await data());
+    await push('勾选后继续同步');
+    await seen('勾选后继续同步');await ready();
+    console.log('PASS checkbox save drains a concurrent GET, uploads the check and keeps receiving WS updates');
 
     let before=sockets;
     await page.evaluate(()=>{
@@ -603,16 +641,335 @@ async function verificationScenarios(browser,mobile){
       window.fetch=(url,options)=>url.endsWith('/auth/logout')?Promise.reject(new TypeError()):fetch(url,options);
     });
     await tap('#logout');await tap('#confirmOK');
-    await page.locator('#profileNotice').filter({hasText:/尚未确认/}).waitFor();
+    await page.locator('#profileNotice').filter({hasText:/本机已退出，远端注销未确认/}).waitFor();
     await page.goto(origin);
     await tap('#settings');
     assert.ok(await page.locator('#cloudToken').isVisible());
-    assert.deepEqual(errors,[]);
     console.log('PASS IDB lock fallback and abort, no-mail registration, later verification, email reset and candidate expiry');
+
+    const other=await createAuthClient({baseUrl:origin}).login({identifier:email,password:newPassword});
+    const remote=createClient({baseUrl:origin,token:other.token});
+    assert.ok((await remote.sync({local:{...P.initial(),tasks:[task('云端原件','09')]}})).ok);
+    const draft=P.validate({...P.initial(),tasks:[task('保留在账号下的冲突稿','10')]});
+    for(const code of [4401,4403]){
+      await tap('#useAccount');
+      await fill('identifier',email);await fill('password',newPassword);
+      await tap('#authSubmit');await tap('#activateAccount');await page.locator('#accountName').waitFor();
+      if(code===4401)assert.ok(await page.evaluate(plan=>Mobile.change(plan),draft));
+      else assert.deepEqual(await page.evaluate(()=>Mobile.data),draft);
+      const accountId=await page.evaluate(()=>MobileProfiles.id);
+      await page.evaluate(()=>{
+        const Socket=WebSocket;
+        window.WebSocket=class extends Socket{
+          constructor(...args){super(...args);this.addEventListener('close',e=>window.closedWith=e.code);}
+        };
+      });
+      await page.locator('#cloudEnabled').check();
+      await page.locator('#cloudConflict[open]').waitFor();
+      await until(()=>server.meridian.socketCount()===1,'missing socket during conflict');
+      if(code===4401)await createAuthClient({baseUrl:origin,token:other.token}).logoutAll();
+      else{
+        const disabled=await fetch(origin+'/api/admin/users/disable',{method:'POST',headers:{
+          Authorization:'Bearer '+adminSecret,'Content-Type':'application/json'
+        },body:JSON.stringify({id:other.user.id})});
+        assert.equal(disabled.status,200);
+      }
+      await page.waitForFunction(code=>window.closedWith===code&&Mobile.sync.settings.needsLogin,code);
+      const snapshot=()=>page.evaluate(id=>MobileProfiles.snapshot(id),accountId);
+      const before=await snapshot();
+      assert.equal(JSON.parse(before[2]).conflict.code,'Conflict');
+      await tap('#logout');await tap('#confirmOK');
+      await page.locator('#confirmBody').filter({hasText:/冲突副本.*原账号/}).waitFor();
+      await tap('#confirmCancel');
+      assert.equal((await sessionRows(page)).length,1);
+      assert.equal(await page.evaluate(()=>MobileProfiles.current()),true);
+      await tap('#logout');await tap('#confirmOK');await tap('#confirmOK');
+      await page.locator('#cloudToken').waitFor();
+      assert.deepEqual(await sessionRows(page),[]);
+      assert.equal(await page.evaluate(()=>MobileProfiles.id),null);
+      assert.deepEqual(await snapshot(),before);
+      assert.deepEqual(JSON.parse(before[0]),draft);
+      console.log('PASS WS '+code+' with unresolved conflict requires two confirmations and preserves the account copy');
+    }
+    assert.deepEqual(errors,[]);
   }finally{
     await context.close();await server?.meridian.shutdown();
     await fs.rm(dataDir,{recursive:true,force:true});
   }
+}
+
+async function accountRaces(browser,mobile){
+  const f=await startAuthFixture({assetsDir,emailVerification:false});
+  const {origin,server}=f;
+  const context=await browser.newContext({...mobile,reducedMotion:'reduce'});
+  context.setDefaultTimeout(8000);
+  const errors=[],requests=[],revocations=[];
+  context.on('page',p=>p.on('pageerror',()=>errors.push('page error')));
+  context.on('request',r=>{
+    const path=new URL(r.url()).pathname;
+    if(path==='/api/plan'||path==='/api/ws-ticket')requests.push(path);
+    if(path.startsWith('/api/auth/logout'))revocations.push(path);
+  });
+  const page=await context.newPage(),$=s=>page.locator(s);
+  const tap=s=>$(s).tap(),fill=(name,value)=>$('#auth-'+name).fill(value);
+  const username='RaceAccount',email='race@example.test',password=randomBytes(18).toString('hex');
+  const active=()=>page.evaluate(()=>JSON.parse(localStorage.getItem(MobileProfiles.pointer)));
+  const openLogin=async()=>{
+    if(!await $('#useAccount').isVisible())await tap('#settings');
+    await tap('#useAccount');await $('#auth-identifier').waitFor();
+  };
+  const login=async()=>{
+    await openLogin();
+    await fill('identifier',email);await fill('password',password);
+    await tap('#authSubmit');await tap('#activateAccount');await $('#accountName').waitFor();
+    await $('#cloudEnabled').check();
+    await $('#cloudStatus[data-kind=ready]').waitFor();
+    await until(()=>server.meridian.socketCount()===1,'missing socket before sign-out');
+  };
+  const detached=async()=>{
+    assert.equal((await active())?.profileKey??null,null);
+    assert.deepEqual(await sessionRows(page),[]);
+  };
+  try{
+    const peer=await context.newPage();
+    await peer.goto(origin);await page.goto(origin);
+    // Prepare the auth store through the app before checking that it stays empty.
+    await peer.evaluate(()=>MobileProfiles.run(()=>{},{credentials:true}));
+    let recovery,offline;
+    for(const action of ['register','reset-password']){
+      await openLogin();
+      if(action==='register'){
+        await tap('#authRegister');await fill('username',username);await fill('email',email);
+        await fill('inviteCode',await f.invite());await fill('password',randomBytes(18).toString('hex'));
+      }else{
+        await tap('#authReset');await fill('identifier',email);
+        await fill('recoveryCode',recovery);await fill('newPassword',password);
+      }
+      await holdResponse(page,'/api/auth/'+action);
+      await tap('#authSubmit');await page.waitForFunction(()=>!!window.deliver);
+      offline=P.validate({...P.initial(),tasks:[task('另一窗口在 '+action+' 期间保存','09')]});
+      assert.ok(await peer.evaluate(plan=>Mobile.change(plan),offline));
+      await page.waitForFunction(()=>Mobile.sync.status.text.includes('另一窗口'));
+      await page.evaluate(()=>window.deliver());
+      await $('#recoveryCode').waitFor();
+      const code=await $('#recoveryCode').textContent();
+      assert.ok(/^mr_[\w-]{32}$/.test(code)&&code!==recovery);
+      recovery=code;
+      await page.keyboard.press('Escape');
+      assert.ok(await $('#recoveryCode').isVisible());
+      assert.ok(await $('#sheetCancel').isDisabled());
+      await tap('#authSubmit');
+      await $('#authNotice').filter({hasText:/刷新.*登录/}).waitFor();
+      assert.equal(await $('#activateAccount,#recoveryCode').count(),0);
+      assert.ok(await page.evaluate(code=>![document.body.textContent,JSON.stringify(localStorage),
+        JSON.stringify(sessionStorage)].some(s=>s.includes(code)),code));
+      assert.equal(await page.evaluate(()=>Mobile.sync.activateAccount(false).catch(e=>e.code)),'candidate_expired');
+      await detached();
+      await page.reload();
+      assert.deepEqual(await page.evaluate(()=>Mobile.data),offline);
+      console.log('PASS '+action+' retains the one-time code across a cross-tab change and rejects stale activation');
+    }
+    await peer.close();
+    let copy;
+    for(const action of ['logout','logoutAll']){
+      await login();
+      if(copy)assert.deepEqual(await page.evaluate(()=>Mobile.data),copy);
+      const accountKey=await page.evaluate(()=>MobileProfiles.key);
+      await context.setOffline(true);
+      await $('#cloudStatus[data-kind=offline]').waitFor();
+      copy=P.validate({...P.initial(),tasks:[task('本机待上传 '+action,'10')]});
+      assert.ok(await page.evaluate(plan=>Mobile.change(plan),copy));
+      const before=requests.length;
+      await tap('#'+action);await tap('#confirmOK');
+      await $('#profileNotice').filter({hasText:/本机已退出，远端注销未确认/}).waitFor();
+      await detached();
+      const saved=await page.evaluate(k=>[JSON.parse(localStorage.getItem(k)),JSON.parse(localStorage.getItem(k+'.cloud'))],accountKey);
+      assert.deepEqual(saved[0],copy);assert.equal(saved[1].enabled,false);assert.equal(saved[1].dirty,true);
+      await context.setOffline(false);
+      await $('#cloudToken').waitFor();
+      assert.deepEqual(await page.evaluate(()=>Mobile.data),offline);
+      await page.reload();
+      await page.waitForTimeout(350);
+      assert.equal(requests.length,before);
+      console.log('PASS offline '+action+' clears IDB and pointer, warns, preserves draft and stays signed out after reconnect');
+    }
+
+    await login();
+    assert.deepEqual(await page.evaluate(()=>Mobile.data),copy);
+    // Fail the IDB commit after pointer publication. The previous account,
+    // its enabled flag and session must roll back before any revocation POST.
+    const prior=await active(),attempts=revocations.length;
+    await page.evaluate(()=>{
+      const remove=IDBObjectStore.prototype.delete;
+      IDBObjectStore.prototype.delete=function(...args){
+        IDBObjectStore.prototype.delete=remove;
+        const request=remove.apply(this,args);
+        request.onsuccess=()=>this.transaction.abort();
+        return request;
+      };
+    });
+    await tap('#logout');await tap('#confirmOK');
+    await $('#cloudConfigError').filter({hasText:/空间/}).waitFor();
+    assert.deepEqual(await active(),prior);
+    assert.equal((await sessionRows(page))[0].id,prior.profileKey);
+    assert.ok(await page.evaluate(()=>Mobile.sync.settings.enabled&&Mobile.sync.currentOnDisk()));
+    assert.equal(revocations.length,attempts);
+    console.log('PASS failed sign-out transaction restores the pointer and credentials without remote revocation');
+
+    const second=await context.newPage();
+    await second.goto(origin);
+    await second.waitForFunction(()=>Mobile.sync.status.kind==='ready');
+    await holdResponse(page,'/api/auth/logout-all');
+    await tap('#logoutAll');await tap('#confirmOK');
+    await page.waitForFunction(()=>!!window.deliver);
+    // The server response is still blocked. The pointer and IDB entry must
+    // already be gone, and the other window must not write the old profile.
+    await detached();
+    await second.waitForFunction(()=>Mobile.sync.status.text.includes('另一窗口'));
+    assert.equal(await second.evaluate(()=>Mobile.change(Planner.initial())),false);
+    await page.evaluate(()=>window.deliver());
+    await $('#profileNotice').filter({hasText:/已退出全部设备/}).waitFor();
+    await second.close();
+
+    // Reverse the ordering. The other window receives the real 4401 and
+    // publishes needsLogin while this window has its logout prompt open.
+    await login();await tap('#logout');
+    await page.evaluate(()=>dispatchEvent(new Event('pagehide')));
+    const listener=await context.newPage();
+    await listener.goto(origin);
+    await until(()=>server.meridian.socketCount()===1,'missing second-window socket');
+    const session=await createAuthClient({baseUrl:origin}).login({identifier:email,password});
+    await createAuthClient({baseUrl:origin,token:session.token}).logoutAll();
+    await listener.waitForFunction(()=>Mobile.sync.settings.needsLogin);
+    await page.waitForFunction(()=>Mobile.sync.settings.needsLogin);
+    await tap('#confirmOK');await $('#cloudToken').waitFor();
+    await detached();
+    assert.deepEqual(await page.evaluate(()=>Mobile.data),offline);
+    assert.deepEqual(errors,[]);
+    console.log('PASS two-window sign-out commits before the response and handles a peer publishing 4401 first');
+  }finally{await context.close();await f.close();}
+}
+
+async function legacyRaces(browser,mobile,origin){
+  const context=await browser.newContext({...mobile,reducedMotion:'reduce'});
+  context.setDefaultTimeout(8000);
+  const page=await context.newPage();
+  const errors=[];
+  page.on('pageerror',()=>errors.push('page error'));
+  const $=selector=>page.locator(selector);
+  const config=()=>page.evaluate(k=>JSON.parse(localStorage.getItem(k)),cloudKey);
+  const target='https://second.example.test';
+  const planA=P.validate({...P.initial(),tasks:[task('旧来源 A','10')]}),
+    planB=P.validate({...P.initial(),tasks:[task('新来源 B','11')]});
+  try{
+    await page.goto(origin);
+    await page.evaluate(({target,planA,planB})=>{
+      const original=window.fetch;
+      window.calls=[];
+      window.fetch=async(url,options)=>{
+        const {origin,pathname}=new URL(url);
+        if(!pathname.startsWith('/api/'))return original(url,options);
+        const b=origin===target;
+        calls.push({origin,pathname,method:options.method||'GET',
+          credentialOK:options.headers.Authorization==='Bearer '+(b?'key-b':'key-a')});
+        if(pathname!=='/api/plan')return new Response('',{status:503,headers:{'Retry-After':'60'}});
+        if(!window.changing)return new Response('',{status:404});
+        if(b)await new Promise(resolve=>window.finishB=resolve);
+        return new Response(JSON.stringify(b?planB:planA),{headers:{ETag:b?'"rev-B"':'"rev-A"'}});
+      };
+    },{target,planA,planB});
+    await $('#settings').tap();await $('#cloudToken').fill('key-a');
+    await holdProfileLock(page);
+    await $('#cloudEnabled').tap();
+    await $('#cloudStatus').filter({hasText:/正在保存同步设置/}).waitFor();
+    assert.ok(await $('#cloudEnabled').isDisabled());
+    await page.evaluate(()=>{
+      dispatchEvent(new Event('online'));
+      document.querySelector('#cloudEnabled').click();
+    });
+    assert.ok(await $('#cloudEnabled').isChecked());
+    assert.equal(await config(),null);
+    await page.evaluate(()=>window.releaseProfileLock());
+    await $('#cloudStatus[data-kind=ready]').waitFor();
+    assert.equal((await config()).enabled,true);
+    await $('#cloudEnabled').uncheck();
+    await $('#cloudStatus[data-kind=off]').waitFor();
+    assert.equal((await config()).enabled,false);
+    assert.ok(!await $('#cloudEnabled').isChecked()&&await $('#cloudEnabled').isEnabled());
+    console.log('PASS slow toggle visibly disables the control through commit and allows the next change');
+
+    await $('#cloudEnabled').check();
+    await $('#cloudStatus[data-kind=ready]').waitFor();
+    await holdResponse(page,'/api/plan');
+    await page.evaluate(()=>{window.changing=true;Mobile.sync.retry();});
+    await page.waitForFunction(()=>!!window.deliver);
+    const before=await page.evaluate(()=>calls.length);
+    await holdProfileLock(page);
+    await page.evaluate(serverUrl=>{
+      window.swapped=Mobile.sync.configure({enabled:true,serverUrl,token:'key-b'});
+    },target);
+    await $('#confirmOK').tap();
+    await page.evaluate(()=>{dispatchEvent(new Event('online'));dispatchEvent(new Event('pageshow'));});
+    // Keep the configuration transaction queued past resume's 200 ms delay.
+    await page.waitForTimeout(350);
+    assert.equal((await config()).serverUrl,origin);
+    await page.evaluate(()=>window.releaseProfileLock());
+    assert.equal(await page.evaluate(()=>window.swapped),'');
+    await page.waitForFunction(()=>!!window.finishB);
+    // Deliver an old 200 even though the caller aborted. It must not supply
+    // the new origin's plan, base, ETag, conflict or credentials.
+    await page.evaluate(()=>window.deliver());
+    const during=await config();
+    assert.equal(during.serverUrl,target);assert.equal(during.remoteRev,null);
+    assert.equal(during.syncBase,null);assert.equal(during.conflict,null);
+    assert.deepEqual(await page.evaluate(()=>Mobile.data),P.initial());
+    await page.evaluate(()=>window.finishB());
+    await $('#cloudStatus[data-kind=ready]').waitFor();
+    assert.deepEqual(await page.evaluate(()=>Mobile.data),planB);
+    assert.deepEqual((await config()).syncBase,planB);
+    assert.equal((await config()).remoteRev,'"rev-B"');
+    const after=await page.evaluate(n=>calls.slice(n),before);
+    assert.ok(after.some(call=>call.pathname==='/api/plan'));
+    assert.ok(after.every(call=>call.origin===target&&call.credentialOK&&call.method==='GET'));
+    assert.deepEqual(errors,[]);
+    console.log('PASS delayed A-to-B config lock blocks resume and drops a late A plan and baseline');
+  }finally{await context.close();}
+}
+
+async function lanPreview(browser,mobile){
+  const context=await browser.newContext(mobile);
+  const page=await context.newPage();
+  page.setDefaultTimeout(8000);
+  const calls=[];
+  try{
+    // Serve the actual bundle at an insecure test origin without LAN traffic.
+    await page.route('**/*',route=>{
+      if(route.request().isNavigationRequest())return route.fulfill({
+        path:path.join(assetsDir,'index.html'),contentType:'text/html; charset=utf-8'
+      });
+      if(new URL(route.request().url()).pathname.startsWith('/api/'))calls.push('API');
+      return route.abort();
+    });
+    await page.goto('http://192.0.2.1/');
+    assert.equal(await page.evaluate(()=>isSecureContext),false);
+    for(const title of ['局域网首次保存','刷新后再次保存']){
+      const plan=P.validate({...P.initial(),tasks:[task(title,'12')]});
+      assert.ok(await page.evaluate(plan=>Mobile.change(plan),plan));
+      assert.equal(await page.evaluate(()=>Mobile.sync.configure({enabled:false,serverUrl:'',token:''})),'');
+      await page.reload();
+      assert.deepEqual(await page.evaluate(()=>Mobile.data),plan);
+      assert.equal(await page.evaluate(()=>Mobile.sync.status.kind),'off');
+    }
+    assert.equal(await page.evaluate(k=>JSON.parse(localStorage.getItem(k)).serverUrl,cloudKey),'');
+    for(const url of ['', 'http://192.0.2.1','http://192.0.2.2']){
+      const error=await page.evaluate(serverUrl=>Mobile.sync.configure({enabled:true,serverUrl,token:'blocked'}),url);
+      assert.match(error,/HTTPS/);
+    }
+    assert.equal(await page.evaluate(()=>Mobile.sync.request('health').catch(e=>e.code)),'invalid_request');
+    await page.evaluate(()=>dispatchEvent(new Event('online')));
+    assert.deepEqual(calls,[]);
+    console.log('PASS HTTP LAN preview persists blank offline settings and refuses insecure API destinations');
+  }finally{await context.close();}
 }
 
 async function run(){
@@ -636,6 +993,9 @@ async function run(){
     browser=engine==='webkit'?await webkit.launch():await chromium.launch({channel:engine});
     const mobile={...devices['iPhone 13'],viewport:{width:390,height:844},deviceScaleFactor:1,
       locale:'zh-CN',timezoneId:'Asia/Shanghai',acceptDownloads:true};
+    await lanPreview(browser,mobile);
+    await legacyRaces(browser,mobile,origin);
+    await accountRaces(browser,mobile);
     await verificationScenarios(browser,mobile);
     await accountScenarios(browser,mobile,engine,screenshots);
     const context=await browser.newContext(mobile);

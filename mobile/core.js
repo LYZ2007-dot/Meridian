@@ -75,7 +75,12 @@ window.Mobile = (() => {
     }catch(e){
       toast('未保存，请检查本机空间或存储权限后重试');
       return false;
-    }finally{writing=false;}
+    }finally{
+      writing=false;
+      // A reply can arrive while a direct toggle is waiting for the profile
+      // lock. Rebase only after this turn has installed and rendered the draft.
+      if(!fromCloud)queueMicrotask(()=>Mobile.sync?.settle());
+    }
     if(fromCloud){
       undoLog.length=0;
       notice.querySelector('button')?.remove();

@@ -50,7 +50,11 @@
     $('#cloudReview').hidden=!review;
     $('#cloudNow').hidden=review||!!saved.needsLogin;
     $('#cloudNow').disabled=!saved.enabled||M.locked||sync.kind==='working';
-    $('#cloudEnabled').disabled=M.locked||!!saved.needsLogin;
+    const saving=M.sync.configuring;
+    $('#cloudEnabled').disabled=saving||M.locked||!!saved.needsLogin;
+    if(!saving)$('#cloudEnabled').checked=saved.enabled;
+    $('#cloudReview').disabled=saving;
+    if(!saved.account)$('#cloudServer').disabled=$('#cloudToken').disabled=saving;
     if(saved.needsLogin){
       $('#cloudEnabled').checked=false;
       $('#useAccount').textContent='重新登录';
@@ -61,12 +65,8 @@
     const toggle=$('#cloudEnabled'),server=$('#cloudServer'),token=$('#cloudToken');
     const saved=M.sync.settings, error=$('#cloudConfigError');
     toggle.checked=saved.enabled;
-    let busy=false;
     async function save(){
-      if(busy)return false;
-      busy=true;
       const message=await M.sync.configure({enabled:toggle.checked,serverUrl:server?.value,token:token?.value});
-      busy=false;
       if(!toggle.isConnected)return false;
       error.textContent=message;
       error.hidden=!message;

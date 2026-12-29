@@ -2512,7 +2512,12 @@ window.Mobile = (() => {
     }catch(e){
       toast('未保存，请检查本机空间或存储权限后重试');
       return false;
-    }finally{writing=false;}
+    }finally{
+      writing=false;
+      // A reply can arrive while a direct toggle is waiting for the profile
+      // lock. Rebase only after this turn has installed and rendered the draft.
+      if(!fromCloud)queueMicrotask(()=>Mobile.sync?.settle());
+    }
     if(fromCloud){
       undoLog.length=0;
       notice.querySelector('button')?.remove();
@@ -2654,6 +2659,7 @@ window.Mobile = (() => {
   const {id,fail}=profiles, key=profiles.key+'.cloud';
   const defaults={enabled:false,syncBase:null,remoteRev:null,dirty:false,lastSyncedAt:null,lastError:'',conflict:null};
   const legacy={...defaults,serverUrl:'',token:''};
+  const revoked={enabled:false,needsLogin:true,lastError:''};
   const quota='无法保存云同步设置或基准，请检查本机存储空间。';
   const stale='另一窗口已修改档案或日程，请先保留草稿，再刷新页面。';
   const expired='账号授权已失效，请重新登录。本机日程仍可编辑。';
@@ -2661,8 +2667,11 @@ window.Mobile = (() => {
   let active=true,operation,pending,timer=null,refreshQueued=false,settingsChanged=false;
   let stream,opened=false,authFailed=false,retryTimer,attempt=0,pollTimer,connectAfter=0,checkAfter=0;
   let announced=false,storageError='',switching=false,broken=false;
+  let configuring=false,configGeneration=0;
   const dialog=$('#cloudConflict');
-  const server=()=>id?location.origin:state.serverUrl||location.origin;
+  let defaultServer='';
+  try{defaultServer=serverOrigin('');}catch{/* HTTP LAN previews are offline by default. */}
+  const server=()=>id?location.origin:state.serverUrl||defaultServer;
   const sessionPattern=/^ms_[\w-]{43}$/;
   let legacyCheck=false;
   const token=()=>id?credential?.token:state.token;
@@ -2676,12 +2685,13 @@ window.Mobile = (() => {
   function decode(raw,account){
     if(raw===null&&!account)return {...legacy};
     const value=JSON.parse(raw);
+    const offline=value?.enabled===false&&value.serverUrl==='';
     if(typeof value?.enabled!=='boolean'||(value.syncBase===null)!==(value.remoteRev===null)||
        (value.syncBase!==null&&!/^"[\x21\x23-\x7e]+"$/.test(value.remoteRev))||
        (account&&(Object.hasOwn(value,'token')||Object.hasOwn(value,'serverUrl')||
          !/^[a-f0-9]{32}$/.test(value.sessionEpoch)))||
        (!account&&(typeof value.token!=='string'||(value.enabled&&!value.token)||
-         serverOrigin(value.serverUrl)!==(value.serverUrl||location.origin))))throw fail('invalid_state');
+         (!offline&&serverOrigin(value.serverUrl)!==(value.serverUrl||location.origin)))))throw fail('invalid_state');
     if(value.syncBase!==null)DesktopSync.parse(JSON.stringify(value.syncBase));
     if(value.conflict!==null&&(!['Conflict','Incompatible'].includes(value.conflict?.code)||
         !(value.conflict.rev===null||/^"[\x21\x23-\x7e]+"$/.test(value.conflict.rev))))throw fail('invalid_state');
@@ -2689,12 +2699,14 @@ window.Mobile = (() => {
   }
   function available(){
     return active&&(!id||!authFailed)&&!document.hidden&&navigator.onLine!==false&&state.enabled&&!state.needsLogin&&
-      !M.locked&&!settingsChanged&&!switching&&!broken&&!!token();
+      !M.locked&&!settingsChanged&&!switching&&!configuring&&!broken&&!!token();
   }
   function update(){M.updateCloudSettings?.();}
   function invalidate(){
     if(settingsChanged)return;
     settingsChanged=true;
+    credential=null;
+    if(!switching)cancelAccount();
     pause();
     pending=null;
     if(dialog.open)dialog.close();
@@ -2703,7 +2715,18 @@ window.Mobile = (() => {
   }
   function currentOnDisk(){
     try{
-      if(!settingsChanged&&M.currentOnDisk()&&localStorage.getItem(key)===stored)return true;
+      if(!settingsChanged&&M.currentOnDisk()){
+        const raw=localStorage.getItem(key);
+        if(raw===stored)return true;
+        // Another tab may process the same 4401/4403 first. Accept only that
+        // exact transition on this plan and epoch. locked() still checks IDB.
+        if(id&&raw===JSON.stringify({...state,...revoked})){
+          stored=raw;state={...state,...revoked};
+          authFailed=true;
+          reset();
+          return true;
+        }
+      }
     }catch{}
     invalidate();
     return false;
@@ -2729,10 +2752,11 @@ window.Mobile = (() => {
     ctx.onAbort(()=>{state=previous;stored=raw;});
     state=next;stored=text;storageError='';
   }
-  async function save(changes,signal){
+  async function save(changes,request){
+    const generation=configGeneration;
     try{
       await locked(ctx=>{
-        if(signal?.aborted||switching||broken)throw fail('aborted');
+        if(generation!==configGeneration||(request&&!request.current())||switching||broken)throw fail('aborted');
         putState(ctx,changes);
       });
       return true;
@@ -2745,7 +2769,7 @@ window.Mobile = (() => {
     if(switching||broken){M.toast('档案切换中或配置损坏，已暂停写入。');return false;}
     try{
       return await locked(ctx=>{
-        if(switching||commit&&(commit.signal.aborted||M.editing))return false;
+        if(switching||commit&&(!commit.request.current()||M.editing))return false;
         const old=localStorage.getItem(profiles.key);
         if(old&&backup){
           try{ctx.set(profiles.key+'.previous',old);}catch{/* Keep the previous working copy. */}
@@ -2772,21 +2796,28 @@ window.Mobile = (() => {
     stream=null;
   }
   function reset(){
+    configGeneration++;
     pause();
     pending=null;refreshQueued=false;announced=false;
     attempt=connectAfter=checkAfter=0;
     if(dialog.open)dialog.close();
   }
-  async function configure({enabled,serverUrl,token:legacyToken}){
+  async function configure(input){
     if(settingsChanged)return stale;
-    if(switching||broken||M.busy)return '请先完成当前保存或检查档案状态。';
+    if(configuring||switching||broken||M.busy)return '请先完成当前保存或检查档案状态。';
+    configuring=true;
+    update();
+    try{return await applyConfiguration(input);}
+    finally{configuring=false;resume();}
+  }
+  async function applyConfiguration({enabled,serverUrl,token:legacyToken=''}){
     let changes={enabled,lastError:''};
     if(id){
       if(!credential||state.needsLogin||authFailed)return expired;
     }else{
       let origin;
-      try{origin=serverOrigin(serverUrl);}
-      catch{return '请输入服务器的同源地址或 HTTPS 根地址。';}
+      try{origin=!enabled&&!serverUrl.trim()?defaultServer:serverOrigin(serverUrl);}
+      catch{return '请使用 HTTPS 根地址或本机回环地址。';}
       let secret=legacyToken.trim();
       if(sessionPattern.test(secret))return '请使用账号登录，不能将会话当作同步密钥。';
       // A pre-v2 deployment could already have chosen a key with the new
@@ -2812,9 +2843,8 @@ window.Mobile = (() => {
     if(enabled===state.enabled&&(id||changes.serverUrl===server()&&changes.token===state.token))return '';
     if(!id&&!sessionPattern.test(changes.token))legacyCheck=false;
     reset();
-    if(!await save(changes)){resume();return settingsChanged?stale:quota;}
+    if(!await save(changes))return settingsChanged?stale:quota;
     authFailed=false;
-    resume();
     return '';
   }
   function errorText(result){
@@ -2837,7 +2867,7 @@ window.Mobile = (() => {
       if(dialog.open)dialog.close();
       // Publish needsLogin with the durable flag. The UI may reload the
       // moment it sees this state, while the IDB lock is still being acquired.
-      if(!await save({enabled:false,needsLogin:true,lastError:''})){
+      if(!await save(revoked)){
         state.enabled=false;state.needsLogin=true;
       }
       M.toast(expired);
@@ -2845,12 +2875,12 @@ window.Mobile = (() => {
     update();
     return true;
   }
-  async function record(result,signal){
-    if(await checkAuthorization(result.httpStatus))return;
+  async function record(result,request){
+    if(!request.current()||await checkAuthorization(result.httpStatus))return;
     if(result.code==='Conflict'||result.code==='Incompatible'){
       announced=false;
-      await save({lastError:'',conflict:{code:result.code,rev:result.remoteRev??null}},signal);
-    }else await save({lastError:errorText(result)},signal);
+      await save({lastError:'',conflict:{code:result.code,rev:result.remoteRev??null}},request);
+    }else await save({lastError:errorText(result)},request);
   }
   function schedule(delay=0,refresh=false){
     refreshQueued ||= refresh;
@@ -2865,29 +2895,38 @@ window.Mobile = (() => {
     const value=response.headers.get('Retry-After');
     return [429,503].includes(response.status)&&/^\d+$/.test(value)?Number(value)*1000:0;
   }
-  async function checkedFetch(url,options){
+  // Keep the original generation through every CAS retry, deferred result
+  // and lock acquisition, even if a transport ignores abort().
+  function syncRequest(){
+    const generation=configGeneration,controller=new AbortController();
+    return {signal:controller.signal,abort:reason=>controller.abort(reason),
+      current:()=>generation===configGeneration&&!controller.signal.aborted};
+  }
+  async function checkedFetch(request,url,options){
+    if(!request.current())throw fail('aborted');
     await locked(()=>{});
-    if(options.signal.aborted||switching||!available())throw fail('aborted');
+    if(!request.current()||!available()||new URL(url).origin!==serverOrigin(server()))throw fail('aborted');
     const response=await fetch(url,options);
-    if(!options.signal.aborted&&new URL(url).pathname==='/api/plan'&&retryAfter(response)){
+    if(!request.current())throw fail('aborted');
+    if(new URL(url).pathname==='/api/plan'&&retryAfter(response)){
       checkAfter=Date.now()+retryAfter(response);
       schedule(0,true);
     }
     return response;
   }
-  function createClient(){
-    return CloudSync.createClient({baseUrl:server(),token:token(),fetchImpl:checkedFetch});
+  function createClient(request){
+    return CloudSync.createClient({baseUrl:server(),token:token(),fetchImpl:(url,options)=>checkedFetch(request,url,options)});
   }
   // Rebase edits made during the request and during a deferred editor save.
-  async function apply({draft,result},controller){
-    const {signal}=controller;
+  async function apply({draft,result},request){
+    if(!request.current())return;
     const latest=M.data;
     let next=result.plan;
     if(DesktopSync.same(draft,result.plan))next=latest;
     else if(result.plan&&latest!==draft){
       try{next=DesktopSync.merge(draft,latest,result.plan);}
       catch(error){
-        await record({code:error instanceof DesktopSync.Incompatible?'Incompatible':'Conflict',remoteRev:result.rev},signal);
+        await record({code:error instanceof DesktopSync.Incompatible?'Incompatible':'Conflict',remoteRev:result.rev},request);
         return;
       }
     }
@@ -2901,14 +2940,14 @@ window.Mobile = (() => {
     const changes={syncBase:base,remoteRev:result.rev,dirty,lastSyncedAt:new Date().toISOString(),
       lastError:'',conflict:null};
     if(next&&!DesktopSync.same(latest,next)){
-      if(!await M.change(next,'',{fromCloud:true,commit:{changes,signal}})){
-        if(signal.aborted||settingsChanged)return;
-        if(M.blocksSyncUpdate)pending={draft,result};
+      if(!await M.change(next,'',{fromCloud:true,commit:{changes,request}})){
+        if(!request.current()||settingsChanged)return;
+        if(M.blocksSyncUpdate)pending={draft,result,request};
         else storageError='云端日程尚未保存到手机，请检查本机存储后重试。';
         return;
       }
-    }else if(!await save(changes,signal))return;
-    if(!signal.aborted&&dirty)schedule(300);
+    }else if(!await save(changes,request))return;
+    if(request.current()&&dirty)schedule(300);
   }
   async function run(){
     timer=null;
@@ -2918,25 +2957,25 @@ window.Mobile = (() => {
     refreshQueued=false;
     const draft=M.data;
     await withOperation(async(controller,signal)=>{
-      const client=createClient();
+      const client=createClient(controller);
       const {syncBase:base,remoteRev:baseRev}=state;
       const result=await client.sync({base,baseRev,local:draft,signal});
-      if(signal.aborted||!currentOnDisk())return;
-      if(!result.ok){await record(result,signal);return;}
-      if(M.busy||M.blocksSyncUpdate&&!DesktopSync.same(draft,result.plan))pending={draft,result};
+      if(!controller.current()||!currentOnDisk()||authFailed)return;
+      if(!result.ok){await record(result,controller);return;}
+      if(M.busy||M.blocksSyncUpdate&&!DesktopSync.same(draft,result.plan))pending={draft,result,request:controller};
       else await apply({draft,result},controller);
     });
   }
   async function withOperation(work){
-    const controller=new AbortController();
+    const controller=syncRequest();
     operation=controller;
     const timeout=setTimeout(()=>controller.abort('timeout'),12000);
     controller.signal.addEventListener('abort',()=>clearTimeout(timeout),{once:true});
     update();
     try{await work(controller,controller.signal);}
     catch(error){
-      if(!controller.signal.aborted)
-        await record(error instanceof DesktopSync.Incompatible?{code:'Incompatible',remoteRev:state.conflict?.rev}:{code:'SyncError'},controller.signal);
+      if(controller.current())
+        await record(error instanceof DesktopSync.Incompatible?{code:'Incompatible',remoteRev:state.conflict?.rev}:{code:'SyncError'},controller);
     }finally{
       clearTimeout(timeout);
       if(operation===controller){
@@ -2948,7 +2987,7 @@ window.Mobile = (() => {
   }
   function settle(){
     update();
-    if(settingsChanged||operation||!active||document.hidden||M.blocksSyncUpdate||switching||authFailed)return;
+    if(settingsChanged||operation||!active||document.hidden||M.blocksSyncUpdate||switching||configuring||authFailed)return;
     if(state.conflict){
       if(state.enabled&&!announced)showConflict();
       return;
@@ -2956,7 +2995,7 @@ window.Mobile = (() => {
     if(pending){
       const outcome=pending;
       pending=null;
-      if(currentOnDisk())void withOperation(controller=>apply(outcome,controller));
+      if(currentOnDisk()&&outcome.request.current())void withOperation(controller=>apply(outcome,controller));
       return;
     }
     if(refreshQueued&&timer===null)schedule();
@@ -2974,8 +3013,8 @@ window.Mobile = (() => {
   // single-use ticket, including after an opaque browser handshake failure.
   async function socket(controller,ready){
     const {signal}=controller;
-    const url=await createClient().webSocketUrl({signal});
-    if(signal.aborted||!available()||stream!==controller||!currentOnDisk())return;
+    const url=await createClient(controller).webSocketUrl({signal});
+    if(!controller.current()||!available()||stream!==controller||!currentOnDisk())return;
     const endpoint=new URL(url);
     if(endpoint.host!==location.host||endpoint.protocol!==(location.protocol==='https:'?'wss:':'ws:'))throw fail('invalid_state');
     return new Promise(resolve=>{
@@ -3015,9 +3054,9 @@ window.Mobile = (() => {
   }
   async function events(controller,ready){
     const {signal}=controller;
-    const url=await createClient().eventSourceUrl({signal});
-    if(signal.aborted||!available())return;
-    const response=await checkedFetch(url,{signal,headers:{Accept:'text/event-stream'},
+    const url=await createClient(controller).eventSourceUrl({signal});
+    if(!controller.current()||!available())return;
+    const response=await checkedFetch(controller,url,{signal,headers:{Accept:'text/event-stream'},
       cache:'no-store',credentials:'omit',redirect:'error'});
     if(!response.ok)throw Object.assign(new Error(),{httpStatus:response.status,retryAfter:retryAfter(response)/1000});
     if(signal.aborted||!response.headers.get('Content-Type')?.startsWith('text/event-stream'))return;
@@ -3046,7 +3085,7 @@ window.Mobile = (() => {
       retryTimer=setTimeout(()=>{retryTimer=null;void connect();},connectAfter-Date.now());
       return;
     }
-    const controller=new AbortController();
+    const controller=syncRequest();
     const {signal}=controller;
     stream=controller;
     let openedAt,delay=0;
@@ -3059,9 +3098,9 @@ window.Mobile = (() => {
     }
     try{
       const code=await (id?socket:events)(controller,ready);
-      if(stream===controller&&!signal.aborted&&(code===4401||code===4403))await checkAuthorization(code-4000);
+      if(stream===controller&&controller.current()&&(code===4401||code===4403))await checkAuthorization(code-4000);
     }catch(error){
-      if(!signal.aborted&&stream===controller){
+      if(controller.current()&&stream===controller){
         if([429,503].includes(error.httpStatus))delay=(error.retryAfter||0)*1000;
         await checkAuthorization(error.httpStatus);
       }
@@ -3169,8 +3208,8 @@ window.Mobile = (() => {
       signal.addEventListener('abort',()=>buttons.forEach(button=>button.disabled=false),{once:true});
       let result;
       if(useRemote){
-        result=await createClient().sync({signal});
-        if(signal.aborted)return;
+        result=await createClient(controller).sync({signal});
+        if(!controller.current())return;
         if(result.ok&&!result.plan){
           showResolutionError('云端暂无日程。可以保留手机日程并上传。');
           return;
@@ -3179,17 +3218,17 @@ window.Mobile = (() => {
         // An explicit replacement still uses CAS, even if this client cannot
         // parse the cloud plan. A new revision requires a new confirmation.
         const match=conflict.rev;
-        const response=await checkedFetch(server()+'/api/plan',{
+        const response=await checkedFetch(controller,server()+'/api/plan',{
           method:'PUT',signal,cache:'no-store',credentials:'omit',redirect:'error',
           headers:{Authorization:'Bearer '+token(),'Content-Type':'application/json',
             ...(match===null?{'If-None-Match':'*'}:{'If-Match':match})},
           body:JSON.stringify(draft)
         });
-        if(signal.aborted)return;
+        if(!controller.current())return;
         const rev=response.headers.get('ETag');
         const validRev=/^"[\x21\x23-\x7e]+"$/.test(rev||'');
         if(response.status===404||(response.status===409&&validRev)){
-          await save({conflict:{code:conflict.code,rev:response.status===404?null:rev}},signal);
+          await save({conflict:{code:conflict.code,rev:response.status===404?null:rev}},controller);
           showResolutionError('云端日程在处理期间有更新，请重新选择。');
           return;
         }
@@ -3197,10 +3236,10 @@ window.Mobile = (() => {
           ?(validRev?{ok:true,plan:draft,rev}:{code:'InvalidResponse'})
           :{code:'HTTP',httpStatus:response.status};
       }
-      if(controller.signal.aborted)return;
+      if(!controller.current())return;
       if(!result.ok){
         if(result.code==='Incompatible'){
-          await record(result,signal);
+          await record(result,controller);
           showResolutionError('请更新 Meridian 后再采用这份云端日程。');
         }else{
           await checkAuthorization(result.httpStatus);
@@ -3237,8 +3276,9 @@ window.Mobile = (() => {
   // A candidate can only bind to the authenticated user on this origin.
   let candidate,expiry;
   const auth=session=>CloudSync.createAuthClient({baseUrl:location.origin,token:session?.token});
-  async function revoke(session){
-    try{await auth(session).logout({signal:AbortSignal.timeout(8000)});return true;}
+  async function revoke(session,action='logout'){
+    if(!session)return false;
+    try{await auth(session)[action]({signal:AbortSignal.timeout(8000)});return true;}
     catch{return false;}
   }
   function cancelAccount(){
@@ -3253,36 +3293,37 @@ window.Mobile = (() => {
     }
     return candidate;
   }
-  function checkSwitch(target){
+  function checkSwitch(target,keepConflict=false){
     if(!currentOnDisk())throw fail('stale');
-    if(M.busy||M.editing||M.locked||(state.conflict&&!(state.needsLogin&&target===id))||dialog.open)
+    if(M.busy||M.editing||M.locked||configuring||dialog.open||
+       (state.conflict&&!(id&&state.needsLogin&&(target===id||keepConflict))))
       throw fail('draft');
   }
   async function switchProfile(next,copy,action,payload){
     const target=next?.session.profileKey??null;
+    const logout=action==='logout'||action==='logoutAll';
+    const keepConflict=logout&&id&&state.needsLogin&&!!state.conflict;
+    if(keepConflict&&!await M.confirm('保留冲突副本并退出？',
+      '账号授权已失效，暂时无法解决同步冲突。冲突副本和未同步修改将保留在原账号下，重新登录该账号后可继续处理。',
+      '保留副本并退出'))return;
     if(switching)throw fail('draft');
-    checkSwitch(target);
+    checkSwitch(target,keepConflict);
     switching=true;
     reset();
     let message='已登录，请确认账号后手动开启同步。';
-    let revoked=false;
+    let passwordChanged=false;
     try{
-      await locked(()=>{},true);
-      if(!next){
-        const all=action==='logoutAll',change=action==='changePassword';
-        let confirmed=false;
-        if(change||all){
-          const client=auth(credential),options={signal:AbortSignal.timeout(12000)};
-          if(change)await client.changePassword(payload,options);
-          else await client.logoutAll(options);
-          confirmed=true;
-        }else if(credential)confirmed=await revoke(credential);
-        revoked=confirmed;
-        message=change?'密码已修改，请重新登录。':all?'已退出全部设备。':
-          confirmed?'已退出当前设备。':'本机授权已清除，服务器尚未确认退出。';
+      if(action==='changePassword'){
+        await locked(()=>{},true);
+        await auth(credential).changePassword(payload,{signal:AbortSignal.timeout(12000)});
+        passwordChanged=true;
+        message='密码已修改，请重新登录。';
       }
-      await locked(ctx=>{
-        checkSwitch(target);
+      // Commit local sign-out before the server can notify other tabs. Only
+      // the validated old session survives in memory for the revocation call.
+      const previous=await locked(ctx=>{
+        checkSwitch(target,keepConflict);
+        const session=credential;
         if(id&&target!==id&&state.enabled)ctx.set(key,JSON.stringify({...state,enabled:false}));
         if(next){
           if(requireCandidate()!==next)throw fail('candidate_expired');
@@ -3293,22 +3334,36 @@ window.Mobile = (() => {
           profiles.activate(ctx,next.session,preview,copy,{...config,lastError:'',
             username:next.session.username,emailVerified:next.emailVerified});
         }else profiles.activate(ctx,null);
+        return session;
       },true);
-      clearTimeout(expiry);candidate=null;
-      if(next&&credential)await revoke(credential);
-      credential=null;
+      clearTimeout(expiry);candidate=null;credential=null;
+      if(logout){
+        const confirmed=await revoke(previous,action);
+        message=!confirmed?'本机已退出，远端注销未确认。':
+          action==='logoutAll'?'已退出全部设备。':'已退出当前设备。';
+      }else if(next)await revoke(previous);
       try{sessionStorage.setItem('meridian-profile-notice',message);}catch{}
       M.close();
+      if(navigator.onLine===false&&!navigator.serviceWorker?.controller){
+        // A first visit may go offline before the app shell is cached.
+        const notice=document.createElement('p');
+        notice.id='profileNotice';notice.setAttribute('role','status');
+        notice.textContent=message+' 联网后将重新载入本机日程。';
+        $('#phone').hidden=true;
+        document.body.append(notice);
+        window.addEventListener('online',()=>location.reload(),{once:true});
+        return;
+      }
       location.reload();
     }catch(error){
       switching=false;
-      if(revoked||error.code==='unauthorized')await checkAuthorization(401);
+      if(passwordChanged||error.code==='unauthorized')await checkAuthorization(401);
       else resume();
       throw error;
     }
   }
   async function request(action,payload){
-    if(switching||!currentOnDisk())throw fail('stale');
+    if(switching||configuring||!currentOnDisk())throw fail('stale');
     if(['logout','logoutAll','changePassword'].includes(action))return switchProfile(null,null,action,payload);
     if(!['health','login','register','sendRegisterCode','sendResetCode','resetPassword','sendVerifyCode','verifyEmail','me'].includes(action))
       throw fail('invalid_state');
@@ -3322,17 +3377,25 @@ window.Mobile = (() => {
       if(authorized&&[401,403].includes(error.httpStatus))await checkAuthorization(error.httpStatus);
       throw error;
     }
+    // The server has already rotated the only recovery code. Local profile
+    // changes may veto activation, but must never suppress that response.
+    if(action==='resetPassword')return {recoveryCode:result.recoveryCode,stale:!currentOnDisk()};
     if(action==='register'||action==='login'){
       const {user,token,recoveryCode}=result;
-      const profileKey=await profiles.identity(user.id);
-      const session={profileKey,userId:user.id,username:user.username,serverUrl:location.origin,token};
-      if(!currentOnDisk()){void revoke(session);throw fail('stale');}
       cancelAccount();
-      const exists=[profiles.keyFor(profileKey),profiles.keyFor(profileKey)+'.cloud',profiles.keyFor(profileKey)+'.previous']
-        .some(k=>Object.hasOwn(localStorage,k));
-      candidate={session,until:Date.now()+300000,exists,emailVerified:user.emailVerified};
-      expiry=setTimeout(cancelAccount,300000);
-      return {username:user.username,exists,recoveryCode};
+      try{
+        const profileKey=await profiles.identity(user.id);
+        if(!currentOnDisk())throw fail('stale');
+        const session={profileKey,userId:user.id,username:user.username,serverUrl:location.origin,token};
+        const exists=profiles.snapshot(profileKey).some(v=>v!==null);
+        candidate={session,until:Date.now()+300000,exists,emailVerified:user.emailVerified};
+        expiry=setTimeout(cancelAccount,300000);
+        return {username:user.username,exists,recoveryCode};
+      }catch(error){
+        void revoke({token});
+        if(recoveryCode)return {recoveryCode,stale:true};
+        throw error;
+      }
     }
     if(!currentOnDisk())throw fail('stale');
     if(result.user){
@@ -3358,8 +3421,9 @@ window.Mobile = (() => {
     await switchProfile(next,copy);
   }
 
-  M.sync={start,configure,writePlan,localChange,settle,showConflict,request,activateAccount,cancelAccount,
+  M.sync={start,configure,writePlan,localChange,settle,showConflict,request,activateAccount,cancelAccount,currentOnDisk,
     retry(){if(id&&(authFailed||state.needsLogin))return;authFailed=false;resume();},
+    get configuring(){return configuring;},
     get settings(){
       return id?{account:true,enabled:state.enabled,username:state.username,emailVerified:state.emailVerified,
         needsLogin:!!state.needsLogin,serverUrl:location.origin}
@@ -3367,6 +3431,7 @@ window.Mobile = (() => {
     },
     get status(){
       if(settingsChanged)return {kind:'error',text:stale};
+      if(configuring)return {kind:'working',text:'正在保存同步设置…'};
       if(storageError)return {kind:'error',text:storageError};
       if(id&&state.needsLogin)return {kind:'error',text:expired};
       if(legacyCheck&&!state.enabled)return {kind:'off',text:'旧密钥需要验证服务器模式。请手动启用同步。'};
@@ -3884,6 +3949,7 @@ window.Mobile = (() => {
         hint='修改成功后，所有设备都需要重新登录。';
         break;
       case 'recovery':
+        if(info.stale)hint='本机档案已变化。请先保存恢复码并确认，再刷新页面登录。';
         content=`<h2>仅显示这一次</h2><p>请将恢复码保存在安全的地方，找回密码时可以使用。请勿分享给他人。</p>
           <code id="recoveryCode" tabindex="0"></code>`;
         break;
@@ -3959,7 +4025,10 @@ window.Mobile = (() => {
     async function submit(){
       if(mode==='recovery'){
         $('#recoveryCode').textContent='';
-        if(info.username)show('activate',info);
+        if(info.stale||!M.sync.currentOnDisk()){
+          M.sync.cancelAccount();
+          show('login',{},'本机档案已变化，请刷新页面后重新登录。');
+        }else if(info.username)show('activate',info);
         else show('login',{},'密码已重置，请重新登录。');
         return;
       }
@@ -4081,7 +4150,11 @@ window.Mobile = (() => {
     $('#cloudReview').hidden=!review;
     $('#cloudNow').hidden=review||!!saved.needsLogin;
     $('#cloudNow').disabled=!saved.enabled||M.locked||sync.kind==='working';
-    $('#cloudEnabled').disabled=M.locked||!!saved.needsLogin;
+    const saving=M.sync.configuring;
+    $('#cloudEnabled').disabled=saving||M.locked||!!saved.needsLogin;
+    if(!saving)$('#cloudEnabled').checked=saved.enabled;
+    $('#cloudReview').disabled=saving;
+    if(!saved.account)$('#cloudServer').disabled=$('#cloudToken').disabled=saving;
     if(saved.needsLogin){
       $('#cloudEnabled').checked=false;
       $('#useAccount').textContent='重新登录';
@@ -4092,12 +4165,8 @@ window.Mobile = (() => {
     const toggle=$('#cloudEnabled'),server=$('#cloudServer'),token=$('#cloudToken');
     const saved=M.sync.settings, error=$('#cloudConfigError');
     toggle.checked=saved.enabled;
-    let busy=false;
     async function save(){
-      if(busy)return false;
-      busy=true;
       const message=await M.sync.configure({enabled:toggle.checked,serverUrl:server?.value,token:token?.value});
-      busy=false;
       if(!toggle.isConnected)return false;
       error.textContent=message;
       error.hidden=!message;
