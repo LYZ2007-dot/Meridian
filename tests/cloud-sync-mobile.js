@@ -428,7 +428,7 @@ async function accountScenarios(browser,mobile,engine,screenshots){
     await tap('#cloudExport');
     const backup=await fs.readFile(await (await download).path(),'utf8');
     assert.ok(!backup.includes(origin)&&!backup.includes(aID)&&!backup.includes(username)&&!/ms_[\w-]{43}/.test(backup));
-    assert.deepEqual(JSON.parse(backup),await data());
+    assert.deepEqual(JSON.parse(backup),P.wire(await data()));
     await tap('#cloudLater');
     await settings();
     await tap('#logout');await tap('#confirmOK');
@@ -525,7 +525,7 @@ async function accountScenarios(browser,mobile,engine,screenshots){
     assert.equal(await other.locator('#cloudEnabled').isChecked(),false);
     const bID=(await active()).profileKey;
     assert.notEqual(bID,aID);
-    assert.equal(await read('shiyu.planner.v2.'+bID),original);
+    assert.equal(await read('shiyu.planner.v2.'+bID),P.serialize(offline));
     assert.equal((await remote(b.token).sync()).rev,null);
     await page.evaluate(()=>window.releaseGet());
     await page.waitForFunction(()=>window.oldSignal.aborted);
@@ -730,7 +730,7 @@ async function verificationScenarios(browser,mobile){
       assert.deepEqual(await sessionRows(page),[]);
       assert.equal(await page.evaluate(()=>MobileProfiles.id),null);
       assert.deepEqual(await snapshot(),before);
-      assert.deepEqual(JSON.parse(before[0]),draft);
+      assert.deepEqual(JSON.parse(before[0]),P.wire(draft));
       console.log('PASS WS '+code+' with unresolved conflict requires two confirmations and preserves the account copy');
     }
     assert.deepEqual(errors,[]);
@@ -826,7 +826,7 @@ async function accountRaces(browser,mobile){
       await $('#profileNotice').filter({hasText:/本机已退出，远端注销未确认/}).waitFor();
       await detached();
       const saved=await page.evaluate(k=>[JSON.parse(localStorage.getItem(k)),JSON.parse(localStorage.getItem(k+'.cloud'))],accountKey);
-      assert.deepEqual(saved[0],copy);assert.equal(saved[1].enabled,false);assert.equal(saved[1].dirty,true);
+      assert.deepEqual(saved[0],P.wire(copy));assert.equal(saved[1].enabled,false);assert.equal(saved[1].dirty,true);
       await context.setOffline(false);
       await $('#cloudToken').waitFor();
       assert.deepEqual(await page.evaluate(()=>Mobile.data),offline);
@@ -996,7 +996,7 @@ async function legacyRaces(browser,mobile,origin){
     await page.evaluate(()=>window.finishB());
     await $('#cloudStatus[data-kind=ready]').waitFor();
     assert.deepEqual(await page.evaluate(()=>Mobile.data),planB);
-    assert.deepEqual((await config()).syncBase,planB);
+    assert.deepEqual((await config()).syncBase,P.wire(planB));
     assert.equal((await config()).remoteRev,'"rev-B"');
     const after=await page.evaluate(n=>calls.slice(n),before);
     assert.ok(after.some(call=>call.pathname==='/api/plan'));
@@ -1042,6 +1042,88 @@ async function lanPreview(browser,mobile){
   }finally{await context.close();}
 }
 
+async function collections(browser,mobile){
+  const {sized,mixed,legacy}=require('./helpers/v21-fixtures.cjs');
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'mv-phone-'));
+  const server=await createServer({token,assetsDir,dataDir:dir});
+  server.listen(0,'127.0.0.1');await once(server,'listening');
+  const origin='http://127.0.0.1:'+server.address().port;
+  let puts=0;
+  server.prependListener('request',req=>{if(req.method==='PUT')puts++;});
+  const pages=[];
+  async function open(){
+    const p=await browser.newPage(mobile);
+    pages.push(p);
+    p.setDefaultTimeout(10000);
+    await p.goto(origin);await p.waitForSelector('#app:not([inert])');
+    return p;
+  }
+  const enable=p=>p.evaluate(token=>Mobile.sync.configure({enabled:true,serverUrl:location.origin,token}),token);
+  const saved=p=>p.evaluate(key=>[key,key+'.previous',key+'.cloud'].map(k=>localStorage.getItem(k)),key);
+  const ready=p=>p.waitForFunction(()=>Mobile.sync.status.kind==='ready');
+  try{
+    const a=await open(),b=await open();
+    assert.ok(await a.evaluate(plan=>Mobile.change(plan),mixed()));
+    assert.equal(await enable(a),'');await ready(a);
+    assert.equal(await enable(b),'');await ready(b);
+    assert.deepEqual(await b.evaluate(()=>Mobile.data),P.validate(mixed()));
+    await b.evaluate(()=>{Mobile.state.tab='memos';Mobile.render();});
+    await b.click('[data-memo-id=current] [data-memo-notes]');
+    await b.fill('#memoNote','同卡的手机批注');
+    assert.ok(await a.evaluate(()=>{
+      const {plan}=Planner.addMemoAnnotation(Mobile.data,'current',{source:'user',text:'另一端的批注'});
+      return Mobile.change(Planner.updateMonthlyGoal(plan,'goal',{progress:'新的进度'}).plan);
+    }));
+    await b.waitForFunction(()=>Mobile.sync.status.kind==='pending');
+    assert.equal(await b.inputValue('#memoNote'),'同卡的手机批注');
+    await b.click('#sheetSave');
+    for(const p of [a,b]){
+      await p.waitForFunction(()=>Mobile.data.memos.find(m=>m.id==='current').annotations.length===4&&
+        Mobile.data.monthlyGoals[0].progress==='新的进度'&&Mobile.sync.status.kind==='ready');
+      const snapshot=await saved(p);
+      assert.deepEqual(JSON.parse(snapshot[0]),JSON.parse(snapshot[2]).syncBase);
+    }
+    await a.close();await b.close();
+    console.log('PASS two isolated phones sync monthly goals and concurrent annotations on the same memo');
+
+    const p=await open();await p.context().setOffline(true);
+    assert.equal(await enable(p),'');
+    const count=puts,change=bytes=>p.evaluate(plan=>Mobile.change(plan),sized(bytes));
+    for(const bytes of [P.MAX_SYNC_BYTES-1,P.MAX_SYNC_BYTES]){
+      assert.ok(await change(bytes));
+      assert.equal(Buffer.byteLength((await saved(p))[0]),bytes);
+    }
+    const before=await saved(p);
+    assert.equal(await change(P.MAX_SYNC_BYTES+1),false);
+    assert.ok((await p.innerText('#toast')).includes('2097153'));
+    assert.ok(JSON.stringify(before)===JSON.stringify(await saved(p)));
+    assert.equal(await p.evaluate(plan=>Mobile.sync.writePlan(Planner.serialize(plan),{backup:true,track(){}}),sized(P.MAX_SYNC_BYTES+1)),false);
+    assert.ok(JSON.stringify(before)===JSON.stringify(await saved(p)));
+    assert.equal(puts,count);
+    assert.equal(await p.evaluate(token=>Mobile.sync.configure({enabled:false,serverUrl:location.origin,token}),token),'');
+    assert.ok(await change(P.MAX_SYNC_BYTES+1));
+    assert.match(await enable(p),/2 MiB/);
+    assert.equal(await p.evaluate(()=>Mobile.sync.enabled),false);
+    await p.close();
+    console.log('PASS 2097151 / 2097152 / 2097153 byte UTF-8 writes, lock recheck, offline opt-out and enable guard');
+
+    const cold=await open();
+    await cold.evaluate(({key,plan})=>{
+      localStorage.setItem(key,JSON.stringify(plan));
+      localStorage.setItem(key+'.cloud',JSON.stringify({enabled:false,dirty:false,syncBase:plan,remoteRev:'"old"',
+        lastError:'',conflict:null,lastSyncedAt:null,token:'',serverUrl:''}));
+    },{key,plan:legacy()});
+    const raw=await saved(cold);await cold.reload();await cold.waitForSelector('#app:not([inert])');
+    assert.deepEqual(await saved(cold),raw);
+    assert.deepEqual(await cold.evaluate(()=>Mobile.data),P.initial());
+    assert.ok(await cold.evaluate(()=>Mobile.change({...Mobile.data,zoom:84})));
+    assert.deepEqual(JSON.parse((await saved(cold))[2]).syncBase,legacy());
+    console.log('PASS legacy wire baselines and original plan bytes survive cold load without empty arrays');
+  }finally{
+    for(const page of pages)if(!page.isClosed())await page.close();
+    server.close();server.closeAllConnections();await fs.rm(dir,{recursive:true,force:true});
+  }
+}
 async function run(){
   const dir=await fs.mkdtemp(path.join(os.tmpdir(),'meridian-mobile-sync-'));
   const screenshots=process.env.SHIYU_TEST||dir;
@@ -1063,6 +1145,7 @@ async function run(){
     browser=engine==='webkit'?await webkit.launch():await chromium.launch({channel:engine});
     const mobile={...devices['iPhone 13'],viewport:{width:390,height:844},deviceScaleFactor:1,
       locale:'zh-CN',timezoneId:'Asia/Shanghai',acceptDownloads:true};
+    await collections(browser,mobile);
     await lanPreview(browser,mobile);
     await legacyRaces(browser,mobile,origin);
     await accountRaces(browser,mobile);
@@ -1091,7 +1174,7 @@ async function run(){
       const res=await fetch(origin+'/api/plan',{method:'PUT',headers:{
         Authorization:'Bearer '+token,'Content-Type':'application/json',
         ...(rev?{'If-Match':rev}:{'If-None-Match':'*'})
-      },body:JSON.stringify(raw?plan:P.validate(plan))});
+      },body:raw?JSON.stringify(plan):P.serialize(P.validate(plan))});
       assert.equal(res.status,200);
       return res.headers.get('ETag');
     };
@@ -1390,7 +1473,7 @@ async function run(){
     assert.equal((await remote()).rev,changedRev);
     await newcomer.locator('#cloudKeepLocal').tap();
     await newcomer.locator('#cloudConflict[open]').waitFor({state:'hidden'});
-    assert.deepEqual((await remote()).plan,newcomerPlan);
+    assert.deepEqual((await remote()).plan,P.wire(newcomerPlan));
     await second.close();
     console.log('PASS first-bind divergence protects local data and overwrite requires the exact confirmed revision');
 
@@ -1432,6 +1515,7 @@ async function run(){
     const incompatibleRev=await put(future,lastGood.rev,{raw:true});
     await conflict();
     await page.getByText(/此版本无法读取/).waitFor();
+    assert.ok(await $('#cloudKeepLocal').isDisabled());
     await $('#cloudUseRemote').tap();
     await page.getByText('请更新 Meridian 后再采用这份云端日程。').waitFor();
     assert.deepEqual(await remote(),{plan:future,rev:incompatibleRev});

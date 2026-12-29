@@ -4,7 +4,7 @@
   const option=(key,value,name)=>`<option value="${key}" ${key===value?'selected':''}>${esc(name)}</option>`;
   const row=(action,label,glyph,disabled=false)=>`<button type="button" data-action="${action}" ${disabled?'disabled':''}>${icon(glyph)}<span>${label}</span>${icon('ChevronRight',17)}</button>`;
   const pref=(title,key,dict)=>`<label><span>${title}</span><select aria-label="${title}" data-pref="${key}">${Object.entries(dict).map(([k,v])=>option(k,String(key==='doneStyle'?P.doneStyle(M.data):M.data[key]),v)).join('')}</select></label>`;
-  const localCount=()=>`本机数据 · ${M.data.tasks.length} 件事项${M.data.markers?.length?' · '+M.data.markers.length+' 个时间点':''}`;
+  const localCount=()=>`本机数据 · ${M.data.tasks.length} 件事项 · ${M.data.monthlyGoals.length} 个月计划 · ${M.data.memos.length} 条随心记${M.data.markers?.length?' · '+M.data.markers.length+' 个时间点':''}`;
 
   function cloudSettings(){
     const {account,username,emailVerified,needsLogin}=M.sync.settings;
@@ -101,11 +101,13 @@
     $('[data-action="academic"] span').textContent='校历学期设置（'+calendar.terms.length+'）';
     $('[data-action="undo"]').disabled=!M.canUndo;
     $('#settingsPlanCount').textContent=localCount();
+    $('#planCapacity').innerHTML=M.capacity();
   }
   function settings(){
     const cal=AcademicWeeks.resolveCalendar(M.data);
     const version=$('meta[name="meridian-version"]')?.content;
-    const form=sheet({title:'设置与备份',action:'',allowSync:true,html:`
+    const settingsLife=new AbortController();
+    const form=sheet({title:'设置与备份',action:'',allowSync:true,onCancel:()=>M.leaveAISettings?.(),onClose:()=>{settingsLife.abort();M.closeAISettings?.();},html:`
       ${M.webApp ? `<section class="web-settings">
         <p class="web-status" id="webStatus" role="status"></p>
         ${M.webApp.standalone ? '' : `<p>${M.webApp.steps}。</p>
@@ -113,6 +115,10 @@
         <button type="button" data-action="retryOffline" hidden>重新检查离线状态</button>
       </section>` : ''}
       ${M.sync?cloudSettings():''}
+      <details id="aiSettings" class="mv-box mv-form"><summary>AI 洞察接口（可选）</summary>
+        <p>不用填密钥，随心记里可以直接复制提示词、粘贴回复。</p>
+        <div id="aiConfig"></div>
+      </details>
       <p class="menu-label">我的手帐</p>
       <div class="menu">
         ${row('groups','编辑分组','NotebookTabs',M.locked)}
@@ -127,6 +133,7 @@
         <label><span>显示校历周数</span><input type="checkbox" id="academicEnabled" ${cal.enabled?'checked':''}></label>
         ${row('academic','校历学期设置（'+cal.terms.length+'）','CalendarRange',M.locked)}
       </div>
+      <div id="planCapacity">${M.capacity()}</div><p class="menu-note">归档仍占容量。转为事项会保留原记录，增加用量。</p>
       <p id="settingsPlanCount" class="menu-label">${localCount()}</p>
       <div class="menu">
         ${row('export','导出 JSON 备份','Download',M.locked)}
@@ -137,6 +144,13 @@
         '日程会自动保存到'+(native?'这台 iPhone 的应用中':M.webApp?.standalone?'当前主屏幕 App':'当前浏览器')+'。可通过 JSON 备份和电脑版互相转移，导入将替换现有数据。'}</p>
       <p class="menu-note">每天从 06:00 开始，到次日 06:00 结束。时间到了，未标记的事项仍会保留。</p>
       <p class="settings-version">Meridian${version?' v'+esc(version):''}</p>`});
+    M.bindAISettings();
+    // Leaving this single sheet for another form must not discard edited settings.
+    $('#sheetBody').addEventListener('click',function guard(e){
+      if(!$('#aiSettings'))return;
+      if(e.target.closest('#aiSettings')||!M.aiDraft()||!e.target.closest('button'))return;
+      e.stopImmediatePropagation();e.preventDefault();toast('请先保存接口设置或取消编辑。');
+    },{capture:true,signal:settingsLife.signal});
     M.webApp?.refresh();
     if(M.sync)wireCloudSettings();
     for(const field of form.querySelectorAll('[data-pref],#showOverdue')){
@@ -175,7 +189,7 @@
     };
   }
   async function exportFile(){
-    const value=JSON.stringify(M.data);
+    const value=P.serialize(M.data);
     try{
       if(native){
         if(await native.postMessage({action:'export',value}))toast('备份已导出');
@@ -201,7 +215,7 @@
     catch(e){toast(e instanceof SyntaxError?'无法识别这份 JSON 备份，原数据未变':e.message);return;}
     const markerNote=plan.markers?.length?'、'+plan.markers.length+' 个时间点':'';
     if(!await M.confirm(previous?'恢复上一版？':'导入备份？',
-      '将用备份中的 '+plan.tasks.length+' 件事项'+markerNote+'和 '+plan.groups.length+' 个分组替换本机现有数据。',previous?'恢复':'替换并导入'))return;
+      '将用备份中的 '+plan.tasks.length+' 件事项'+markerNote+'、'+plan.monthlyGoals.length+' 个月计划、'+plan.memos.length+' 条随心记和 '+plan.groups.length+' 个分组替换本机现有数据。预计 '+P.planBytes(plan)+' 字节。',previous?'恢复':'替换并导入'))return;
     if(await M.change(plan,previous?'已恢复上一版':'已导入备份',{restore:true})){
       S.folded.clear();S.query='';S.filter='any';
       close();M.render(true);
@@ -238,6 +252,8 @@
     let id=0;while(M.groups.has(id))id++;
     const g=original||{id,name:'',tone:0,icon:'BookOpen'};
     const count=M.data.tasks.filter(t=>t.color===g.id).length;
+    const goals=M.data.monthlyGoals.filter(goal=>goal.groupId===g.id).length;
+    const transfer=count+goals;
     const removable=original&&list.length>1;
     const back=()=>{manageGroups();return false;};
     const form=sheet({title:original?'修改分组':'新增分组',onCancel:back,
@@ -249,7 +265,7 @@
       <p class="menu-label">图标</p><div class="palette symbols">
       ${Object.entries(P.groupSymbols).map(([k,v])=>`<label><input type="radio" name="symbol" value="${k}" aria-label="${v}" ${k===g.icon?'checked':''}><span>${icon(k,22)}</span></label>`).join('')}</div>
       ${removable?`<div class="menu delete-group">
-        ${count?`<label><span>将 ${count} 件事项移到</span><select id="destination" aria-label="接收事项的分组"><option value="">请选择</option>
+        ${transfer?`<label><span>将 ${count} 件事项、${goals} 个月计划移到</span><select id="destination" aria-label="接收事项的分组"><option value="">请选择</option>
           ${list.filter(t=>t!==g).map(t=>option(t.id,-1,t.name)).join('')}</select></label>`:''}
         ${row('deleteGroup','删除分组','Trash2')}</div>`:''}`,
       onSubmit:async f=>{
@@ -262,8 +278,8 @@
     if(!original)$('#groupName').focus();
     if(removable)form.querySelector('[data-action="deleteGroup"]').onclick=async()=>{
       const destination=$('#destination')?.value;
-      if(count&&!destination){toast('请选择接收事项的分组');return;}
-      if(await M.confirm('删除「'+g.name+'」？',count?'事项将转到「'+M.groups.get(+destination).name+'」，排期和进度都会保留。':'该分组中没有事项。','删除')){
+      if(transfer&&!destination){toast('请选择接收事项的分组');return;}
+      if(await M.confirm('删除「'+g.name+'」？',transfer?count+' 件事项和 '+goals+' 个月计划将转到「'+M.groups.get(+destination).name+'」，排期和进度都会保留。':'该分组中没有事项。','删除')){
         if(await M.change(P.removeGroup(M.data,g.id,+destination))){
           S.folded.delete(g.id);back();
         }

@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; manifest-src 'self'; worker-src 'self'; connect-src 'self' https: wss: ws://127.0.0.1:* ws://localhost:*; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; manifest-src 'self'; worker-src 'self'; connect-src 'self' https: wss: ws://127.0.0.1:* ws://localhost:* http://localhost:* http://127.0.0.1:*; base-uri 'none'; form-action 'none'">
 <meta name="theme-color" content="#faf7ef">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -37,8 +37,8 @@
     <main id="view"></main>
     <nav id="nav" aria-label="主要功能">
       <button data-tab="agenda">日程</button>
-      <button data-tab="tasks">待办</button>
-      <button data-tab="all">全部</button>
+      <button data-tab="month">月视图</button>
+      <button data-tab="memos">随心记</button>
       <button id="add" aria-label="新建事项"></button>
     </nav>
   </div>

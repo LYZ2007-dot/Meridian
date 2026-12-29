@@ -1,0 +1,93 @@
+/* Shared controls for the two full-width views and their single sheet. */
+.mv-schedule,.mv-segment{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));padding:2px;background:var(--surface);border-radius:14px}
+.mv-schedule{margin:3px var(--gutter) 6px;border:1px solid var(--line)}
+.mv-schedule button,.mv-segment button,.mv-line button,.mv-row button,.mv-form button,.mv-box button,#mvMemos button{
+  color:var(--accent);border-radius:11px;font-size:14px;min-height:44px;min-width:44px;max-width:100%;overflow-wrap:anywhere;padding:5px 8px
+}
+.mv-schedule button,.mv-segment button{color:var(--muted)}
+.mv-schedule button[aria-current],.mv-segment button[aria-pressed=true],.mv-row button[aria-pressed=true],#mvMemos button[aria-pressed=true]{color:var(--accent);background:var(--tint);font-weight:650}
+.mv-schedule svg{margin-right:3px;vertical-align:-3px}
+.mv-line,.mv-row{display:flex;align-items:center;gap:6px;min-width:0}
+.mv-line>:first-child{margin-right:auto}
+.mv-row{flex-wrap:wrap}
+.mv-box,.mv-form,#mvMonth,#mvMemos{min-width:0;overflow-wrap:anywhere}
+.mv-box{padding:13px 15px;margin:10px 0 14px;background:var(--surface);border:1px solid var(--line);border-radius:17px}
+.mv-form label{display:block;color:var(--muted);margin-bottom:10px;font-size:14px}
+.mv-form :is(input:not([type=checkbox]),select,textarea),#mvMemos input{
+  display:block;width:100%;min-height:44px;min-width:0;max-width:100%;margin-top:4px;padding:9px;
+  color:var(--ink);background:var(--surface);border:1px solid var(--line);border-radius:10px
+}
+.mv-form textarea{resize:vertical;line-height:1.65}
+.mv-form input[type=checkbox]{width:20px;height:20px;accent-color:var(--green);vertical-align:middle}
+.mv-form label:has(input[type=checkbox]){min-height:44px;padding-block:10px;margin-bottom:0}
+.mv-form p,.mv-sub,.mv-capacity,.mv-box small,#mvFocus,.mv-empty{color:var(--muted);font-size:13px;line-height:1.6}
+.mv-capacity{padding:7px 0}
+.mv-capacity[data-warning=提醒]{color:var(--accent)}
+.mv-capacity[data-warning=紧张],.mv-box button.mv-delete,.mv-form button.mv-delete{color:var(--danger);font-weight:650}
+.mv-form summary,.mv-box summary,#mvMemos summary{cursor:pointer;min-height:44px;padding:11px 0;color:var(--accent);font-size:14px}
+.mv-empty{text-align:center;padding:18px 0}
+.mv-text{white-space:pre-wrap;overflow-wrap:anywhere;min-width:0;line-height:1.7}
+.mv-box button.mv-primary,.mv-form button.mv-primary,#mvMemos button.mv-primary{background:var(--green);color:var(--surface);padding:8px 15px;font-weight:600}
+#toast button+button{margin-left:15px}
+.mv-month-head{padding:0 var(--gutter) 8px;gap:0}
+.mv-month-head h1{font-size:22px}
+#app[data-main-view=month] #view{padding-inline:clamp(8px,calc(8vw - 18px),22px)}
+#mvMonth h2{font-size:19px}
+[data-month-day] .mv-mark,.mv-deadline{background:color-mix(in srgb,var(--surface) 75%,transparent);border-radius:4px}
+.mv-totals{font-size:14px;line-height:1.65;margin:10px 3px 3px}
+.mv-legend{display:flex;flex-wrap:wrap;gap:5px 10px;font-size:12px;justify-content:center;color:var(--muted);margin-top:9px}
+.mv-legend i{display:inline-block;width:12px;height:12px;border-radius:3px;vertical-align:-1px;margin-right:3px}
+:is(#mvMonth,#mvMemos) [data-level]{background:color-mix(in srgb,var(--heat,var(--green)) var(--level,0%),var(--surface))}
+[data-level="1"]{--level:12%}
+[data-level="2"]{--level:25%}
+[data-level="3"]{--level:43%}
+[data-level="4"]{--level:65%}
+.mv-calendar{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:3px 2px;text-align:center;margin:13px 0 7px}
+.mv-calendar>span,.mv-calendar>small{font-size:12px;color:var(--muted)}
+.mv-calendar>small{grid-column:1/-1;text-align:left;margin:2px 0}
+.mv-calendar button{min-height:50px;border-radius:9px;padding-block:4px;line-height:1.2}
+.mv-calendar button[data-outside=true]{color:var(--muted)}
+.mv-calendar strong{display:inline-grid;place-items:center;width:24px;height:24px;font-size:15px;font-weight:550}
+.mv-calendar [aria-current] strong{border-radius:50%;outline:2px solid var(--accent);outline-offset:-1px}
+.mv-calendar button small{display:block;font-size:11px;margin-top:2px}
+.mv-calendar .mv-mark,.mv-deadline{color:var(--danger);font-weight:600}
+.mv-deadline{font-size:10px;display:inline-block}
+#mvFocus{padding:10px 4px;border-bottom:1px solid var(--line);margin:0 0 13px}
+#mvFocus p{border-left:3px solid;padding-left:6px;margin-top:5px;color:var(--ink)}
+.mv-goal{border-left:4px solid var(--group-color);padding:6px 10px}
+.mv-goal .mv-line{gap:0}
+.mv-goal [data-month-done]{color:var(--group-color)}
+.mv-goal [data-month-edit]{flex:1;color:var(--ink);font-weight:650;font-size:17px;text-align:left}
+.mv-goal small{display:block;margin-bottom:5px}
+.mv-goal .mv-text{font-size:15px}
+.mv-goal .mv-row{justify-content:space-between;border-top:1px solid var(--line);margin-top:8px}
+@media(max-height:450px){
+  #app[data-main-view=agenda] .academic-bar{margin-block:0}
+  #app[data-main-view=agenda] #top{max-height:53%;overflow-y:auto}
+  #app[data-main-view=agenda] .mv-schedule{margin-block:0}
+  #app[data-main-view=agenda] .mast .brand{display:none}
+  #app[data-main-view=agenda] .mv-schedule{position:absolute;top:var(--top);left:env(safe-area-inset-left);width:min(44%,310px);height:44px;padding:0;margin-left:6px}
+  #app[data-main-view=agenda] .mv-schedule svg{display:none}
+  #app[data-main-view=agenda] .mv-schedule button{padding-inline:1px}
+  #app[data-main-view=agenda] #tools>button{font-size:13px;padding-inline:1px}
+  #app[data-main-view=agenda] #top:has(#search:focus) .heading{display:none}
+}
+@media(prefers-color-scheme:dark){
+  #app:is([data-main-view=month],[data-main-view=memos]),#nav,.mv-schedule,#sheetForm:has(.mv-form),#prompt{
+    color-scheme:dark;--paper:#211f1d;--surface:#2e2a27;--line:#554d45;--ink:#fff8ef;--muted:#c8bbad;
+    --accent:#ffb798;--tint:#543929;--danger:#ffa99e;--green:#90d4af;--heat:#448566;color:var(--ink);background-color:var(--paper)
+  }
+  #nav #add{color:var(--paper)}
+  #prompt{background-color:#0007}
+}
+@media(max-width:350px){
+  .brand{font-size:19px;gap:3px}
+  .mast{padding-left:10px}
+  .brand svg{width:26px}
+  #tools>button{padding-inline:5px;font-size:14px}
+  .mv-month-head{padding-inline:10px}
+  .mv-schedule button{padding-inline:3px}
+}
+@media(max-height:560px){
+  #nav [data-tab],#add{min-height:44px;min-width:44px}
+}

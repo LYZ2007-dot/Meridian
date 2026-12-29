@@ -8,10 +8,11 @@ const iosWeb = path.join(__dirname,'ios/Zhaomu/Web');
 const dir = process.argv[2]?path.resolve(process.argv[2]):iosWeb;
 const read = name => fs.readFileSync(path.join(__dirname,name),'utf8');
 const join = names => names.map(read).join('\n');
-const css = join(['mobile/app.css','mobile/agenda.css','mobile/lists.css','mobile/editor.css','mobile/cloud.css']);
-const js = join(['src/icons.js','src/academic-weeks.js','src/model.js','src/desktop-sync.js','src/cloud-sync.js',
-  'src/festivals.js','mobile/profiles.js','mobile/core.js','mobile/cloud.js','mobile/agenda.js','mobile/lists.js',
-  'mobile/account-ui.js','mobile/settings.js','mobile/editor.js','mobile/app.js']);
+const css = join(['mobile/app.css','mobile/agenda.css','mobile/lists.css','mobile/editor.css','mobile/cloud.css','mobile/month.css','mobile/memos.css']);
+const js = join(['src/icons.js','src/academic-weeks.js','src/memo-utils.js','src/model.js','src/festivals.js',
+  'src/month-utils.js','src/ai-prompts.js','src/desktop-sync.js','src/cloud-sync.js',
+  'mobile/profiles.js','mobile/core.js','mobile/cloud.js','mobile/agenda.js','mobile/lists.js',
+  'mobile/account-ui.js','mobile/ai.js','mobile/settings.js','mobile/editor.js','mobile/month.js','mobile/memos.js','mobile/app.js']);
 const html = read('mobile/index.html')
   .replace('/*STYLES*/',()=>css)
   .replace('/*SCRIPTS*/',()=>js)

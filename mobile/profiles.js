@@ -99,8 +99,9 @@ const MobileProfiles=(()=>{
     const source=localStorage.getItem(root);
     if(!source)return null;
     const plan=DesktopSync.parse(source);
-    if(new TextEncoder().encode(source).length>2097152)throw fail('payload_too_large');
-    return {source,count:plan.tasks.length,summary:(await digest(source)).slice(0,12)};
+    if(new TextEncoder().encode(source).length>Planner.MAX_SYNC_BYTES||Planner.planBytes(plan)>Planner.MAX_SYNC_BYTES)throw fail('payload_too_large');
+    return {source,count:plan.tasks.length,goals:plan.monthlyGoals.length,memos:plan.memos.length,
+      notes:plan.memos.reduce((sum,m)=>sum+m.annotations.length,0),summary:(await digest(source)).slice(0,12)};
   }
   function activate({set,store},session,preview,copy,config){
     const target=session?.profileKey??null;
@@ -110,8 +111,8 @@ const MobileProfiles=(()=>{
       if(!DesktopSync.same(snapshot(target),preview))throw fail('state_changed');
       if(copy&&(preview.some(v=>v!==null)||localStorage.getItem(root)!==copy.source))throw fail('state_changed');
       store.put(session);
-      set(name+'.cloud',JSON.stringify({...config,enabled:false,needsLogin:false,sessionEpoch:next.profileEpoch}));
-      if(preview[0]===null)set(name,copy?.source??JSON.stringify(Planner.initial()));
+      set(name+'.cloud',JSON.stringify({...config,syncBase:config.syncBase&&Planner.wire(config.syncBase),enabled:false,needsLogin:false,sessionEpoch:next.profileEpoch}));
+      if(preview[0]===null)set(name,Planner.serialize(copy?DesktopSync.parse(copy.source):Planner.initial()));
     }
     if(id&&id!==target)store.delete(id);
     if(!id||!target){

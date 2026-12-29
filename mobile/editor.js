@@ -169,6 +169,7 @@
         ${scheduleHTML(context)}
 
         ${groupOnly ? '' : detailsHTML(context)}
+        <div id="editorCapacity">${M.capacity()}</div>
         <button type="button" class="te-block te-action" id="saveAndContinue">${icon('CalendarPlus',18)}保存并续排</button>
         ${!continueTask && (source || t.start) ? `<button type="button" class="te-block te-action" id="cancelOccurrence">${icon('CalendarOff',18)}${groupOnly ? '取消整组的这次安排' : '只取消这次安排'}</button>` : ''}
         ${id && !continueTask ? `<button type="button" class="te-block te-action te-alert" id="delete">${icon('Trash2',18)}删除整个事项</button>` : ''}
@@ -562,7 +563,11 @@
       html: taskSheetHTML(context)
     });
     const fields = taskFields(form,context);
-    const update = () => refreshTask(context,fields);
+    const size = fields.$('editorCapacity');
+    const estimate = () => M.estimate(size, () => P.validate(arrangeDraft(context, fields,
+      fields.$('titleField')?.value.trim(), fields.range())));
+    const update = () => {refreshTask(context,fields);estimate();};
+    form.querySelector('.task-editor').addEventListener('input', estimate);
     bindSchedule(context,fields,update);
     if (!groupOnly) bindTaskDetails(context,fields,update);
     bindMembers(context,fields,update);
@@ -613,6 +618,7 @@
           </div>
           <p class="te-hint">仅在时间表上用半透明横线标出，不进入待办，也不占用日程时段。</p>
         </div>
+        <div id="editorCapacity">${M.capacity()}</div>
         ${existing ? `<button type="button" class="te-block te-action te-alert" id="deleteMarker">${icon('Trash2',18)}删除时间点</button>` : ''}
       </div>`
     });
@@ -633,7 +639,13 @@
       $('markerNightHint').hidden = !night;
       if (night) $('markerNightHint').textContent = '凌晨时刻将显示在 ' + M.pretty(P.columnDate(d + 'T' + clk)) + ' 列的 24:00 下方';
     }
-    form.querySelector('.task-editor').oninput = () => { dirty = true; refresh(); };
+    const markerId = existing?.id || P.id();
+    form.querySelector('.task-editor').oninput = () => {
+      dirty = true; refresh();
+      M.estimate($('editorCapacity'), () => P.validate(P.putMarker(plan, {
+        id:markerId,title:titleField.value.trim(),at:dateField.value+'T'+timeField.value,color:selectedColor
+      })));
+    };
     for (const radio of all('[name=markerColor]')) radio.onchange = () => {
       selectedColor = radio.value;
       customInput.value = selectedColor;
@@ -660,7 +672,7 @@
       if (!title) { titleField.focus(); return M.toast('请填写时间点名称'); }
       const d = dateField.value, clk = timeField.value;
       if (!P.validDate(d) || !clk) { dateField.focus(); return M.toast('请填写有效日期和时刻'); }
-      const marker = {id: existing ? existing.id : P.id(), title, at: d + 'T' + clk, color: selectedColor};
+      const marker = {id:markerId, title, at: d + 'T' + clk, color: selectedColor};
       busy = true;
       try {
         if (!await M.change(P.putMarker(plan, marker), existing ? '已更新时间点' : '已添加时间点')) return;
