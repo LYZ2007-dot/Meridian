@@ -129,6 +129,10 @@ namespace Shiyu{
       form.WindowState=FormWindowState.Normal;
     }
     internal static async Task Run(WebView2 web,PlanStore storage) {
+      if(Environment.GetCommandLineArgs()[2]=="ai"){
+        await AiHostTests.Run(web,storage.files);
+        return;
+      }
       if(Environment.GetCommandLineArgs()[2]=="v2-e2e"){
         await SyncTests.CrossDevice((PlannerWindow)web.FindForm());
         return;
@@ -173,6 +177,7 @@ namespace Shiyu{
         File.WriteAllText(Program.Result,"PASS: native restart preserved location, deadline, highlights, outcomes and linked sessions");
         return;
       }
+      AiHostTests.CheckLocal();
       CheckProfilePublication();
       string result=await web.ExecuteScriptAsync(@"(()=>{try {
         if(!nativeStore||saveFailure)return 'storage: '+saveFailure;

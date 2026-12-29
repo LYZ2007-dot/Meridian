@@ -11,8 +11,8 @@ function confirmAction(title, text, label, action){
 function deleteEntireTask(t){
   const count=Planner.placements(t,sessionsFor(t)).length;
   const message=count?'将删除「'+t.title+'」和它的全部 '+count+' 次安排及进度。其他事项会保留。':'将从清单删除「'+t.title+'」。';
-  confirmAction('删除整个事项？',message,'删除整个事项',()=>{
-    if(change(Planner.removeTask(data,t.id),'已删除「'+t.title+'」及全部安排'))editor.close();
+  confirmAction('删除整个事项？',message,'删除整个事项',async()=>{
+    if(await change(Planner.removeTask(data,t.id),'已删除「'+t.title+'」及全部安排'))editor.close();
   });
 }
 function cancelOccurrence(source,taskId,fromEditor=false){
@@ -20,9 +20,9 @@ function cancelOccurrence(source,taskId,fromEditor=false){
   const entries=(source?.items||[]).filter(i=>!task||i.taskId===taskId);
   const notes=entries.some(i=>i.progress);
   const label=task?'「'+task.title+'」':'这一组 '+entries.length+' 项';
-  function apply(){
+  async function apply(){
     if(task)folded.delete(task.color);
-    if(change(Planner.cancelPlacement(data,source,taskId),'已取消'+label+'的本次安排')&&fromEditor)editor.close();
+    if(await change(Planner.cancelPlacement(data,source,taskId),'已取消'+label+'的本次安排')&&fromEditor)editor.close();
   }
   if(!fromEditor&&!notes&&task){apply();return;}
   const ordinaryDay=Planner.isPlainSession(task,source);
@@ -163,6 +163,7 @@ function taskEditorHTML({task,t,source,linked,progress,initialOutcome,a,b,initEx
         ${Object.entries(marks).map(([key,label])=>`<label><input type="radio" name="outcome" value="${key}" ${initialOutcome===key?'checked':''}><span>${icon(markIcons[key],15)}${label}</span></label>`).join('')}
       </div>
     </div>
+    <div data-mv-size></div>
     <div class="actions">
       ${task?`<button type="button" class="icon-btn danger" title="${linked?'取消本次安排或删除整个事项':'删除事项'}" id="delete">${icon('Trash2')}</button>`:''}
       <button type="button" id="saveAndContinue" hidden>保存并续排</button>
@@ -273,6 +274,8 @@ function bindEditorSchedule({t,source,sourceItem,a,initMode},form){
 function bindEditorActions({task,t,source,sourceItem,linked},form,fields){
   const {readTask,readRange,extending,undatedHours,isScheduled}=fields;
   const note=$('#taskProgress');
+  watchCapacity(form,()=>Planner.validate(Planner.arrangeTask(data,readTask(),source,readRange(),extending(),
+    note.value,extending()?form.elements.outcome.value:undefined)));
   $('#newSession').onclick=()=>{
     const title=$('#titleField');
     title.required=!!task;
@@ -289,7 +292,7 @@ function bindEditorActions({task,t,source,sourceItem,linked},form,fields){
     const items=source?source.items.map(i=>i.taskId===t.id?current:i):result.title?[current]:[];
     openSession({id:source?.id,title:source?.title,...readRange(),items},form);
   };
-  if($('#completeWholeTask'))$('#completeWholeTask').onclick=()=>{
+  if($('#completeWholeTask'))$('#completeWholeTask').onclick=async()=>{
     const title=$('#titleField').value.trim();
     if(!title){$('#titleField').setCustomValidity('请填写事项名称');$('#titleField').reportValidity();return;}
     if(!form.reportValidity())return;
@@ -298,21 +301,21 @@ function bindEditorActions({task,t,source,sourceItem,linked},form,fields){
     const preserveMark=Planner.preservedMark(sourceItem,chosen);
     const arranged=Planner.arrangeTask(data,withOutcome(result,'unmarked'),source,range,extending(),note.value,preserveMark);
     const next=setTaskOutcome(arranged,t.id,'done');
-    if(!change(next,'整项已标记为「已完成」'))return;
+    if(!await change(next,'整项已标记为「已完成」'))return;
     editor.close();
   };
   if(task)$('#delete').onclick=()=>linked?cancelOccurrence(source,t.id,true):deleteEntireTask(t);
   $('#titleField').oninput=()=>$('#titleField').setCustomValidity('');
   form.onsubmit=e=>{e.preventDefault();saveTask(false);};
   $('#saveAndContinue').onclick=()=>{if(form.reportValidity())saveTask(true);};
-  function saveTask(continueLater){
+  async function saveTask(continueLater){
     const title=$('#titleField').value.trim();
     if(!title){$('#titleField').setCustomValidity('请填写事项名称');$('#titleField').reportValidity();return;}
     const result=readTask(),range=readRange();
     const chosen=form.elements.outcome.value;
     const next=Planner.arrangeTask(data,result,source,range,extending(),note.value,extending()?chosen:undefined);
     const savedMsg=undatedHours()?'已放到 '+pretty(range.day)+' · 当天':isScheduled()?'已保存时间安排':'已保存到「'+groupAt(result.color).name+'」';
-    if(!change(next,savedMsg))return;
+    if(!await change(next,savedMsg))return;
     const saved=byId(t.id);
     if(continueLater&&saved&&outcome(saved)==='unmarked'){openFollowing(range,[{taskId:t.id}]);return;}
     editor.close();
@@ -404,18 +407,18 @@ function openMarkerEditor(marker=null,atTime=null,allowSwitch=false,initialTitle
     if(draft){$('#titleField').value=draft;$('#titleField').setSelectionRange(draft.length,draft.length);}
   };
   if(marker)$('#deleteMarker').onclick=()=>{
-    confirmAction('删除时间点？','将删除时间点「'+marker.title+'」。','删除',()=>{
-      if(change(Planner.removeMarker(data,marker.id),'已删除时间点'))editor.close();
+    confirmAction('删除时间点？','将删除时间点「'+marker.title+'」。','删除',async()=>{
+      if(await change(Planner.removeMarker(data,marker.id),'已删除时间点'))editor.close();
     });
   };
-  form.onsubmit=e=>{
+  form.onsubmit=async e=>{
     e.preventDefault();
     const title=titleField.value.trim();
     if(!title){titleField.setCustomValidity('请填写时间点名称');titleField.reportValidity();return;}
     const d=dateField.value, clk=timeField.value;
     if(!validDate(d)||!clk)return;
     const nextMarker={id:m.id,title,at:d+'T'+clk,color:selectedColor};
-    if(!change(Planner.putMarker(data,nextMarker),marker?'已更新时间点':'已添加时间点'))return;
+    if(!await change(Planner.putMarker(data,nextMarker),marker?'已更新时间点':'已添加时间点'))return;
     editor.close();
     showMarker(nextMarker);
   };
@@ -479,4 +482,86 @@ function renderLibrary(){
     ${t.done?'<span class="done-badge">已完成</span>':t.incomplete?'<span class="incomplete-badge">没完成</span>':''}
     ${locate(t)}
     </article>`).join('')||'<p class="empty-results">没有符合条件的事项</p>';
+}
+
+
+const overSync=text=>new TextEncoder().encode(text).length>Planner.MAX_SYNC_BYTES;
+const planCounts=plan=>`${plan.tasks.length} 条事项、${plan.monthlyGoals.length} 条月计划、${plan.memos.length} 条随心记和 ${plan.memos.reduce((n,m)=>n+m.annotations.length,0)} 条批注`;
+function capacity(plan=data){
+  const n=Planner.planBytes(plan),percent=n*100/Planner.MAX_SYNC_BYTES;
+  const warning=percent>=95?'danger':percent>=80?'warning':'';
+  return `<small class="mv-capacity ${warning}">${plan===data?'当前':'预计'} ${n.toLocaleString()} 字节 · 同步容量 ${percent.toFixed(1)}% ${n>20971520?'超过跨端导入上限':percent>100?'超过 2 MiB，仅可离线保存':percent>=95?'即将用尽，请先备份精简':percent>=80?'容量紧张':''}</small>`;
+}
+// Delay the full UTF-8 calculation until typing pauses. Actual writes always recheck.
+function watchCapacity(root,project){
+  let timer;
+  const out=$('[data-mv-size]',root);
+  out.innerHTML=capacity();
+  const update=()=>{
+    clearTimeout(timer);
+    timer=setTimeout(()=>{
+      if(!out.isConnected)return;
+      try{out.innerHTML=capacity(project());}catch{out.innerHTML=capacity();}
+    },320);
+  };
+  root.addEventListener('input',update);
+  return update;
+}
+function viewError(message){
+  const out=$$('dialog[open] [data-mv-error]').at(-1);
+  if(!out){toast(message,false,7000);return;}
+  out.textContent=message;
+  out.scrollIntoView({block:'nearest'});
+}
+function mvDialog(title,content,kind=''){
+  const box=document.createElement('dialog'),origin=document.activeElement;
+  box.className='mv-dialog '+kind;
+  box.setAttribute('aria-label',title);
+  box.innerHTML=titleBar(esc(title))+content+'<div class="danger" role="alert" data-mv-error></div>';
+  document.body.append(box);
+  box.onclose=()=>{
+    box.remove();
+    if(origin?.isConnected&&!origin.closest('[hidden]'))origin.focus({preventScroll:true});
+  };
+  box.showModal();
+  return box;
+}
+function mvSave(project,message,check){
+  try{return change(project(),message,true,false,check);}
+  catch(e){viewError(e.message);return false;}
+}
+let lastConversion;
+async function convertRecord(source,when,month,sourceRevision=lastSaved){
+  const kind=month?'月计划':'事项';
+  const key=kind+(source.goalId||source.memoId);
+  if(lastConversion?.key===key&&performance.now()-lastConversion.time<600)return;
+  let result;
+  const check=source.goalId?text=>{
+    if(text!==sourceRevision||lastSaved!==sourceRevision||!data.monthlyGoals.some(g=>g.id===source.goalId))
+      throw new DesktopSync.Conflict('原月计划已删除或内容已更新，请重新核对后再生成事项。');
+  }:null;
+  const saved=await mvSave(()=>{
+    result=month?Planner.makeMonthlyGoal(data,source.memoId,month):Planner.makeTask(data,source,when);
+    return result.plan;
+  },'已生成独立'+kind,check);
+  if(!saved)return false;
+  lastConversion={key,time:performance.now()};
+  const go=document.createElement('button');
+  go.textContent='查看'+kind;
+  go.onclick=()=>{
+    $('#toast').hidden=true;
+    if(month){setMainView('month');DesktopMonth.openGoal(result.goal.id);}
+    else{setMainView('week');openEditor(byId(result.task.id));}
+  };
+  $('#toast').append(go);
+  return true;
+}
+
+function viewCurrent(base){
+  try{if(lastSaved===base&&(nativeStore||browserStore).Read()===base)return true;}catch{}
+  viewError('内容已更新，请重新核对。');
+  return false;
+}
+function heatLegend(title){
+  return `<span class="mv-legend" title="${title}" aria-label="${title}">少${[0,1,2,3,4].map(i=>'<i class="heat-'+i+'"></i>').join('')}多</span>`;
 }

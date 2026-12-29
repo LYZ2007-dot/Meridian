@@ -3,7 +3,7 @@ const {chromium}=require('playwright');
 const assert=require('node:assert/strict');
 const path=require('node:path');
 const {weekPlan,setPlan}=require('./week-plan');
-const {validate}=require('../src/model');
+const {validate,wire}=require('../src/model');
 const url=require('node:url').pathToFileURL(path.resolve(__dirname,'../Meridian.html')).href;
 const out=process.env.SHIYU_TEST||require('node:os').tmpdir();
 (async()=>{
@@ -39,7 +39,7 @@ const out=process.env.SHIYU_TEST||require('node:os').tmpdir();
     const first=old.tasks[0], planned=old.tasks.find(t=>t.title==='组会');
     await setPlan(page,old);
     const saved=await state();
-    assert.deepEqual(saved,validate(old));
+    assert.deepEqual(saved,wire(validate(old)));
     assert.equal(await $('.group.c3 .n').innerText(),'9');
     assert.equal(await $('.group:not(.c3) .task-row').count(),17);
     assert.equal(await $('.task-row.unplanned').count(),6);

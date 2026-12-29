@@ -146,7 +146,7 @@ const dir=process.env.SHIYU_TEST||require('node:os').tmpdir();
     await save();
     data=await read();
     assert.equal(data.tasks.length,5);assert.equal(data.sessions.length,3);
-    assert.deepEqual(P.validate(data),data);
+    assert.deepEqual(P.wire(P.validate(data)),data);
     assert.deepEqual(errors,[]);
     console.log('PASS 删除安排不删事项，删除事项清理引用，撤销、取消、窄屏创建和备份往返');
   }catch(e){await shot('failure');throw e;}

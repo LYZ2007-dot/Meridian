@@ -44,7 +44,7 @@ const dir=process.env.SHIYU_TEST||require('node:os').tmpdir();
   const shared=session('shared',19,13,17,[{taskId:learn.id},{taskId:paper.id,progress:'做到第 5 题'},{taskId:errand.id}]);
   const last=session('last',20,10,12,[{taskId:paper.id}]);
   const other=session('other',20,16,18,[{taskId:extra.id}]);
-  const initial={...P.initial(),tasks:[paper,learn,errand,extra,fixed],sessions:[old,shared,last,other]};
+  const initial={...P.wire(P.initial()),tasks:[paper,learn,errand,extra,fixed],sessions:[old,shared,last,other]};
   const back=[95,356];
   try{
     await page.clock.setFixedTime(new Date(2026,11,19,12,15));

@@ -62,6 +62,9 @@ namespace Shiyu {
           };
           Application.EnableVisualStyles();
           Application.SetCompatibleTextRenderingDefault(false);
+#if VERIFY
+          if(AiHostTests.Enabled)AiHostTests.Prepare();
+#endif
           using(var sync=new Mutex(false,@"Local\ShiyuPlanner-Sync-v1"+(Folder==PlanFiles.ProductionFolder?"":Path.GetFileName(Folder))))
             Application.Run(new PlannerWindow());
         }catch(Exception ex){Fail(ex);}
@@ -198,14 +201,15 @@ namespace Shiyu {
         case "configure":
         case "clear":
           if(files.Account&&(cmd.token!=null||cmd.url!=null))throw new InvalidDataException();
-          Activate(files.Configure(cmd.enabled,cmd.url,cmd.token,cmd.action=="clear"));
+          Activate(files.Configure(cmd.enabled,cmd.url,cmd.token,cmd.action=="clear",true));
           return true;
+        case "status":return files.State().PublicInfo();
         case "snapshot":return authFailed?null:files.Snapshot(false);
         case "finish":{
+          var original=cmd.result.revision;
           bool saved=files.Finish(cmd.result,false);
           if(saved&&cmd.result.error==null&&cmd.result.rev!=null){
-            string hash=PlanFiles.Revision(cmd.result.plan);
-            if(hash!=cmd.result.revision)PulledHash=hash;
+            if(original!=cmd.result.revision)PulledHash=cmd.result.revision;
           }
           return new {saved,error=saved?cmd.result.error:null,revision=cmd.result.revision};
         }
@@ -238,7 +242,11 @@ namespace Shiyu {
               stop.ThrowIfCancellationRequested();
               if(Rejected(response,stop,state))return new {status=(int)response.StatusCode};
               int status=(int)response.StatusCode;
-              string text=status==200&&cmd.body==null||status==409?await SyncHttp.Read(response,timeout.Token):"";
+              string text="";
+              if(status==200&&cmd.body==null||status==409){
+                try{text=await SyncHttp.Read(response,timeout.Token);}
+                catch(InvalidDataException){return new {status=413};}
+              }
               stop.ThrowIfCancellationRequested();
               if(authFailed||files.State().generation!=cmd.generation)throw new InvalidOperationException();
               return new {status,rev=response.Headers.ETag==null?null:response.Headers.ETag.ToString(),text};
@@ -353,6 +361,7 @@ namespace Shiyu {
   }
   internal sealed class PlannerWindow:Form {
     CloudHost cloud;
+    AiHost ai;
     WebView2 web;
     PlanStore storage;
     internal WebView2 Page {get{return web;}}
@@ -400,7 +409,7 @@ namespace Shiyu {
       watcher.Error+=delegate{Interlocked.Exchange(ref dirty,1);};
       syncTimer.Tick+=CheckPlan;
       NetworkChange.NetworkAvailabilityChanged+=Availability;
-      FormClosed+=delegate{NetworkChange.NetworkAvailabilityChanged-=Availability;if(cloud!=null)cloud.Dispose();syncTimer.Dispose();minimizeTimer.Dispose();watcher.Dispose();};
+      FormClosed+=delegate{NetworkChange.NetworkAvailabilityChanged-=Availability;if(ai!=null)ai.Dispose();if(cloud!=null)cloud.Dispose();syncTimer.Dispose();minimizeTimer.Dispose();watcher.Dispose();};
       minimizeTimer.Tick+=delegate{
         minimizeTimer.Stop();
         if(cloud!=null&&WindowState==FormWindowState.Minimized)cloud.PauseEvents(true);
@@ -438,11 +447,16 @@ namespace Shiyu {
         "{\"maximized\":true}":"{\"maximized\":false}");
     }
     void WindowCommand(object sender,CoreWebView2WebMessageReceivedEventArgs e){
-      string command=e.TryGetWebMessageAsString();
-      if(closing||IsDisposed||!loaded||sender!=web.CoreWebView2)return;
+      string command;
+      try{command=e.TryGetWebMessageAsString();}catch{return;}
+      if(closing||IsDisposed||!loaded||sender!=web.CoreWebView2||e.Source!=web.CoreWebView2.Source||command==null)return;
+      var page=web;
+      var assistant=ai;
       var owner=cloud;
       BeginInvoke((Action)delegate{
-        if(closing||IsDisposed||owner!=cloud||!loaded)return;
+        if(closing||IsDisposed||owner!=cloud||assistant!=ai||page!=web||!loaded)return;
+        if(command.StartsWith("ai:",StringComparison.Ordinal)){ai.Receive(command.Substring(3),false);return;}
+        if(command.StartsWith("ui:",StringComparison.Ordinal)){ai.Receive(command.Substring(3),true);return;}
         if(command.StartsWith("cloud:")){cloud.Receive(command.Substring(6));return;}
         switch(command){
           case "minimize":WindowState=FormWindowState.Minimized;break;
@@ -453,6 +467,7 @@ namespace Shiyu {
     }
     void Reload(string message){
       loaded=false;
+      ai.Dispose();
       syncTimer.Stop();
       watcher.EnableRaisingEvents=false;
       notice=message;
@@ -474,9 +489,12 @@ namespace Shiyu {
         lastWrite=File.GetLastWriteTimeUtc(Path.Combine(storage.files.Folder,"plan.json"));
         web=new WebView2{Dock=DockStyle.Fill,DefaultBackgroundColor=BackColor};
         Controls.Add(web);
-        cloud=new CloudHost(storage.files,value=>{
-          if(loaded&&!closing&&!web.IsDisposed)web.CoreWebView2.PostWebMessageAsJson(PlanFiles.Json().Serialize(value));
-        },web.ExecuteScriptAsync,Reload);
+        var page=web;
+        Action<object> post=value=>{
+          if(loaded&&page==web&&!closing&&!web.IsDisposed)web.CoreWebView2.PostWebMessageAsJson(PlanFiles.Json().Serialize(value));
+        };
+        ai=new AiHost(storage.files,this,post);
+        cloud=new CloudHost(storage.files,post,web.ExecuteScriptAsync,Reload);
         if(!reloading)CoreWebView2Environment.SetLoaderDllFolderPath(Program.Lib);
         var runtime=await CoreWebView2Environment.CreateAsync(null,Path.Combine(Program.Folder,"WebView"),null);
         await web.EnsureCoreWebView2Async(runtime);
@@ -496,7 +514,11 @@ namespace Shiyu {
         view.DownloadStarting+=SaveBackup;
         view.AddHostObjectToScript("planStore",storage);
         view.NavigationCompleted+=PageReady;
-        string html=Encoding.UTF8.GetString(Program.Resource("planner.html")).Replace("<script>","<script>window.__SHIYU_DESKTOP__=true;\n");
+        string html=Encoding.UTF8.GetString(Program.Resource("planner.html")).Replace("<script>","<script>window.__SHIYU_DESKTOP__=true;window.__MERIDIAN_VIEW__="+ai.InitialView()+";\n");
+#if VERIFY
+        if(Encoding.UTF8.GetByteCount(html)>=2*1024*1024)throw new InvalidDataException("Oversized WebView page");
+        if(AiHostTests.Enabled)AiHostTests.Watch(view);
+#endif
         view.NavigateToString(html);
       }catch(Exception ex){ Program.Fail(ex);Close(); }
     }
@@ -513,7 +535,9 @@ namespace Shiyu {
             dlg.Filter="Meridian 备份 (*.json)|*.json";
             dlg.Title="导出 Meridian 备份";
             dlg.DefaultExt="json";
-            dlg.FileName="Meridian备份-"+DateTime.Now.ToString("yyyyMMdd-HHmm")+".json";
+            var name=Path.GetFileName(e.ResultFilePath)??"";
+            var kind=name.StartsWith("Meridian本机副本-")?"本机副本":name.StartsWith("Meridian云端副本-")?"云端副本":"备份";
+            dlg.FileName="Meridian"+kind+"-"+DateTime.Now.ToString("yyyyMMdd-HHmm")+".json";
             if(dlg.ShowDialog(this)==DialogResult.OK)e.ResultFilePath=dlg.FileName;
             else e.Cancel=true;
           }
@@ -523,14 +547,18 @@ namespace Shiyu {
     }
     async void PageReady(object sender,CoreWebView2NavigationCompletedEventArgs args){
       try {
+        if(sender!=web.CoreWebView2||loaded)return;
         if(!args.IsSuccess)throw new Exception(args.WebErrorStatus.ToString());
         loaded=true;
         syncTimer.Start();
         if(WindowState==FormWindowState.Minimized)cloud.PauseEvents(true);
         cloud.Start();
         SendWindowState();
-        var state=await web.ExecuteScriptAsync("document.querySelectorAll('.column').length");
-        if(state!="7" && state!="3")throw new InvalidOperationException("日历载入失败。");
+        var state=await web.ExecuteScriptAsync(@"window.__MERIDIAN_READY__===true && (
+          mainView==='week'&&!document.querySelector('#calendar').hidden&&[1,3,7].includes(document.querySelectorAll('.column').length)||
+          mainView==='month'&&!document.querySelector('#monthView').hidden&&document.querySelectorAll('[data-month-day]').length===42||
+          mainView==='memos'&&!document.querySelector('#memoView').hidden&&!!document.querySelector('#memoBody'))");
+        if(state!="true")throw new InvalidOperationException("日历载入失败。");
         if(reloading){
           await web.ExecuteScriptAsync("profileReady("+PlanFiles.Json().Serialize(notice)+")");
           return;
@@ -555,14 +583,14 @@ namespace Shiyu {
       try {
         var state=await web.ExecuteScriptAsync(@"(()=>{const q=document.querySelector('#quickForm input');
           if(q && q.value.trim())q.form.requestSubmit();
-          const drafting=editor.open||manager.open||document.querySelector('#quickForm input')?.value.trim();
+          const drafting=hasViewDraft()||editor.open||manager.open||document.querySelector('#quickForm input')?.value.trim();
           return saveFailure?'error':drafting?'editing':'ok';})()");
         if(IsDisposed||Disposing)return;
         if(state!="\"ok\"") {
-          string message=state=="\"editing\""?"有正在编辑的事项。确定要放弃这次编辑并退出吗？":"可能有数据未能保存。建议先在设置中导出备份。仍要退出吗？";
+          string message=state=="\"editing\""?"有尚未保存的内容。确定要放弃这次编辑并退出吗？":"可能有数据未能保存。建议先在设置中导出备份。仍要退出吗？";
           if(MessageBox.Show(this,message,"Meridian",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
         }
-      }catch{ }
+      }catch{if(MessageBox.Show(this,"无法检查草稿。仍要退出吗？","Meridian",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;}
       finally{checkingClose=false;}
       if(IsDisposed||Disposing)return;
       closing=true;

@@ -20,7 +20,7 @@ function showGroups(focusId){
     <div class="grow"></div><button class="primary" data-close>完成</button></div>`;
   $('#addGroup').onclick=()=>editGroup();
   $('#showOverdue').onchange=e=>change({...data,showOverdue:e.target.checked});
-  $('.group-list',manager).onclick=e=>{
+  $('.group-list',manager).onclick=async e=>{
     const button=e.target.closest('[data-action]');
     if(!button||button.disabled)return;
     const id=+button.closest('[data-entry]').dataset.entry;
@@ -31,7 +31,7 @@ function showGroups(focusId){
     const i=groups.findIndex(g=>g.id===id),j=i+(action==='up'?-1:1);
     if(!groups[j])return;
     [groups[i],groups[j]]=[groups[j],groups[i]];
-    if(change({...data,groups}))showGroups(id);
+    if(await change({...data,groups}))showGroups(id);
   };
   if(!manager.open)manager.showModal();
   if(focusId!=null)$('[data-entry="'+focusId+'"] .entry-name',manager)?.focus();
@@ -59,7 +59,7 @@ function editGroup(current){
   name.oninput=()=>name.setCustomValidity('');
   form.onchange=()=>$('#symbolList').className='c'+form.elements.tone.value;
   $('[data-back]',manager).onclick=()=>showGroups(current?.id);
-  form.onsubmit=e=>{
+  form.onsubmit=async e=>{
     e.preventDefault();
     const value=name.value.trim();
     const duplicate=data.groups.some(g=>g.id!==current?.id && g.name===value);
@@ -72,7 +72,7 @@ function editGroup(current){
     const updated={id,name:value,tone:+form.elements.tone.value,icon:form.elements.symbol.value};
     const groups=current?data.groups.map(g=>g.id===id?updated:g):[...data.groups,updated];
     if(!current)folded.delete(id);
-    if(change({...data,groups})){
+    if(await change({...data,groups})){
       showGroups(id);
       if(!current)$('[data-group="'+id+'"]')?.scrollIntoView({block:'nearest'});
     }
@@ -80,27 +80,27 @@ function editGroup(current){
 }
 
 function askRemoveGroup(group){
-  const count=groupSize(group.id);
+  const tasks=groupSize(group.id),goals=data.monthlyGoals.filter(g=>g.groupId===group.id).length;
+  const count=tasks+goals;
   manager.innerHTML=`${titleBar('删除分组')}
-    <p>${count?`「${esc(group.name)}」中有 ${count} 条事项。请选择一个分组接收这些事项，时间、地点和完成情况都会保留。`:`确定删除空分组「${esc(group.name)}」吗？`}</p>
+    <p>${count?`「${esc(group.name)}」中有 ${tasks} 条事项、${goals} 条月计划（含已完成）。请选择接收分组，时间、地点和完成情况都会保留。`:`确定删除空分组「${esc(group.name)}」吗？`}</p>
     ${count?`<label class="pref transfer">移至<select id="transferTo"><option value="">选择分组</option>${data.groups.filter(g=>g.id!==group.id).map(g=>`<option value="${g.id}">${esc(g.name)}</option>`).join('')}</select></label>`:''}
     <div class="actions"><button class="secondary" data-back>取消</button>
     <button class="primary" id="removeGroup" ${count?'disabled':''}>${count?'转移并删除分组':'删除分组'}</button></div>`;
   const destination=$('#transferTo'),remove=$('#removeGroup');
   if(destination)destination.onchange=()=>{remove.disabled=destination.value==='';};
   $('[data-back]',manager).onclick=()=>showGroups(group.id);
-  remove.onclick=()=>{
+  remove.onclick=async()=>{
     if(count&&!destination.value)return;
     const target=destination?+destination.value:undefined;
-    if(change(removeGroup(data,group.id,target))){
+    if(await change(removeGroup(data,group.id,target))){
       folded.delete(group.id);
       if(target!=null){folded.delete(target);renderSide();}
       showGroups(target);
     }
   };
 }
-$('#manageGroups').onclick=()=>{
-  if(!finishQuick())return;
+$('#manageGroups').onclick=()=>finishQuick(()=>{
   openGroup=-1;renderSide();
   showGroups();
-};
+});

@@ -35,7 +35,8 @@ const markerById = id => (data.markers||[]).find(m=>m.id===id);
 const markerText = m => m.at.slice(0,4)+'年'+pretty(m.at)+' '+clock(m.at);
 const mobile = matchMedia('(max-width: 760px)');
 const storeKey='shiyu.planner.v1';
-let nativeStore, readFailed=false, raw=null, data, lastSaved='', saveFailure='';
+const incompatibleNotice='当前存储包含新版字段，请先升级或手工备份后再处理。';
+let nativeStore, readFailed=false, incompatibleDisk=false, raw=null, data, lastSaved='', saveFailure='';
 let undoLog=[], weekDay=columnDate(), dayCount=mobile.matches?3:7, days=[], calendarMonth, showOlder=false;
 let openGroup=-1, folded=new Set(), toastTimer, drag=null, prevToday=columnDate(), currentMin=nowKey();
 const scrollArea=$('#scroll'), grid=$('#grid'), sidebar=$('#sidebar'), editor=$('#editor'), library=$('#library');
@@ -46,6 +47,7 @@ if(window.__SHIYU_DESKTOP__){
   for(const btn of $$('[data-window]'))btn.onclick=()=>window.chrome.webview.postMessage(btn.dataset.window);
   window.chrome.webview.addEventListener('message',({data:state})=>{
     if(state?.planChanged){syncDesktop();if(!state.cloudEcho)scheduleCloud(160);return;}
+    if(state?.aiReply||state?.uiReply){DesktopAI.receive(state);return;}
     if(cloudMessage(state))return;
     if(typeof state?.maximized!=='boolean')return;
     controls.classList.toggle('maximized',state.maximized);
@@ -56,27 +58,28 @@ if(window.__SHIYU_DESKTOP__){
 try {
   if(window.__SHIYU_DESKTOP__) nativeStore=window.chrome.webview.hostObjects.sync.planStore;
   raw=nativeStore?nativeStore.Read():localStorage.getItem(storeKey);
-  if(raw)data=nativeStore?DesktopSync.parse(raw):validate(JSON.parse(raw));
+  if(raw)data=DesktopSync.parse(raw);
 } catch(e) {
   readFailed=true;
-  saveFailure=nativeStore&&e instanceof DesktopSync.Incompatible?e.message:'读取失败，已保护原数据。可从备份恢复。';
+  incompatibleDisk=e instanceof DesktopSync.Incompatible;
+  saveFailure=incompatibleDisk?incompatibleNotice:'读取失败，已保护原数据。可从备份恢复。';
 }
 if(!data) data=initial();
 // The host owns credentials. Only forward CAS headers and the plan body
 // from CloudSync's fetch adapter. No browser requests or persisted secrets.
-let cloudState={enabled:false,authMode:'none'},cloudStatus='未开启',cloudConflict=null;
+let cloudState={enabled:false,authMode:'none'},cloudStatus='未开启',cloudConflict=null,cloudCopies=null;
 let changingProfile=false,cloudRealtime=true;
 function canSwitchProfile(){
-  return !changingProfile&&(!saveFailure||readFailed)&&!drag&&!editor.open&&!manager.open&&!$('#confirmBox').open&&
+  return !hasViewDraft()&&!changingProfile&&(!saveFailure||readFailed)&&!drag&&!editor.open&&!manager.open&&!$('#confirmBox').open&&
     !$('#quickForm input')?.value.trim()&&!cloudConflict&&!$('#cloudConflict')?.open;
 }
 function confirmOfflineCopy(text,username,digest){
-  if(!canSwitchProfile()||new TextEncoder().encode(text).length>2097152)return false;
+  if(!canSwitchProfile()||overSync(text))return false;
   try{
     const offline=DesktopSync.parse(text);
-    if(new TextEncoder().encode(JSON.stringify(offline)).length>2097152)return false;
+    if(Planner.planBytes(offline)>Planner.MAX_SYNC_BYTES)return false;
     return window.confirm('将这台设备的离线日程复制到「'+username+'」？\n\n'+
-      '离线日程包含 '+offline.tasks.length+' 条事项，摘要 '+digest+'。原文件会保留，开启同步后副本可能上传。');
+      '离线日程包含 '+planCounts(offline)+'，摘要 '+digest+'。原文件会保留，开启同步后副本可能上传。');
   }catch{return false;}
 }
 function profileReady(notice){
@@ -107,6 +110,7 @@ function cloudMessage(state){
     else pending?.resolve(state.value);
   }else if(state?.cloudState){
     cloudEpoch++;
+    cloudCopies=null;
     cloudState=state.cloudState;
     cloudState.authFailed=cloudState.needsLogin;
     cloudRealtime=true;
@@ -118,6 +122,7 @@ function cloudMessage(state){
     scheduleCloud(0);
   }else if(state?.cloudUnauthorized){
     cloudEpoch++;
+    cloudCopies=null;
     cloudState.authFailed=cloudState.needsLogin=true;
     if(cloudState.authMode==='account')cloudState.enabled=cloudState.hasToken=false;
     clearTimeout(cloudTimer);
@@ -129,6 +134,8 @@ function cloudMessage(state){
     showCloudStatus(cloudStatus);
   }else if(state?.cloudChanging){
     changingProfile=true;
+    cloudCopies=null;
+    disposeViews();
     cloudEpoch++;
     clearTimeout(cloudTimer);
     clearTimeout(desktopTimer);
@@ -157,10 +164,12 @@ async function chooseCloud(snapshot,choice,conflict){
   if(snapshot.revision!==conflict.revision)return null;
   const mine=choice==='local';
   const local=mine?(snapshot.local===''?initial():DesktopSync.parse(snapshot.local)):null;
+  const tooLarge={code:'HTTP',httpStatus:413};
+  if(mine&&(overSync(snapshot.local)||Planner.planBytes(local)>Planner.MAX_SYNC_BYTES))return tooLarge;
   // An explicit overwrite applies to exactly the version the user saw.
   // A newer edit on either side must go through conflict detection again.
   const response=await cloudRequest(snapshot,mine?{
-    body:JSON.stringify(local),
+    body:Planner.serialize(local),
     headers:conflict.remoteRev?{'If-Match':conflict.remoteRev}:{'If-None-Match':'*'}
   }:{});
   if([409,404].includes(response.status))return null;
@@ -168,7 +177,19 @@ async function chooseCloud(snapshot,choice,conflict){
   const rev=response.headers.get('ETag');
   if(!/^"[\x21\x23-\x7e]+"$/.test(rev||''))return {code:'InvalidResponse'};
   if(!mine&&rev!==conflict.remoteRev)return null;
-  return {ok:true,rev,plan:mine?local:DesktopSync.parse(await response.text())};
+  const text=mine?'':await response.text();
+  if(overSync(text))return tooLarge;
+  const plan=mine?local:DesktopSync.parse(text);
+  return Planner.planBytes(plan)>Planner.MAX_SYNC_BYTES?tooLarge:{ok:true,rev,plan};
+}
+// A failed merge can exceed the limit even when each input is individually
+// usable. Keep the validated inputs only in this profile's live WebView.
+function separateCopies(result){
+  if(!result.local||!result.remote||!result.remoteRev||!result.remoteText)return null;
+  try{
+    const local=Planner.serialize(result.local),remote=Planner.serialize(DesktopSync.parse(result.remoteText));
+    return overSync(local)||overSync(remote)?null:{local,remote};
+  }catch{return null;}
 }
 async function syncCloud(choice){
   if(changingProfile||cloudState.needsLogin||cloudState.authFailed||!cloudState.enabled)return;
@@ -188,7 +209,7 @@ async function syncCloud(choice){
     let result;
     try{
       result=choice?await chooseCloud(snapshot,choice,conflict):await client.sync({
-        base:baseline?JSON.parse(baseline):null,baseRev:remoteRev,local:local?JSON.parse(local):initial()
+        base:baseline?DesktopSync.parse(baseline):null,baseRev:remoteRev,local:local?DesktopSync.parse(local):initial()
       });
     }catch(e){
       if(!(e instanceof SyntaxError||e instanceof DesktopSync.Incompatible))throw e;
@@ -200,9 +221,11 @@ async function syncCloud(choice){
     const error=result.ok?null:['Conflict','Incompatible','InvalidState'].includes(result.code)?result.code:
       result.code==='InvalidResponse'?'InvalidState':result.httpStatus===413?'TooLarge':'Offline';
     const reply=await cloudCall('finish',{result:{generation,profileEpoch:snapshot.profileEpoch,revision,error,rev:result.rev,
-      plan:result.ok&&result.rev?JSON.stringify(result.plan):null}});
+      plan:result.ok&&result.rev?Planner.serialize(result.plan):null}});
     if(epoch!==cloudEpoch)return;
     if(!reply.saved){cloudPending=true;return;}
+    if(error==='TooLarge')cloudCopies=separateCopies(result);
+    else if(error!=='Offline')cloudCopies=null;
     if(!error){
       cloudState.lastSyncedAt=new Date().toISOString();
       showCloudStatus(cloudState.authFailed?loginPrompt():'已同步');
@@ -212,7 +235,7 @@ async function syncCloud(choice){
       showCloudStatus(error==='Conflict'?'有冲突需处理':'版本不兼容');
       promptCloudConflict();
     }else{
-      showCloudStatus(({TooLarge:'日程超过 2 MiB',InvalidState:result.code==='InvalidResponse'?'日程或服务器响应无效':'同步基准异常'})[error]||'离线待同步');
+      showCloudStatus(({TooLarge:cloudCopies?'合并后超过 2 MiB':'日程超过 2 MiB',InvalidState:result.code==='InvalidResponse'?'日程或服务器响应无效':'同步基准异常'})[error]||'离线待同步');
       if(error==='Offline')scheduleCloud(10000);
     }
   }catch{
@@ -230,6 +253,9 @@ function saveState() {
   el.classList.toggle('danger',!!saveFailure);
   el.innerHTML=icon(saveFailure?'TriangleAlert':'CircleCheck',15)+(readFailed?'读取失败 · 查看原因':saveFailure?'未保存 · 查看原因':'已保存在本机');
   el.title=saveFailure||'设置与数据备份';
+  $('#viewSave').innerHTML=el.innerHTML;
+  $('#viewSave').title=el.title;
+  $('#viewSave').classList.toggle('danger',!!saveFailure);
 }
 function remember(snapshot,external=false){
   undoLog.push({snapshot,external});
@@ -237,19 +263,20 @@ function remember(snapshot,external=false){
 }
 let desktopTimer;
 function syncDesktop(){
-  if(!nativeStore)return;
+  if(changingProfile)return;
   clearTimeout(desktopTimer);
   // Forms and a drag keep references to the plan they opened on. Commit
   // against that version if saved, or load the latest file after dismissal.
   const quick=$('#quickForm input');
-  if(drag||editor.open||manager.open||$('#settings').open||$('#confirmBox').open||(quick?.value&&quick===document.activeElement)){
+  if(pendingWrite||hasViewDraft()||drag||editor.open||manager.open||$('#settings').open||$('#confirmBox').open||(quick?.value&&quick===document.activeElement)){
     desktopTimer=setTimeout(syncDesktop,250);
     return;
   }
   let text;
   try {
-    text=nativeStore.Read();
+    text=nativeStore?nativeStore.Read():localStorage.getItem(storeKey);
     if(text===lastSaved&&!readFailed)return;
+    if(!text)throw Error();
     const next=DesktopSync.parse(text);
     if(quick?.value&&!next.groups.some(g=>g.id===openGroup)){
       desktopTimer=setTimeout(syncDesktop,500);
@@ -258,47 +285,174 @@ function syncDesktop(){
     const changed=!DesktopSync.same(data,next);
     if(readFailed)undoLog=[];
     else if(changed)remember(data,true);
-    lastSaved=text;readFailed=false;saveFailure='';saveState();
+    lastSaved=text;readFailed=incompatibleDisk=false;saveFailure='';saveState();
     if(!changed)return;
     data=next;
   }catch(e){
     if(typeof text==='string')lastSaved=text;
     readFailed=true;
-    saveFailure=e instanceof DesktopSync.Incompatible?e.message:'无法读取更新，已保留窗口中的日程。请检查文件或从备份恢复。';
+    incompatibleDisk=e instanceof DesktopSync.Incompatible;
+    saveFailure=incompatibleDisk?incompatibleNotice:'无法读取更新，已保留窗口中的日程。请检查文件或从备份恢复。';
     saveState();
     return;
   }
   render();
   toast('已同步其他应用的更改',!!undoLog.length);
 }
-function save(next=data,replace=false) {
+const concurrentNotice='其他窗口已写入日程，请先复制草稿，刷新核对后再合并。';
+let pendingWrite=false,insideWrite=false,releaseWrite,preparingWrite=false,writeChannel;
+// Reserve an uncontended lock for the next click or keypress only.
+// A waiting writer asks the current window to release it, without exchanging
+// any plan data. Visibility loss and a short timeout also end the reservation.
+if(!nativeStore&&navigator.locks?.request&&window.BroadcastChannel){
+  try{
+    writeChannel=new BroadcastChannel(storeKey+'.release');
+    writeChannel.onmessage=()=>releaseWrite?.();
+  }catch{}
+}
+function prepareWrite(){
+  if(nativeStore||!navigator.locks?.request||preparingWrite||pendingWrite||document.hidden)return;
+  preparingWrite=true;
+  navigator.locks.request(storeKey,{mode:'exclusive',ifAvailable:true},lock=>{
+    if(!lock||pendingWrite||document.hidden)return;
+    return new Promise(resolve=>{
+      releaseWrite=(afterCommit=false)=>{
+        clearTimeout(timer);releaseWrite=null;resolve(afterCommit);
+      };
+      const timer=setTimeout(releaseWrite,writeChannel?5000:400);
+    });
+  }).catch(()=>{}).then(afterCommit=>{
+    preparingWrite=false;
+    // Give queued writers priority before trying a fresh reservation.
+    if(afterCommit)prepareWrite();
+  });
+}
+for(const event of ['pointerover','pointerdown','keydown','beforeinput','focusin'])
+  document.addEventListener(event,prepareWrite,true);
+window.addEventListener('pagehide',()=>releaseWrite?.());
+window.addEventListener('focus',prepareWrite);
+document.addEventListener('visibilitychange',()=>{if(document.hidden)releaseWrite?.();});
+// Older browsers can serialize a synchronous localStorage commit in an
+// IndexedDB readwrite transaction. The store never contains any plan data.
+function fallbackWrite(action){
+  return new Promise((resolve,reject)=>{
+    const request=indexedDB.open(storeKey+'.mutex',1);
+    request.onupgradeneeded=()=>request.result.createObjectStore('mutex');
+    request.onerror=()=>reject(Error());
+    request.onblocked=()=>{request.onsuccess=()=>request.result.close();reject(Error());};
+    request.onsuccess=()=>{
+      const db=request.result;
+      try{
+        const tx=db.transaction('mutex','readwrite');
+        tx.onabort=()=>reject(Error());
+        tx.objectStore('mutex').get(0).onsuccess=()=>{
+          try{resolve(action());}catch(e){reject(e);}
+        };
+      }catch(e){reject(e);}
+      finally{db.close();}
+    };
+  });
+}
+function withPlanWrite(action){
+  // The native host already provides atomic CAS. Keep native UI callbacks
+  // synchronous, including the session editor's save-and-continue action.
+  if(nativeStore||insideWrite)return action();
+  if(pendingWrite){viewError('上一项修改正在保存，请稍后再试。');return false;}
+  const run=()=>{
+    insideWrite=true;
+    try{return action();}
+    finally{insideWrite=false;}
+  };
+  if(releaseWrite){
+    try{return run();}
+    finally{releaseWrite?.(true);}
+  }
+  pendingWrite=true;
+  const write=async()=>{
+    try{
+      if(!navigator.locks?.request)return await fallbackWrite(run);
+      const acquired=navigator.locks.request(storeKey,{mode:'exclusive'},run);
+      writeChannel?.postMessage('release');
+      return await acquired;
+    }catch{
+      saveFailure='无法安全锁定浏览器存储，请先复制草稿，刷新后重试。';
+      saveState();viewError(saveFailure);
+      return false;
+    }finally{pendingWrite=false;prepareWrite();}
+  };
+  return write();
+}
+const browserStore={
+  Read:()=>localStorage.getItem(storeKey),
+  CompareWrite(expected,text){
+    if(!insideWrite||this.Read()!==expected)throw new DesktopSync.Conflict(concurrentNotice);
+    localStorage.setItem(storeKey,text);
+    if(this.Read()!==text)throw new DesktopSync.Conflict(concurrentNotice);
+    return true;
+  }
+};
+function guardedStore(replace,check){
+  const store=nativeStore||browserStore;
+  if(nativeStore&&!replace&&!check)return store;
+  function read(){
+    const text=store.Read();
+    // Corrupt JSON is recoverable by explicit import. Unknown fields are not.
+    if(replace&&text){
+      try{DesktopSync.parse(text);}
+      catch(e){if(e instanceof DesktopSync.Incompatible)throw e;}
+    }
+    check?.(text);
+    return text;
+  }
+  return {Read:read,CompareWrite(expected,text){
+    // Recheck the user's approval on the exact version used by every CAS,
+    // even if the shared commit loop rebases on another external revision.
+    if(read()!==expected){
+      if(!nativeStore&&!navigator.locks?.request)throw new DesktopSync.Conflict(concurrentNotice);
+      return false;
+    }
+    return store.CompareWrite(expected,text);
+  }};
+}
+function save(next=data,replace=false,check) {
   try {
+    if(incompatibleDisk)throw new DesktopSync.Incompatible();
     if(readFailed&&!replace)throw Error();
-    const result=nativeStore?DesktopSync.commit(nativeStore,lastSaved,next,replace):{text:JSON.stringify(next),next};
-    if(!nativeStore)localStorage.setItem(storeKey,result.text);
+    const result=DesktopSync.commit(guardedStore(replace,check),lastSaved,next,replace,{syncEnabled:cloudState.enabled});
     lastSaved=result.text;
     readFailed=false;saveFailure='';saveState();
     return result;
   } catch(e) {
-    const conflict=nativeStore&&e instanceof DesktopSync.Conflict;
+    const conflict=e instanceof DesktopSync.Conflict;
     if(conflict)syncDesktop();
-    else if(e instanceof DesktopSync.Incompatible)saveFailure=e.message;
+    else if(e instanceof DesktopSync.TooLarge)saveFailure=e.bytes+' 字节。'+e.message;
+    else if(e instanceof DesktopSync.Incompatible){
+      readFailed=incompatibleDisk=true;
+      saveFailure=incompatibleNotice;
+    }
+    else if(nativeStore&&Planner.planBytes(next)>Planner.MAX_SYNC_BYTES){
+      saveFailure=Planner.planBytes(next)+' 字节，超过同步上限。请精简或关闭同步后重试。';
+      cloudCall('status').then(state=>{cloudState=state;showCloudStatus(cloudStatus,true);}).catch(()=>{});
+    }
     else if(!readFailed)saveFailure='本机保存失败，请检查磁盘空间或存储权限后重试。';
     saveState();
     const message=conflict?e.message:saveFailure;
-    if(nativeStore&&(editor.open||manager.open)){
+    if(editor.open||manager.open){
       const box=confirmAction('本次修改尚未保存',message+' 草稿仍在，可以返回编辑或复制内容。','放弃草稿并刷新',()=>{
         editor.close();manager.close();syncDesktop();
       });
       $('.secondary',box).textContent='返回编辑';
-    }else toast(message,false,7000);
+    }else viewError(message);
     return null;
   }
 }
-function change(newData, message, undoable=true, replace=false) {
+function change(newData, message, undoable=true, replace=false, check) {
   try { newData=validate(newData); } catch(e){ toast(e.message);return false; }
-  const saved=save(newData,replace);
-  if(nativeStore&&!saved)return false;
+  return withPlanWrite(()=>commitChange(newData,message,undoable,replace,check));
+}
+function commitChange(newData,message,undoable,replace,check){
+  const saved=save(newData,replace,check);
+  if(!saved)return false;
   const disk=saved?.disk;
   if(undoable) {
     // Local undo must restore the external edits we merged, never the stale
@@ -309,7 +463,8 @@ function change(newData, message, undoable=true, replace=false) {
     if(disk&&!DesktopSync.same(newData,saved.next))undoLog.at(-1).external=true;
     else undoLog.pop();
   }
-  data=saved?.next||newData;
+  data=saved.next;
+  if($('#settings').open)$('#planCapacity').innerHTML=capacity();
   // Saving another preference can merge an external calendar even while
   // syncDesktop is deferred. Retire its old row indices without discarding drafts.
   if(disk&&$('#settings').open&&!DesktopSync.same(newData.academicCalendar,data.academicCalendar)){
@@ -325,20 +480,20 @@ function updateTask(t,msg) {
   const tasks=byId(t.id)?data.tasks.map(item=>item.id===t.id?t:item):[t,...data.tasks];
   return change({...data,tasks},msg);
 }
-function updateFromButton(id,mark,next,message,slotId=null){
+async function updateFromButton(id,mark,next,message,slotId=null){
   const oldControl=document.activeElement;
   const keyboard=oldControl?.matches(':focus-visible') && oldControl.dataset[mark]===id && (oldControl.dataset.slot||null)===slotId;
   const oldDay=oldControl?.closest('[data-day]')?.dataset.day;
   const oldGroup=oldControl?.closest('.group')?.querySelector('[data-fold]')?.dataset.fold;
-  if(next.tasks)change(next,message);
-  else updateTask(next,message);
+  if(!await (next.tasks?change(next,message):updateTask(next,message)))return false;
   if(keyboard){
     const root=library.open?library:oldDay?$('.column[data-day="'+oldDay+'"]'):$('[data-group="'+oldGroup+'"]');
     const sel='[data-'+mark+'="'+id+'"]'+(slotId?'[data-slot="'+slotId+'"]':'');
     $(sel,root||document)?.focus({preventScroll:true});
   }
+  return true;
 }
-function toggleDone(id,mark='done',slotId=null,scope='occurrence') {
+async function toggleDone(id,mark='done',slotId=null,scope='occurrence') {
   const t=byId(id);
   if(!t)return;
   if(scope==='task'){
@@ -347,7 +502,7 @@ function toggleDone(id,mark='done',slotId=null,scope='occurrence') {
     const nextPlan=setTaskOutcome(data,id,next);
     const linked=Planner.hasLinkedSessions(t,sessionsFor(t));
     const msg=next==='unmarked'?'已清除完成标记':linked?'整项已标记为「'+marks[next]+'」':'已标记为「'+marks[next]+'」';
-    updateFromButton(id,mark,nextPlan,msg,null);
+    if(!await updateFromButton(id,mark,nextPlan,msg,null))return;
     if(next!=='unmarked')$$('.event[data-id="'+id+'"],[data-member="'+id+'"]').forEach(el=>el.classList.add('just-marked'));
     return;
   }
@@ -358,7 +513,7 @@ function toggleDone(id,mark='done',slotId=null,scope='occurrence') {
   const ordinary=Planner.isOrdinarySingle(t,sessionsFor(t));
   const msg=next==='unmarked'?(ordinary?'已清除完成标记':'已清除本次安排标记')
     :!ordinary?'已标记本次安排为「'+marks[next]+'」':'已标记为「'+marks[next]+'」';
-  updateFromButton(id,mark,nextPlan,msg,s?.id||null);
+  if(!await updateFromButton(id,mark,nextPlan,msg,s?.id||null))return;
   if(next!=='unmarked'){
     const sel=s&&!ordinary?'[data-session="'+s.id+'"][data-member="'+id+'"],[data-session="'+s.id+'"] [data-member="'+id+'"]'
       :'.event[data-id="'+id+'"],[data-member="'+id+'"]';
@@ -469,30 +624,30 @@ function renderSide(){
   if(openGroup!==-1 && $('#quickForm')){
     const form=$('#quickForm'), field=$('input',form);
     if(draft) field.value=draft;
-    form.onsubmit=e=>{
-      e.preventDefault();
-      const title=field.value.trim();
-      if(!title){ field.focus();return; }
-      if(updateTask({...blank(),title,color:openGroup},'已记入「'+groupAt(openGroup).name+'」')){
-        const input=$('#quickForm input');
-        if(input){input.value='';input.focus();}
-      }
-    };
+    form.onsubmit=e=>{e.preventDefault();finishQuick();};
     field.onkeydown=e=>{ if(e.key==='Escape'&&!e.isComposing) {openGroup=-1;renderSide();} };
     if(typing) field.focus({preventScroll:true});
   }
   $('#undo').disabled=!undoLog.length;
 }
-function finishQuick(){
+function finishQuick(after){
   const input=$('#quickForm input');
-  if(input?.value.trim())input.form.requestSubmit();
-  return !$('#quickForm input')?.value.trim();
+  const title=input?.value.trim();
+  if(!title)return after?.();
+  const group=openGroup;
+  return withPlanWrite(()=>{
+    if(!updateTask({...blank(),title,color:group},'已记入「'+groupAt(group).name+'」'))return;
+    const current=$('#quickForm input');
+    if(current&&openGroup===group&&current.value.trim()===title){current.value='';current.focus();}
+    if(!current?.value.trim())after?.();
+  });
 }
 function toggleQuick(k){
-  if(!finishQuick())return;
-  openGroup=openGroup===k?-1:k;
-  folded.delete(k);
-  renderSide(); $('#quickForm input')?.focus();
+  finishQuick(()=>{
+    openGroup=openGroup===k?-1:k;
+    folded.delete(k);
+    renderSide(); $('#quickForm input')?.focus();
+  });
 }
 const titleLine=()=>Math.ceil(data.titleSize*1.25);
 // Only move the secondary text. The card edges, deadlines and markers must stay on their real times.
@@ -535,11 +690,8 @@ const titleObserver=new ResizeObserver(entries=>{
 function timeGrid(){
   hidePeek();
   titleObserver.disconnect();
-  document.documentElement.dataset.theme=data.theme;
-  document.documentElement.dataset.doneStyle=doneStyle(data);
   const h=data.zoom;
   grid.style.setProperty('--hour',h+'px');
-  document.documentElement.style.setProperty('--title-size',data.titleSize+'px');
   grid.style.setProperty('--title-line',titleLine()+'px');
   const start=dayCount===7?monday(weekDay):weekDay;
   days=Array.from({length:dayCount},(_,i)=>shift(start,i));
@@ -784,11 +936,79 @@ function showNow(){
   const now=nowKey(),minutes=columnOffset(now);
   col.insertAdjacentHTML('beforeend',`<div id="now" style="top:${minutes*data.zoom/60}px" title="现在 ${clock(now)}"></div>`);
 }
+const viewKey='meridian.view.v21', viewNames=['week','month','memos'];
+let mainView='week',monthMetric='minutes',weekScroll=null;
+function restoreView(){
+  try{
+    const pref=nativeStore?window.__MERIDIAN_VIEW__:JSON.parse(localStorage.getItem(viewKey));
+    if(pref&&Object.keys(pref).length===2&&viewNames.includes(pref.view)&&['minutes','completion','off'].includes(pref.metric)){
+      mainView=pref.view;
+      monthMetric=pref.metric;
+    }
+  }catch{}
+}
+function persistView(){
+  const pref={view:mainView,metric:monthMetric};
+  if(nativeStore)DesktopAI.ui('saveView',pref).catch(()=>{});
+  else try{localStorage.setItem(viewKey,JSON.stringify(pref));}catch{}
+}
+function hasViewDraft(){
+  return !!($('.mv-dialog[open]')||DesktopMonth.dragging()||DesktopMonth.hasDraft()||DesktopMemos.hasDraft()||DesktopAI.hasDraft());
+}
+function disposeViews(){
+  DesktopAI.dispose();
+  DesktopMemos.reset();
+  DesktopMonth.reset();
+  for(const dialog of $$('.mv-dialog'))dialog.remove();
+}
+function setMainView(view,{date,focus}={}){
+  if(!viewNames.includes(view)||drag||DesktopMonth.dragging()||$('dialog[open]'))return;
+  if(mainView==='week'&&view!=='week')weekScroll=[scrollArea.scrollTop,scrollArea.scrollLeft,$('#inbox').scrollTop];
+  $('#picker').hidden=true;
+  hidePeek();
+  mainView=view;
+  renderActive(date);
+  persistView();
+  if(view==='week'&&date){
+    const col=$('.column[data-day="'+date+'"]');
+    if(col){
+      col.tabIndex=-1;
+      col.focus({preventScroll:true});
+      const left=col.getBoundingClientRect().left-scrollArea.getBoundingClientRect().left;
+      if(left<0||left+col.offsetWidth>scrollArea.clientWidth)scrollArea.scrollLeft+=left;
+      col.classList.add('mv-day-focus');
+      setTimeout(()=>col.classList.remove('mv-day-focus'),1600);
+    }
+  }else if(focus)$('#mainViews [aria-pressed=true]').focus();
+}
+function renderActive(date){
+  const week=mainView==='week';
+  $('#app').dataset.view=mainView;
+  for(const [selector,view] of [['#sidebar','week'],['#calendar','week'],['#monthView','month'],['#memoView','memos']]){
+    const el=$(selector);
+    el.inert=el.hidden=view!==mainView;
+  }
+  for(const btn of $$('#mainViews button'))btn.setAttribute('aria-pressed',btn.dataset.mainView===mainView);
+  for(const el of $$('#collapse,#expand,.date-cluster,.nav,#newMarker,#views,#newTask'))el.hidden=!week;
+  $('#viewSave').hidden=$('#viewSettings').hidden=week;
+  $('#undo').disabled=!undoLog.length;
+  if(week){
+    renderSide();
+    if(date)jump(date,dayCount);else timeGrid();
+    if(weekScroll){
+      [scrollArea.scrollTop,scrollArea.scrollLeft,$('#inbox').scrollTop]=weekScroll;
+      weekScroll=null;
+    }
+  }else if(mainView==='month')DesktopMonth.render();
+  else DesktopMemos.render();
+}
 function render(){
   indexSessions();
-  renderSide();
-  timeGrid();
-  if(library.open) renderLibrary();
+  document.documentElement.dataset.theme=data.theme;
+  document.documentElement.dataset.doneStyle=doneStyle(data);
+  document.documentElement.style.setProperty('--title-size',data.titleSize+'px');
+  renderActive();
+  if(library.open)renderLibrary();
 }
 function jump(date,n=dayCount,at){
   if(!validDate(date)) return;

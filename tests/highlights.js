@@ -36,7 +36,7 @@ const dir=process.env.SHIYU_TEST||require('node:os').tmpdir();
     const before=await read();
     assert.deepEqual(before.tasks,plan.tasks.map(t=>t.title===title?{...t,starred:true}:t));
     await toggle($('.group.c3 .task-row').filter({hasText:title}),false);
-    assert.deepEqual(await read(),plan);
+    assert.deepEqual(await read(),P.wire(plan));
     await page.keyboard.press('Control+z');
     assert.deepEqual(await read(),before);
     await meeting.hover();

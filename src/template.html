@@ -21,6 +21,11 @@
       <strong>Meridian</strong>
       <button class="icon-btn" id="collapse" title="收起待办区" data-i="PanelLeftClose"></button>
     </div>
+    <nav id="mainViews" aria-label="主视图">
+      <button data-main-view="week" aria-keyshortcuts="Alt+1">周表</button>
+      <button data-main-view="month" aria-keyshortcuts="Alt+2">月视图</button>
+      <button data-main-view="memos" aria-keyshortcuts="Alt+3">随心记</button>
+    </nav>
     <div class="tools">
       <button id="expand" class="icon-btn" title="显示待办区" data-i="PanelLeftOpen"></button>
       <div class="date-cluster">
@@ -35,6 +40,8 @@
       </div>
       <div class="grow"></div>
       <button class="icon-btn" id="undo" title="撤销上一步 (Ctrl+Z)" data-i="Undo2"></button>
+      <button id="viewSave" hidden></button>
+      <button class="icon-btn" id="viewSettings" title="设置与备份" aria-label="设置与备份" data-i="Settings" hidden></button>
       <button class="icon-btn" id="newMarker" title="新建时间点 (M)" aria-label="新建时间点" data-i="Bookmark"></button>
       <div class="switch" id="views">
         <button data-count="1">日</button><button data-count="3">三日</button><button data-count="7">周</button>
@@ -67,6 +74,8 @@
     <div id="dayLists" hidden></div>
     <div id="scroll"><div id="grid"></div></div>
   </main>
+  <main id="monthView" class="mv" aria-label="月视图" inert hidden></main>
+  <main id="memoView" class="mv" aria-label="随心记" inert hidden></main>
 </div>
 <div id="picker" hidden></div>
 <dialog id="editor"></dialog>
