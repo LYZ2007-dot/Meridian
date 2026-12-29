@@ -38,17 +38,17 @@
 
   // Only a group sheet has no primary task. sessionId: null selects an ordinary
   // (fixed) slot even when an imported task also has a history of sessions.
-  function editTask({id, sessionId, group, day=P.columnDate(), start, continueTask=false, following} = {}) {
+  function taskContext({id, sessionId, group, day=P.columnDate(), start, continueTask=false, following} = {}) {
     const M = window.Mobile;
-    const {data:plan, icon, esc, tasks} = M;
+    const {data:plan, tasks} = M;
     const groupOnly = !id && !!(sessionId || following);
     const t = id ? tasks.get(id) : {...P.blank(),color:group ?? plan.groups[0].id};
-    if (!t) return M.toast('找不到这条事项');
+    if (!t) return {error:'找不到这条事项'};
     const sessions = M.history.get(t.id) || [];
     const slot = sessionId === undefined ? P.nextSlot(t,sessions)?.id : sessionId;
     const source = continueTask ? null : (plan.sessions || []).find(s => s.id === slot);
     if ((sessionId && !source && !continueTask) || (!groupOnly && source && !entry(source,t.id))) {
-      return M.toast('找不到这次安排');
+      return {error:'找不到这次安排'};
     }
     const base = following || source || (!continueTask && t.start && t);
     // A date-only record stores the planning date itself. A clock default of
@@ -58,37 +58,31 @@
     const sourceItem = !groupOnly && source ? entry(source,t.id) : null;
     const progress = continueTask ? '' : P.occurrenceProgress(t,source);
     const fixedExtension = groupOnly || continueTask;
-    let mode = !start && base?.day ? 'day' : start || base || fixedExtension ? 'time' : 'none';
-    let mark = continueTask ? 'unmarked' : P.itemOutcome(t,sourceItem), starred = !!t.starred, deadline = !!t.deadline;
-    let extended = !!(fixedExtension || P.isExtendable(t,source));
-    let together = groupOnly, dirty = false, busy = false;
     const current = source?.id || (!continueTask && t.id);
+    const draft = {
+      mode: !start && base?.day ? 'day' : start || base || fixedExtension ? 'time' : 'none',
+      mark: continueTask ? 'unmarked' : P.itemOutcome(t,sourceItem),
+      starred: !!t.starred, deadline: !!t.deadline,
+      extended: !!(fixedExtension || P.isExtendable(t,source)),
+      together: groupOnly, dirty: false, busy: false
+    };
+    // Participants other than the main task are staged separately so changing
+    // time on one task never moves its neighbours without an explicit choice.
+    const rows = (base?.items || []).filter(i => groupOnly || i.taskId !== t.id)
+      .map(i => {
+        const member = tasks.get(i.taskId);
+        return {task:member,progress:i.progress || '',mark:P.itemOutcome(member,i)};
+      });
+    return {M,plan,tasks,id,t,day,groupOnly,continueTask,sessions,source,sourceItem,
+      fixedExtension,current,from,to,progress,rows,draft};
+  }
+
+  function scheduleHTML({M,plan,t,fixedExtension,from,to,groupOnly,progress,draft}) {
+    const {icon,esc} = M;
+    const {extended} = draft;
     const dates = [['day','只定日期'],['time','指定时段']];
     if (!fixedExtension) dates.unshift(['none','待安排']);
-
-    const canSwitch = !id && !groupOnly && !continueTask;
-    const form = M.sheet({
-      title: continueTask ? '继续安排' : groupOnly ? '编辑整组安排' : id ? '编辑事项' : '新建事项',
-      onSubmit: () => save(false),
-      onCancel: () => !busy && (!dirty || M.confirm('放弃这次修改？','尚未保存的内容会丢失。','放弃修改')),
-      html: `<div class="task-editor">
-        ${canSwitch ? `<div class="te-block te-kind"><div class="te-segment" role="group" aria-label="创建类型">
-          <button type="button" data-entry-kind="task" aria-pressed="true">日程事项</button>
-          <button type="button" data-entry-kind="marker" aria-pressed="false">时间点</button>
-        </div></div>` : ''}
-        ${groupOnly ? '' : `<div class="te-block">
-          <div class="te-line te-title">
-            <input id="titleField" aria-label="事项名称" placeholder="要做什么？" maxlength="300" enterkeyhint="done" value="${esc(t.title)}">
-            <button type="button" id="highlight" aria-label="标为重点" aria-pressed="${starred}">
-              <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="m12 2.6 3.1 6.1 6.8 1-5 4.8 1.2 6.8-6.1-3.2-6.1 3.2 1.2-6.8-5-4.8 6.8-1z"/></svg>重点
-            </button>
-          </div>
-          <label class="te-line te-select"><span id="teGroupIcon"></span>分组
-            <select id="color" aria-label="分组">${groupOptions(plan.groups,t.color)}</select>${icon('ChevronDown',16)}
-          </label>
-        </div>`}
-
-        <div class="te-block te-scheduling">
+    return `<div class="te-block te-scheduling">
           <div class="te-segment" role="group" aria-label="安排方式">
             ${dates.map(([key,label]) => `<button type="button" data-mode="${key}">${label}</button>`).join('')}
           </div>
@@ -117,9 +111,12 @@
               <div id="teChoices"></div>
             </div>
           </div>
-        </div>
+        </div>`;
+  }
 
-        ${groupOnly ? '' : `<div class="te-block">
+  function detailsHTML({M,t,id,continueTask,sessions,current}) {
+    const {icon,esc} = M;
+    return `<div class="te-block">
           <button type="button" class="te-link" id="addDeadline">${icon('CalendarClock',18)}添加截止时间</button>
           <div id="teDeadline">
             <div class="te-line te-dates"><span>截止</span>
@@ -144,103 +141,135 @@
             ${Object.entries(marks).map(([key,label]) => `<button type="button" data-outcome="${key}">${label}</button>`).join('')}
           </div>
         </div>
-        ${historyHTML(t,sessions,current)}`}
+        ${historyHTML(t,sessions,current)}`;
+  }
+
+  function taskSheetHTML(context) {
+    const {M,id,t,plan,groupOnly,continueTask,source,draft} = context;
+    const {icon,esc} = M;
+    const {starred} = draft;
+    const canSwitch = !id && !groupOnly && !continueTask;
+    return `<div class="task-editor">
+        ${canSwitch ? `<div class="te-block te-kind"><div class="te-segment" role="group" aria-label="创建类型">
+          <button type="button" data-entry-kind="task" aria-pressed="true">日程事项</button>
+          <button type="button" data-entry-kind="marker" aria-pressed="false">时间点</button>
+        </div></div>` : ''}
+        ${groupOnly ? '' : `<div class="te-block">
+          <div class="te-line te-title">
+            <input id="titleField" aria-label="事项名称" placeholder="要做什么？" maxlength="300" enterkeyhint="done" value="${esc(t.title)}">
+            <button type="button" id="highlight" aria-label="标为重点" aria-pressed="${starred}">
+              <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="m12 2.6 3.1 6.1 6.8 1-5 4.8 1.2 6.8-6.1-3.2-6.1 3.2 1.2-6.8-5-4.8 6.8-1z"/></svg>重点
+            </button>
+          </div>
+          <label class="te-line te-select"><span id="teGroupIcon"></span>分组
+            <select id="color" aria-label="分组">${groupOptions(plan.groups,t.color)}</select>${icon('ChevronDown',16)}
+          </label>
+        </div>`}
+
+        ${scheduleHTML(context)}
+
+        ${groupOnly ? '' : detailsHTML(context)}
         <button type="button" class="te-block te-action" id="saveAndContinue">${icon('CalendarPlus',18)}保存并续排</button>
         ${!continueTask && (source || t.start) ? `<button type="button" class="te-block te-action" id="cancelOccurrence">${icon('CalendarOff',18)}${groupOnly ? '取消整组的这次安排' : '只取消这次安排'}</button>` : ''}
         ${id && !continueTask ? `<button type="button" class="te-block te-action te-alert" id="delete">${icon('Trash2',18)}删除整个事项</button>` : ''}
-      </div>`
-    });
+      </div>`;
+  }
+
+  function taskFields(form,{M,draft}) {
     const $ = key => form.querySelector('#' + key);
     const all = s => [...form.querySelectorAll(s)];
     const show = (key, visible) => { if ($(key)) $(key).hidden = !visible; };
     const on = (key, fn) => { if ($(key)) $(key).onclick = fn; };
     const fail = (field, message) => { $(field).focus(); M.toast(message); };
     const readTime = name => $(name+'Date').value + 'T' + $(name+'Time').value;
-    const due = () => deadline && $('deadlineDate').value ? $('deadlineDate').value +
+    const due = () => draft.deadline && $('deadlineDate').value ? $('deadlineDate').value +
       ($('deadlineTime').value ? 'T' + $('deadlineTime').value : '') : null;
-    const range = () => mode === 'none' ? null : mode === 'day'
+    const range = () => draft.mode === 'none' ? null : draft.mode === 'day'
       ? {day:$('startDate').value} : {start:readTime('start'),end:readTime('end')};
-    const flexible = () => mode !== 'none' && (extended || together);
+    const flexible = () => draft.mode !== 'none' && (draft.extended || draft.together);
     const validTime = s => s.length === 16 && P.validDate(s.slice(0,10));
     const error = r => !r ? '' : r.day !== undefined ? (P.validDate(r.day) ? '' : '请选择有效日期')
       : !validTime(r.start) || !validTime(r.end) ? '请填写开始和结束日期及时间'
       : r.end <= r.start ? '结束时间应晚于开始时间'
       : P.duration(r.start,r.end) > 365 * 1440 ? '一次安排请控制在 365 天内' : '';
-    form.querySelector('.task-editor').oninput = () => {dirty = true;};
+    form.querySelector('.task-editor').oninput = () => {draft.dirty = true;};
+    return {$,all,show,on,fail,readTime,due,range,flexible,validTime,error};
+  }
 
-    // Participants other than the main task are staged separately so changing
-    // time on one task never moves its neighbours without an explicit choice.
-    const rows = (base?.items || []).filter(i => groupOnly || i.taskId !== t.id)
-      .map(i => {
-        const member = tasks.get(i.taskId);
-        return {task:member,progress:i.progress || '',mark:P.itemOutcome(member,i)};
-      });
+  function carryTasks({groupOnly,t,source,sourceItem,rows,draft},flexible) {
+    const {mark,together} = draft;
     const staysClosed = P.staysClosed;
-    const carry = () => {
-      const primaryOpen = !groupOnly && (flexible() ? !staysClosed(t,mark,sourceItem) : mark === 'unmarked');
-      if (!together) return primaryOpen ? [t.id] : [];
-      const rowOpen = r => !staysClosed(r.task,r.mark,source ? entry(source,r.task.id) : null);
-      const unfinished = [
-        ...(primaryOpen && mark !== 'done' ? [t.id] : []),
-        ...rows.filter(r => r.mark !== 'done' && rowOpen(r)).map(r => r.task.id)
-      ];
-      if (unfinished.length) return unfinished;
-      return [
-        ...(primaryOpen ? [t.id] : []),
-        ...rows.filter(rowOpen).map(r => r.task.id)
-      ];
-    };
+    const primaryOpen = !groupOnly && (flexible() ? !staysClosed(t,mark,sourceItem) : mark === 'unmarked');
+    if (!together) return primaryOpen ? [t.id] : [];
+    const rowOpen = r => !staysClosed(r.task,r.mark,source ? entry(source,r.task.id) : null);
+    const unfinished = [
+      ...(primaryOpen && mark !== 'done' ? [t.id] : []),
+      ...rows.filter(r => r.mark !== 'done' && rowOpen(r)).map(r => r.task.id)
+    ];
+    if (unfinished.length) return unfinished;
+    return [
+      ...(primaryOpen ? [t.id] : []),
+      ...rows.filter(rowOpen).map(r => r.task.id)
+    ];
+  }
+
+  function refreshTask(context,fields) {
+    const {M,plan,t,source,sourceItem,current,fixedExtension,sessions,groupOnly,draft} = context;
+    const {icon} = M;
+    const {mode,mark,together,deadline} = draft;
+    const {$,all,show,range,flexible,error,due} = fields;
     const prior = (history, id, before) => history.filter(s => s.id !== source?.id && at(s) < before && entry(s,id).progress)
       .sort((a,b) => at(b).localeCompare(at(a)))[0];
-    function update() {
-      const r = range(), timed = mode === 'time', issue = error(r);
-      const shared = source?.items.length > 1;
-      for (const b of all('[data-mode]')) {
-        b.setAttribute('aria-pressed',b.dataset.mode === mode);
-        b.hidden = b.dataset.mode === 'none' && together;
-      }
-      for (const b of all('[data-outcome]')) b.setAttribute('aria-pressed', b.dataset.outcome === mark);
-      show('teRange', !!r);
-      show('teEnd',timed);
-      show('startTime',timed);
-      show('teExtend',mode !== 'none' && !fixedExtension && !together);
-      show('teProgress',flexible());
-      show('teOutcomeHead',!groupOnly && flexible());
-      if ($('teOutcomeScope')) $('teOutcomeScope').textContent = staysClosed(t,mark,sourceItem) ? '本次安排状态 · 整项已完成' : '本次安排状态';
-      show('teMembers',together);
-      show('teShared',shared && !together);
-      show('saveAndContinue',flexible() && carry().length > 0);
-      $('teBegin').textContent = timed ? '开始' : '日期';
-      for (const input of all('.te-dates input')) input.disabled = !!input.closest('[hidden]');
-      let length = issue;
-      if (!issue && timed) {
-        const separate = shared && !together && (!flexible() || r.start !== source.start || r.end !== source.end);
-        const overlap = P.scheduledBlocks(plan).filter(s =>
-          (s.id !== current || separate) && s.start && s.start < r.end && s.end > r.start).length;
-        length = '共 ' + durationText(P.duration(r.start,r.end)) +
-          (overlap ? ' · 与 ' + overlap + ' 项重叠，仍可保存' : '');
-      } else if (!issue && r) length = '显示在当天清单，不占用时段';
-      $('teLength').textContent = length;
-      $('teLength').classList.toggle('te-alert',!!issue);
-      if (together) for (const el of all('[data-previous]')) {
-        const id = el.dataset.previous;
-        const last = r && !issue && prior(M.history.get(id) || [],id,at(r));
-        el.textContent = last ? '上次 · ' + entry(last,id).progress : '';
-      }
-      if (groupOnly) return;
-      const last = r && !issue && prior(sessions,t.id,at(r));
-      $('tePrevious').textContent = last ? '上次 · ' + entry(last,t.id).progress : '';
-      $('newSession').innerHTML = icon(together ? 'Minus' : 'ListChecks',18) +
-        (together ? '返回单项编辑' : shared ? '编辑整组安排' : '一起安排其他事项');
-      show('addDeadline',!deadline);
-      show('teDeadline',deadline);
-      $('deadlineDate').disabled = $('deadlineTime').disabled = !deadline;
-      $('teOptional').classList.toggle('empty',!$('deadlineTime').value);
-      show('dateOnly',!!$('deadlineTime').value);
-      show('teDueHint',!$('deadlineTime').value);
-      show('teLate',timed && !issue && !!due() && r.end > P.deadlineAt(due()));
+    const r = range(), timed = mode === 'time', issue = error(r);
+    const shared = source?.items.length > 1;
+    for (const b of all('[data-mode]')) {
+      b.setAttribute('aria-pressed',b.dataset.mode === mode);
+      b.hidden = b.dataset.mode === 'none' && together;
     }
+    for (const b of all('[data-outcome]')) b.setAttribute('aria-pressed', b.dataset.outcome === mark);
+    show('teRange', !!r);
+    show('teEnd',timed);
+    show('startTime',timed);
+    show('teExtend',mode !== 'none' && !fixedExtension && !together);
+    show('teProgress',flexible());
+    show('teOutcomeHead',!groupOnly && flexible());
+    if ($('teOutcomeScope')) $('teOutcomeScope').textContent = P.staysClosed(t,mark,sourceItem) ? '本次安排状态 · 整项已完成' : '本次安排状态';
+    show('teMembers',together);
+    show('teShared',shared && !together);
+    show('saveAndContinue',flexible() && carryTasks(context,flexible).length > 0);
+    $('teBegin').textContent = timed ? '开始' : '日期';
+    for (const input of all('.te-dates input')) input.disabled = !!input.closest('[hidden]');
+    let length = issue;
+    if (!issue && timed) {
+      const separate = shared && !together && (!flexible() || r.start !== source.start || r.end !== source.end);
+      const overlap = P.scheduledBlocks(plan).filter(s =>
+        (s.id !== current || separate) && s.start && s.start < r.end && s.end > r.start).length;
+      length = '共 ' + durationText(P.duration(r.start,r.end)) +
+        (overlap ? ' · 与 ' + overlap + ' 项重叠，仍可保存' : '');
+    } else if (!issue && r) length = '显示在当天清单，不占用时段';
+    $('teLength').textContent = length;
+    $('teLength').classList.toggle('te-alert',!!issue);
+    if (together) for (const el of all('[data-previous]')) {
+      const id = el.dataset.previous;
+      const last = r && !issue && prior(M.history.get(id) || [],id,at(r));
+      el.textContent = last ? '上次 · ' + entry(last,id).progress : '';
+    }
+    if (groupOnly) return;
+    const last = r && !issue && prior(sessions,t.id,at(r));
+    $('tePrevious').textContent = last ? '上次 · ' + entry(last,t.id).progress : '';
+    $('newSession').innerHTML = icon(together ? 'Minus' : 'ListChecks',18) +
+      (together ? '返回单项编辑' : shared ? '编辑整组安排' : '一起安排其他事项');
+    show('addDeadline',!deadline);
+    show('teDeadline',deadline);
+    $('deadlineDate').disabled = $('deadlineTime').disabled = !deadline;
+    $('teOptional').classList.toggle('empty',!$('deadlineTime').value);
+    show('dateOnly',!!$('deadlineTime').value);
+    show('teDueHint',!$('deadlineTime').value);
+    show('teLate',timed && !issue && !!due() && r.end > P.deadlineAt(due()));
+  }
 
+  function bindSchedule({day,from,draft},fields,update) {
+    const {$,all,readTime,validTime} = fields;
     // Keep the duration while moving the start, including across midnight.
     let prevStart = from;
     function updateTime() {
@@ -262,43 +291,50 @@
     };
     for (const b of all('[data-mode]')) b.onclick = () => {
       const next = b.dataset.mode;
-      if (next === mode) return;
+      if (next === draft.mode) return;
       const start = readTime('start');
       if (validTime(start) && P.minute(start.slice(11)) < P.START_MINUTE) {
         // The day-only shelf belongs to the planning day that begins at 06:00.
-        if (mode === 'day') $('startDate').value = P.shift($('startDate').value,1);
+        if (draft.mode === 'day') $('startDate').value = P.shift($('startDate').value,1);
         else if (next === 'day') $('startDate').value = P.columnDate(start);
       }
-      dirty = true;
-      mode = next;
+      draft.dirty = true;
+      draft.mode = next;
       updateTime();
     };
-    $('extendable').onchange = () => { extended = $('extendable').checked; update(); };
-    if (!groupOnly) {
-      // Parsing a textarea's HTML content discards the first newline.
-      $('notes').value = t.notes;
-      const paint = () => {
-        const g = plan.groups.find(g => g.id === +$('color').value);
-        $('teGroupIcon').innerHTML = icon(g.icon,18);
-        $('teGroupIcon').style.color = 'var(--tone-' + g.tone + ')';
-      };
-      paint();
-      $('color').onchange = paint;
-      on('highlight', () => { dirty = true; $('highlight').setAttribute('aria-pressed',starred = !starred); });
-      for (const b of all('[data-outcome]')) b.onclick = () => { dirty = true; mark = b.dataset.outcome; update(); };
-      on('addDeadline', () => {
-        if (!$('deadlineDate').value) $('deadlineDate').value = range()?.day || range()?.end?.slice(0,10) || day;
-        deadline = dirty = true;
-        update();
-      });
-      on('removeDeadline', () => { deadline = false; dirty = true; update(); });
-      on('dateOnly', () => { $('deadlineTime').value = ''; dirty = true; update(); });
-      for (const b of all('[data-occurrence]')) b.onclick = async () => {
-        if (dirty && !await M.confirm('切换到另一次安排？','当前未保存的修改会丢失。','切换')) return;
-        editTask({id,sessionId:b.dataset.occurrence || null});
-      };
-    }
+    $('extendable').onchange = () => { draft.extended = $('extendable').checked; update(); };
+  }
 
+  function bindTaskDetails({M,plan,t,id,day,draft},fields,update) {
+    const {icon} = M;
+    const {$,all,on,range} = fields;
+    // Parsing a textarea's HTML content discards the first newline.
+    $('notes').value = t.notes;
+    const paint = () => {
+      const g = plan.groups.find(g => g.id === +$('color').value);
+      $('teGroupIcon').innerHTML = icon(g.icon,18);
+      $('teGroupIcon').style.color = 'var(--tone-' + g.tone + ')';
+    };
+    paint();
+    $('color').onchange = paint;
+    on('highlight', () => { draft.dirty = true; $('highlight').setAttribute('aria-pressed',draft.starred = !draft.starred); });
+    for (const b of all('[data-outcome]')) b.onclick = () => { draft.dirty = true; draft.mark = b.dataset.outcome; update(); };
+    on('addDeadline', () => {
+      if (!$('deadlineDate').value) $('deadlineDate').value = range()?.day || range()?.end?.slice(0,10) || day;
+      draft.deadline = draft.dirty = true;
+      update();
+    });
+    on('removeDeadline', () => { draft.deadline = false; draft.dirty = true; update(); });
+    on('dateOnly', () => { $('deadlineTime').value = ''; draft.dirty = true; update(); });
+    for (const b of all('[data-occurrence]')) b.onclick = async () => {
+      if (draft.dirty && !await M.confirm('切换到另一次安排？','当前未保存的修改会丢失。','切换')) return;
+      editTask({id,sessionId:b.dataset.occurrence || null});
+    };
+  }
+
+  function bindMembers({M,t,tasks,plan,source,rows,draft,groupOnly},fields,update) {
+    const {esc,icon} = M;
+    const {$,all,show,fail,on} = fields;
     const query = $('sessionQuery');
     function available() {
       const chosen = new Set([t.id,...rows.map(r => r.task.id)]);
@@ -318,7 +354,7 @@
       if (!task || rows.some(r => r.task.id === task.id) || task.id === t.id) return;
       const existing = entry(source,task.id);
       rows.push({task,progress:existing?.progress || '',mark:P.itemOutcome(task,existing)});
-      dirty = true;
+      draft.dirty = true;
       query.value = '';
       drawRows();
     }
@@ -344,7 +380,7 @@
       for (const box of all('[data-mark]')) box.onchange = () => {
         const row = rows[+box.dataset.mark];
         row.mark = box.checked ? 'done' : 'unmarked';
-        dirty = true;
+        draft.dirty = true;
         drawRows();
       };
       for (const input of all('[data-progress]')) input.oninput = () => {rows[+input.dataset.progress].progress = input.value;};
@@ -353,16 +389,16 @@
         if ((row.progress || entry(source,row.task.id)?.progress) &&
             !await M.confirm('从本次安排移除？','将移除「'+row.task.title+'」的本次进度。其他安排会保留。','移除')) return;
         rows.splice(i,1);
-        dirty = true;
+        draft.dirty = true;
         drawRows();
       };
       choices();
       update();
     }
     on('newSession', async () => {
-      if (together && !await M.confirm('返回单项编辑？','其他事项在本页的修改将被放弃。','返回')) return;
-      together = !together;
-      if (together) {
+      if (draft.together && !await M.confirm('返回单项编辑？','其他事项在本页的修改将被放弃。','返回')) return;
+      draft.together = !draft.together;
+      if (draft.together) {
         $('sessionGroup').value = $('color').value;
         drawRows();
       } else {
@@ -380,22 +416,21 @@
       if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {e.preventDefault(); addTyped();}
     };
     on('createMember', addTyped);
+    if (groupOnly) drawRows();
+  }
 
-    function sharedPlan(task,r,note) {
-      const slot = {id:source?.id || P.id(),title:source?.title || '',...r};
-      const primary = groupOnly ? null : {task,mark,progress:note,append:continueTask};
-      return P.arrangeSession(plan,source,slot,rows,primary);
-    }
-    async function commit(next,message,r,again=false) {
-      if (busy) return;
+  function createTaskCommit(context,fields) {
+    const {M,t,plan,groupOnly,rows,draft} = context;
+    return async function commit(next,message,r,again=false) {
+      if (draft.busy) return;
       if (M.data !== plan) return M.toast('数据有变动，请重新打开事项');
-      busy = true;
+      draft.busy = true;
       try {
         if (!await M.change(next,message)) return;
         M.close();
         if (r) M.locate({...r,taskId:groupOnly ? rows[0]?.task.id : t.id});
         if (again) {
-          const ids = carry().filter(cid => {
+          const ids = carryTasks(context,fields.flexible).filter(cid => {
             const savedTask = M.tasks.get(cid);
             return savedTask && P.outcome(savedTask) === 'unmarked';
           });
@@ -404,16 +439,70 @@
             editTask({id:ids.length === 1 ? ids[0] : undefined,continueTask:true,following});
           }
         }
-      } finally { busy = false; }
+      } finally { draft.busy = false; }
+    };
+  }
+
+  function taskFromFields({t,draft},{$,due},title,mark) {
+    const {starred} = draft;
+    const notes = $('notes').value;
+    return P.withOutcome({...t,title,color:+$('color').value,starred,
+      deadline:due(),location:$('location').value.trim(),notes:notes === t.notes.replace(/\r\n?/g,'\n') ? t.notes : notes},mark);
+  }
+
+  function sharedPlan({source,groupOnly,plan,rows,continueTask,draft},task,r,note) {
+    const slot = {id:source?.id || P.id(),title:source?.title || '',...r};
+    const primary = groupOnly ? null : {task,mark:draft.mark,progress:note,append:continueTask};
+    return P.arrangeSession(plan,source,slot,rows,primary);
+  }
+
+  function duplicateMember({M,groupOnly,t,rows,source,continueTask},r) {
+    const members = [...(groupOnly ? [] : [t]),...rows.map(row => row.task)];
+    const same = s => P.sameRange(r,s);
+    return members.find(item => {
+      if (source && same(source) && entry(source,item.id)) return false;
+      const keepFixed = item !== t || source || continueTask;
+      return (keepFixed && same(item)) || (M.history.get(item.id) || []).some(s => s !== source && same(s));
+    });
+  }
+
+  function arrangeDraft(context,fields,title,r) {
+    const {t,plan,source,groupOnly,continueTask,draft} = context;
+    const {mark,together} = draft;
+    const {$,flexible} = fields;
+    const task = !groupOnly && taskFromFields(context,fields,title,mark);
+    const note = $('taskProgress')?.value.trim() || '';
+    const next = together || continueTask ? sharedPlan(context,task,r,note) :
+      P.arrangeTask(plan,task,source,r,flexible(),!r && source ? '' : note,flexible()?mark:undefined);
+    // Editing notes on a historical slot must not change the duration of
+    // the next drop. Only an actual time edit updates this default.
+    if (source && !groupOnly && !together && flexible() && r.start &&
+        P.sameRange(r,source) && !t.start) {
+      next.tasks = next.tasks.map(item => item.id === t.id ? {...item,duration:t.duration} : item);
     }
-    async function save(again) {
-      if (busy) return;
+    return next;
+  }
+
+  function bindTaskActions(context,fields) {
+    const {M,t,plan,source,sourceItem,groupOnly,continueTask,rows,progress,sessions,draft} = context;
+    const {$,on,range,error,flexible,fail} = fields;
+    const commit = createTaskCommit(context,fields);
+    const query = $('sessionQuery');
+
+    function validatedInput() {
       const r = range(), issue = error(r);
       const title = $('titleField')?.value.trim();
       if (!groupOnly && !title) return fail('titleField','请填写事项名称');
-      if (issue) return fail(mode === 'day' ? 'startDate' : 'endTime',issue);
-      if (deadline && !P.validDate($('deadlineDate').value)) return fail('deadlineDate','请选择截止日期');
-      if (together && query.value.trim()) return fail('sessionQuery','请选择待办、新建并加入，或清空搜索');
+      if (issue) return fail(draft.mode === 'day' ? 'startDate' : 'endTime',issue);
+      if (draft.deadline && !P.validDate($('deadlineDate').value)) return fail('deadlineDate','请选择截止日期');
+      return {title,r};
+    }
+    async function save(again) {
+      if (draft.busy) return;
+      const input = validatedInput();
+      if (!input) return;
+      const {title,r} = input;
+      if (draft.together && query.value.trim()) return fail('sessionQuery','请选择待办、新建并加入，或清空搜索');
       if (groupOnly && !rows.length) {
         if (source) return cancelOccurrence();
         return fail('sessionQuery','请先加入一件事项');
@@ -423,43 +512,22 @@
       if (source && !flexible() && r?.start && P.sameRange(t,r)) {
         return fail('startTime','此时段已有同一事项的普通安排。请改期，或保留可延长以免覆盖进度。');
       }
-      if (r && (continueTask || together)) {
-        const members = [...(groupOnly ? [] : [t]),...rows.map(row => row.task)];
-        const same = s => P.sameRange(r,s);
-        const duplicate = members.find(item => {
-          if (source && same(source) && entry(source,item.id)) return false;
-          const keepFixed = item !== t || source || continueTask;
-          return (keepFixed && same(item)) || (M.history.get(item.id) || []).some(s => s !== source && same(s));
-        });
+      if (r && (continueTask || draft.together)) {
+        const duplicate = duplicateMember(context,r);
         if (duplicate && !await M.confirm('已有相同安排','「'+duplicate.title+'」已经安排在这个时间。继续保存会增加一次相同的安排。','仍然保存')) return;
       }
-      const notes = !groupOnly && $('notes').value;
-      const task = !groupOnly && P.withOutcome({...t,title,color:+$('color').value,starred,
-        deadline:due(),location:$('location').value.trim(),notes:notes === t.notes.replace(/\r\n?/g,'\n') ? t.notes : notes},mark);
-      const note = $('taskProgress')?.value.trim() || '';
-      const next = together || continueTask ? sharedPlan(task,r,note) :
-        P.arrangeTask(plan,task,source,r,flexible(),!r && source ? '' : note,flexible()?mark:undefined);
-      // Editing notes on a historical slot must not change the duration of
-      // the next drop. Only an actual time edit updates this default.
-      if (source && !groupOnly && !together && flexible() && r.start &&
-          P.sameRange(r,source) && !t.start) {
-        next.tasks = next.tasks.map(item => item.id === t.id ? {...item,duration:t.duration} : item);
-      }
+      const next = arrangeDraft(context,fields,title,r);
       return commit(next,continueTask ? '已续排' : r ? '已保存安排' : '已保存事项',r,again);
     }
     async function completeWhole() {
-      if (busy) return;
-      const r = range(), issue = error(r);
-      const title = $('titleField')?.value.trim();
-      if (!title) return fail('titleField','请填写事项名称');
-      if (issue) return fail(mode === 'day' ? 'startDate' : 'endTime',issue);
-      if (deadline && !P.validDate($('deadlineDate').value)) return fail('deadlineDate','请选择截止日期');
-      const notes = $('notes').value;
-      const task = P.withOutcome({...t,title,color:+$('color').value,starred,
-        deadline:due(),location:$('location').value.trim(),notes:notes === t.notes.replace(/\r\n?/g,'\n') ? t.notes : notes},'unmarked');
+      if (draft.busy) return;
+      const input = validatedInput();
+      if (!input) return;
+      const {title,r} = input;
+      const task = taskFromFields(context,fields,title,'unmarked');
       const note = $('taskProgress')?.value.trim() || '';
-      const preserveMark = P.preservedMark(sourceItem,mark);
-      const arranged = together ? sharedPlan(task,r,note) :
+      const preserveMark = P.preservedMark(sourceItem,draft.mark);
+      const arranged = draft.together ? sharedPlan(context,task,r,note) :
         P.arrangeTask(plan,task,source,r,flexible(),!r && source ? '' : note,preserveMark);
       const next = P.setTaskOutcome(arranged,t.id,'done');
       return commit(next,'整项已完成',r,false);
@@ -480,9 +548,27 @@
       const text = '将删除「' + t.title + '」' + (count ? '和全部 ' + count + ' 次安排及进度' : '') + '。其他事项会保留。';
       if (await M.confirm('删除整个事项？',text,'删除')) return commit(P.removeTask(plan,t.id),'已删除事项');
     });
-    if (groupOnly) drawRows();
+    return save;
+  }
+
+  function editTask(options = {}) {
+    const context = taskContext(options);
+    if (context.error) return window.Mobile.toast(context.error);
+    const {M,id,groupOnly,continueTask,draft} = context;
+    const form = M.sheet({
+      title: continueTask ? '继续安排' : groupOnly ? '编辑整组安排' : id ? '编辑事项' : '新建事项',
+      onSubmit: () => save(false),
+      onCancel: () => !draft.busy && (!draft.dirty || M.confirm('放弃这次修改？','尚未保存的内容会丢失。','放弃修改')),
+      html: taskSheetHTML(context)
+    });
+    const fields = taskFields(form,context);
+    const update = () => refreshTask(context,fields);
+    bindSchedule(context,fields,update);
+    if (!groupOnly) bindTaskDetails(context,fields,update);
+    bindMembers(context,fields,update);
+    const save = bindTaskActions(context,fields);
     update();
-    if (!id && !groupOnly) $('titleField').focus({preventScroll:true});
+    if (!id && !groupOnly) fields.$('titleField').focus({preventScroll:true});
   }
 
   function editMarker({id, day = P.columnDate(), at: atSeed, title: titleSeed = '', allowSwitch = false} = {}) {
