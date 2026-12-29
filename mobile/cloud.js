@@ -38,11 +38,12 @@
          !/^[a-f0-9]{32}$/.test(value.sessionEpoch)))||
        (!account&&(typeof value.token!=='string'||(value.enabled&&!value.token)||
          (!offline&&serverOrigin(value.serverUrl)!==(value.serverUrl||location.origin)))))throw fail('invalid_state');
-    if(value.syncBase!==null)DesktopSync.parse(JSON.stringify(value.syncBase));
+    if(value.syncBase!==null)value.syncBase=DesktopSync.parse(JSON.stringify(value.syncBase));
     if(value.conflict!==null&&(!['Conflict','Incompatible'].includes(value.conflict?.code)||
         !(value.conflict.rev===null||/^"[\x21\x23-\x7e]+"$/.test(value.conflict.rev))))throw fail('invalid_state');
     return value;
   }
+  const encode=s=>JSON.stringify({...s,syncBase:s.syncBase&&P.wire(s.syncBase)});
   function available(){
     return active&&(!id||!authFailed)&&!document.hidden&&navigator.onLine!==false&&state.enabled&&!state.needsLogin&&
       !M.locked&&!settingsChanged&&!switching&&!configuring&&!broken&&!!token();
@@ -51,6 +52,8 @@
   function invalidate(){
     if(settingsChanged)return;
     settingsChanged=true;
+    M.ai?.dispose();
+    if(!profiles.current())M.disposeView?.({stale:true});
     credential=null;
     if(!switching)cancelAccount();
     pause();
@@ -66,7 +69,7 @@
         if(raw===stored)return true;
         // Another tab may have already removed this session. Accept only
         // the exact revocation transition on this plan and epoch.
-        if(id&&raw===JSON.stringify({...state,...revoked})){
+        if(id&&raw===encode({...state,...revoked})){
           stored=raw;state={...state,...revoked};
           credential=null;
           authFailed=true;
@@ -80,12 +83,12 @@
   }
   // Compare the live session as well as its generation. A storage event may
   // still be queued when a suspended tab resumes a fetch or a form submit.
-  async function locked(work,credentials=!!credential){
+  async function locked(work,credentials=!!credential,verify){
     try{
       return await profiles.run(ctx=>{
         if(!currentOnDisk()||(id&&credential&&!DesktopSync.same(ctx.session,credential)))throw fail('stale');
         return work(ctx);
-      },{credentials});
+      },{credentials,verify});
     }catch(e){
       if(e.code==='stale')invalidate();
       throw e;
@@ -93,7 +96,7 @@
   }
   function putState(ctx,changes){
     const next={...state,...changes};
-    const text=JSON.stringify(next);
+    const text=encode(next);
     if(text!==stored)ctx.set(key,text);
     const previous=state,raw=stored;
     ctx.onAbort(()=>{state=previous;stored=raw;});
@@ -112,24 +115,26 @@
       return false;
     }finally{update();}
   }
-  async function writePlan(value,{backup,commit,track}){
+  async function writePlan(value,{backup,commit,track,guard,verify}){
     if(switching||broken){M.toast('档案切换中或配置损坏，已暂停写入。');return false;}
+    const {id:profileKey,version:profileEpoch}=profiles,generation=configGeneration;
     try{
       return await locked(ctx=>{
         if(switching||commit&&(!commit.request.current()||M.editing))return false;
+        if(guard&&(profileKey!==profiles.id||profileEpoch!==profiles.version||!profiles.current()||
+            generation!==configGeneration||configuring||broken||!guard()))return false;
         const old=localStorage.getItem(profiles.key);
-        if(old&&backup){
-          try{ctx.set(profiles.key+'.previous',old);}catch{/* Keep the previous working copy. */}
+        if(state.enabled){
+          const bytes=new TextEncoder().encode(value).byteLength;
+          if(bytes>P.MAX_SYNC_BYTES){M.toast(M.limitMessage(bytes));return false;}
         }
+        if(old&&backup)ctx.set(profiles.key+'.previous',old);
         ctx.set(profiles.key,value);
         track(ctx);
         if(commit)putState(ctx,commit.changes);
-        else if(!state.dirty){
-          // Saving the draft takes priority. On restart recompute dirty from the base.
-          try{putState(ctx,{dirty:true});}catch{state.dirty=true;storageError=quota;}
-        }
+        else if(!state.dirty)putState(ctx,{dirty:true});
         return true;
-      });
+      },!!credential,verify);
     }catch(e){
       if(settingsChanged){M.toast(stale);return false;}
       throw e;
@@ -143,6 +148,7 @@
     stream=null;
   }
   function reset(){
+    M.ai?.dispose();
     configGeneration++;
     pause();
     pending=null;refreshQueued=false;announced=false;
@@ -155,9 +161,13 @@
     configuring=true;
     update();
     try{return await applyConfiguration(input);}
-    finally{configuring=false;resume();}
+    finally{configuring=false;M.refreshAISettings?.();resume();}
   }
   async function applyConfiguration({enabled,serverUrl,token:legacyToken=''}){
+    if(enabled){
+      const bytes=Math.max(P.planBytes(M.data),new TextEncoder().encode(localStorage.getItem(profiles.key)||'').length);
+      if(bytes>P.MAX_SYNC_BYTES)return M.limitMessage(bytes);
+    }
     let changes={enabled,lastError:''};
     if(id){
       if(!credential||state.needsLogin||authFailed)return expired;
@@ -207,6 +217,7 @@
   }
   async function checkAuthorization(status){
     if(status!==401&&status!==403)return false;
+    M.ai?.dispose();
     authFailed=true;
     stopEvents();
     if(id){
@@ -231,8 +242,28 @@
     update();
     return true;
   }
+  function oversized(draft,result,request,blocked){
+    // Keep the last validated server copy in memory only. A local edit
+    // retries the three-way merge against the same ancestor and ETag.
+    pending={draft,result,request,blocked};
+    M.refreshInsight?.();
+    update();
+  }
   async function record(result,request){
-    if(!request.current()||await checkAuthorization(result.httpStatus))return;
+    if(!request.current()||await checkAuthorization(result.httpStatus)||!request.current())return;
+    // CloudSync checks the merged body before retrying a 409. Its 413 also
+    // covers invalidly large responses, which are not safe to offer as plans.
+    if(result.httpStatus===413&&result.base&&result.remote&&result.remoteRev&&
+        new TextEncoder().encode(result.remoteText).length<=P.MAX_SYNC_BYTES){
+      try{
+        const remote=DesktopSync.parse(result.remoteText);
+        if(P.planBytes(remote)<=P.MAX_SYNC_BYTES&&P.planBytes(result.local)<=P.MAX_SYNC_BYTES&&
+           P.planBytes(DesktopSync.merge(result.base,result.local,remote))>P.MAX_SYNC_BYTES){
+          oversized(result.base,{plan:remote,rev:result.remoteRev,status:'pulled'},request,result.local);
+          return;
+        }
+      }catch{/* Keep the original HTTP error for an unusable snapshot. */}
+    }
     if(result.code==='Conflict'||result.code==='Incompatible'){
       announced=false;
       await save({lastError:'',conflict:{code:result.code,rev:result.remoteRev??null}},request);
@@ -276,6 +307,8 @@
   // Rebase edits made during the request and during a deferred editor save.
   async function apply({draft,result},request){
     if(!request.current())return;
+    request.incoming={draft,result};
+    M.refreshInsight?.();
     const latest=M.data;
     let next=result.plan;
     if(DesktopSync.same(draft,result.plan))next=latest;
@@ -285,6 +318,10 @@
         await record({code:error instanceof DesktopSync.Incompatible?'Incompatible':'Conflict',remoteRev:result.rev},request);
         return;
       }
+    }
+    if(next&&P.planBytes(next)>P.MAX_SYNC_BYTES){
+      oversized(draft,result,request,latest);
+      return;
     }
     const base=result.rev===null?null:result.plan;
     const dirty=!DesktopSync.same(next??latest,base??P.initial());
@@ -296,7 +333,7 @@
     const changes={syncBase:base,remoteRev:result.rev,dirty,lastSyncedAt:new Date().toISOString(),
       lastError:'',conflict:null};
     if(next&&!DesktopSync.same(latest,next)){
-      if(!await M.change(next,'',{fromCloud:true,commit:{changes,request}})){
+      if(!await M.change(next,'',{fromCloud:true,commit:{changes,request,discardUndo:!!state.conflict}})){
         if(!request.current()||settingsChanged)return;
         if(M.blocksSyncUpdate)pending={draft,result,request};
         else storageError='云端日程尚未保存到手机，请检查本机存储后重试。';
@@ -318,8 +355,10 @@
       const result=await client.sync({base,baseRev,local:draft,signal});
       if(!controller.current()||!currentOnDisk()||authFailed)return;
       if(!result.ok){await record(result,controller);return;}
-      if(M.busy||M.blocksSyncUpdate&&!DesktopSync.same(draft,result.plan))pending={draft,result,request:controller};
-      else await apply({draft,result},controller);
+      if(M.busy||M.blocksSyncUpdate&&!DesktopSync.same(draft,result.plan)){
+        pending={draft,result,request:controller};
+        M.refreshInsight?.();
+      }else await apply({draft,result},controller);
     });
   }
   async function withOperation(work){
@@ -349,6 +388,7 @@
       return;
     }
     if(pending){
+      if(pending.blocked===M.data)return;
       const outcome=pending;
       pending=null;
       if(currentOnDisk()&&outcome.request.current())void withOperation(controller=>apply(outcome,controller));
@@ -545,9 +585,10 @@
     if($('#accountForm')||settingsChanged||!state.enabled||!state.conflict||M.blocksSyncUpdate||dialog.open)return;
     announced=true;
     $('#cloudConflictNote').textContent=state.conflict.code==='Incompatible'
-      ?'云端日程含有此版本无法读取的数据。请更新 Meridian 后再尝试采用云端，或选择用手机日程替换云端。'
+      ?'云端日程含有此版本无法读取的数据。请更新 Meridian 后再尝试采用云端，当前不能覆盖云端。'
       :'手机与云端的修改无法自动合并。请选择要保留的日程。备份会导出当前手机上的内容。';
     $('#cloudConflictError').hidden=true;
+    $('#cloudKeepLocal').disabled=state.conflict.code==='Incompatible';
     dialog.showModal();
   }
   async function resolveConflict(useRemote){
@@ -557,6 +598,8 @@
     }
     const draft=M.data;
     const conflict=state.conflict;
+    if(!useRemote&&conflict.code==='Incompatible')return;
+    if(!useRemote&&P.planBytes(draft)>P.MAX_SYNC_BYTES)return showResolutionError(M.limitMessage(P.planBytes(draft)));
     const buttons=dialog.querySelectorAll('button');
     buttons.forEach(button=>button.disabled=true);
     $('#cloudConflictError').hidden=true;
@@ -566,25 +609,41 @@
       if(useRemote){
         result=await createClient(controller).sync({signal});
         if(!controller.current())return;
+        if(result.ok&&result.rev!==conflict.rev){
+          await save({conflict:{code:'Conflict',rev:result.rev}},controller);
+          showResolutionError('云端日程在处理期间有更新，请重新选择。');
+          return;
+        }
         if(result.ok&&!result.plan){
           showResolutionError('云端暂无日程。可以保留手机日程并上传。');
           return;
         }
       }else{
-        // An explicit replacement still uses CAS, even if this client cannot
-        // parse the cloud plan. A new revision requires a new confirmation.
+        // A 409 may introduce an incompatible document. Inspect it before
+        // offering to replace a newly observed revision.
         const match=conflict.rev;
         const response=await checkedFetch(controller,server()+'/api/plan',{
           method:'PUT',signal,cache:'no-store',credentials:'omit',redirect:'error',
           headers:{Authorization:'Bearer '+token(),'Content-Type':'application/json',
             ...(match===null?{'If-None-Match':'*'}:{'If-Match':match})},
-          body:JSON.stringify(draft)
+          body:P.serialize(draft)
         });
         if(!controller.current())return;
         const rev=response.headers.get('ETag');
         const validRev=/^"[\x21\x23-\x7e]+"$/.test(rev||'');
         if(response.status===404||(response.status===409&&validRev)){
-          await save({conflict:{code:conflict.code,rev:response.status===404?null:rev}},controller);
+          if(response.status===409){
+            const raw=await response.text();
+            try{
+              if(new TextEncoder().encode(raw).length>P.MAX_SYNC_BYTES||
+                P.planBytes(DesktopSync.parse(raw))>P.MAX_SYNC_BYTES)throw fail('payload_too_large');
+            }catch{
+              await save({conflict:{code:'Incompatible',rev}},controller);
+              showResolutionError('云端日程无法读取或超过容量限制，不能覆盖。');
+              return;
+            }
+          }
+          await save({conflict:{code:'Conflict',rev:response.status===404?null:rev}},controller);
           showResolutionError('云端日程在处理期间有更新，请重新选择。');
           return;
         }
@@ -612,6 +671,7 @@
       }else showResolutionError(storageError||state.lastError);
     });
     buttons.forEach(button=>button.disabled=false);
+    if(state.conflict?.code==='Incompatible')$('#cloudKeepLocal').disabled=true;
     if(state.lastError&&dialog.open&&$('#cloudConflictError').hidden)showResolutionError(state.lastError);
   }
   function showResolutionError(message){
@@ -680,7 +740,7 @@
       const previous=await locked(ctx=>{
         checkSwitch(target,keepConflict);
         const session=credential;
-        if(id&&target!==id&&state.enabled)ctx.set(key,JSON.stringify({...state,enabled:false}));
+        if(id&&target!==id&&state.enabled)ctx.set(key,encode({...state,enabled:false}));
         if(next){
           if(requireCandidate()!==next)throw fail('candidate_expired');
           const preview=profiles.snapshot(target);
@@ -692,6 +752,7 @@
         }else profiles.activate(ctx,null);
         return session;
       },true);
+      M.disposeView?.();
       clearTimeout(expiry);candidate=null;credential=null;
       if(logout){
         const confirmed=await revoke(previous,action);
@@ -772,7 +833,7 @@
       if(next.exists)throw fail('invalid_state');
       copy=await profiles.offline();
       if(!copy)throw fail('empty');
-      if(!await M.confirm('确认复制离线日程？','将本机离线日程中的 '+copy.count+' 件事项复制到「'+
+      if(!await M.confirm('确认复制离线日程？','将本机离线日程中的 '+copy.count+' 件事项、'+copy.goals+' 个月计划、'+copy.memos+' 条随心记和 '+copy.notes+' 条批注复制到「'+
         next.session.username+'」。源摘要 '+copy.summary+'。原日程保留，不复制同步基准。','确认复制'))return;
     }
     if(!id&&state.token&&!await M.confirm('停用旧密钥？','切换到账号将关闭原日程的同步并清除本机旧密钥，日程仍保留。','继续'))return;
@@ -781,7 +842,25 @@
   }
 
   M.sync={start,configure,writePlan,localChange,settle,showConflict,request,activateAccount,cancelAccount,currentOnDisk,
-    retry(){if(id&&(authFailed||state.needsLogin))return;authFailed=false;resume();},
+    retry(){
+      if(id&&(authFailed||state.needsLogin))return;
+      if(pending?.blocked&&available())pending=null;
+      authFailed=false;resume();
+    },
+    exportCopy(remote){
+      if(!pending?.blocked||!pending.request.current()||!currentOnDisk())return;
+      return M.exportFile(remote?pending.result.plan:M.data,remote?'cloud':'local');
+    },
+    pendingMemo(id,body){
+      const incoming=pending||operation?.incoming;
+      const plan=incoming?.result.plan;
+      if(!plan)return;
+      const memo=plan.memos.find(m=>m.id===id);
+      if(!memo)return incoming.draft.memos.some(m=>m.id===id)?'removed':undefined;
+      return memo.body!==body?'changed':'same';
+    },
+    get enabled(){return state.enabled;},
+    get stale(){return settingsChanged||switching||broken;},
     get configuring(){return configuring;},
     get settings(){
       return id?{account:true,enabled:state.enabled,username:state.username,emailVerified:state.emailVerified,
@@ -791,6 +870,7 @@
     get status(){
       if(settingsChanged)return {kind:'error',text:stale};
       if(configuring)return {kind:'working',text:'正在保存同步设置…'};
+      if(pending?.blocked)return {kind:'error',copies:true,text:'合并后超过云同步上限 2 MiB，已暂停上传。请导出两份副本，精简后再同步。'};
       if(storageError)return {kind:'error',text:storageError};
       if(id&&state.needsLogin)return {kind:'error',text:expired};
       if(legacyCheck&&!state.enabled)return {kind:'off',text:'旧密钥需要验证服务器模式。请手动启用同步。'};

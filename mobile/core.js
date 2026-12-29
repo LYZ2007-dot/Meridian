@@ -42,7 +42,36 @@ window.Mobile = (() => {
     }
     index();
   }
-  async function change(plan,message,{restore=false,undo=false,fromCloud=false,commit}={}){
+  const limitMessage=n=>'共 '+n+' 字节，超过云同步上限 2 MiB。请精简内容或关闭同步后保存。';
+  function capacity(plan=data,expected=false){
+    const bytes=P.planBytes(plan),ratio=bytes/P.MAX_SYNC_BYTES;
+    const warning=ratio>=.95?'紧张':ratio>=.8?'提醒':'';
+    return `<p class="mv-capacity" data-warning="${warning}">${expected?'预计':'当前'} ${bytes.toLocaleString('zh-CN')} 字节 · 云容量 ${ratio<.01?'不足 1':Math.floor(ratio*100)}% / 2 MiB${bytes>P.MAX_SYNC_BYTES?' · 超出同步上限':warning?' · 容量'+warning:''}${bytes>20*1024*1024?' · 超过跨端导入上限':''}</p>`;
+  }
+  // Preview byte counts on a debounce. Never commit a projection.
+  function estimate(node,build){
+    clearTimeout(node.estimateTimer);
+    node.estimateTimer=setTimeout(()=>{
+      if(!node.isConnected)return;
+      try{node.innerHTML=capacity(build(),true);}
+      catch{node.innerHTML=capacity();}
+    },220);
+  }
+  // Reapply the inverse of the last local edit on top of the cloud update.
+  // Rebase older entries only when exposed, not 30 entire plans per pull.
+  function rebaseUndo(next){
+    const entry=undoLog.at(-1);
+    if(!entry||entry.after===next||DesktopSync.same(entry.after,next))return;
+    try{
+      const before=DesktopSync.merge(entry.after,entry.before,next);
+      if(!DesktopSync.same(before,next)&&(!Mobile.sync?.enabled||P.planBytes(before)<=P.MAX_SYNC_BYTES)){
+        entry.before=before;entry.after=next;
+        return;
+      }
+    }catch{/* A conflicting inverse must never overwrite another device's edit. */}
+    undoLog.length=0;
+  }
+  async function change(plan,message,{restore=false,undo=false,fromCloud=false,commit,guard,verify}={}){
     if(MobileProfiles.invalid){toast('本机档案指针损坏，已暂停写入。');return false;}
     if(writing){toast('正在保存，请稍后再试');return false;}
     if(missingBridge){toast('无法连接本机存储，请重新载入');return false;}
@@ -50,8 +79,13 @@ window.Mobile = (() => {
     let next;
     try{next=P.validate(plan);}catch(e){toast(e.message);return false;}
     writing=true;
-    const value=JSON.stringify(next);
+    const value=P.serialize(next);
+    const bytes=new TextEncoder().encode(value).length;
+    if(Mobile.sync?.enabled&&bytes>P.MAX_SYNC_BYTES){
+      writing=false;toast(limitMessage(bytes));return false;
+    }
     try{
+      if(guard&&!guard())return false;
       if(native)await native.postMessage({action:'write',value});
       else if(Mobile.sync){
         // Update the exact snapshot with the localStorage write. A heartbeat
@@ -61,16 +95,17 @@ window.Mobile = (() => {
           saved=value;
           ctx.onAbort(()=>{saved=old;});
         };
-        if(!await Mobile.sync.writePlan(value,{backup:!protectedRead,commit,track}))return false;
+        if(!await Mobile.sync.writePlan(value,{backup:!protectedRead,commit,track,guard,verify}))return false;
       }else{
         const old=localStorage.getItem(key);
-        if(!restore&&old!==saved){toast('另一窗口已改动数据，请刷新后再编辑');return false;}
-        // A second copy may exceed the quota. Prefer saving the current plan.
-        if(old&&!protectedRead){
-          try{localStorage.setItem(prevKey,old);}catch{localStorage.removeItem(prevKey);}
-        }
+        if(old!==saved){toast('另一窗口已改动数据，请刷新后再编辑');return false;}
+        const prior=localStorage.getItem(prevKey);
+        if(old&&!protectedRead)localStorage.setItem(prevKey,old);
         try{localStorage.setItem(key,value);}
-        catch{localStorage.removeItem(prevKey);localStorage.setItem(key,value);}
+        catch(error){
+          if(prior===null)localStorage.removeItem(prevKey);else localStorage.setItem(prevKey,prior);
+          throw error;
+        }
       }
     }catch(e){
       toast('未保存，请检查本机空间或存储权限后重试');
@@ -82,24 +117,30 @@ window.Mobile = (() => {
       if(!fromCloud)queueMicrotask(()=>Mobile.sync?.settle());
     }
     if(fromCloud){
-      undoLog.length=0;
-      notice.querySelector('button')?.remove();
-    }else if(undo)undoLog.pop();
-    else if(!protectedRead){
-      undoLog.push(data);
+      if(commit?.discardUndo)undoLog.length=0;
+      else rebaseUndo(next);
+      if(!undoLog.length)notice.querySelector('button')?.remove();
+    }else if(undo){
+      undoLog.pop();
+      rebaseUndo(next);
+    }else if(!protectedRead){
+      undoLog.push({before:data,after:next});
       if(undoLog.length>30)undoLog.shift();
     }
+    Mobile.invalidateMemoIndex?.();
     saved=value;data=next;protectedRead=false;
+    Mobile.refreshInsight?.();
     if(!fromCloud)Mobile.sync?.localChange();
     index();
     if(fromCloud)Mobile.renderSynced();
     else Mobile.render();
     if(message)toast(message,!undo&&undoLog.length>0);
+    Mobile.refreshSettingsPlan?.();
     return true;
   }
   async function undo(){
     if(!undoLog.length)return false;
-    return change(undoLog.at(-1),'已撤销',{undo:true});
+    return change(undoLog.at(-1).before,'已撤销',{undo:true});
   }
   async function previous(){
     if(!MobileProfiles.current())throw MobileProfiles.fail('stale');
@@ -136,10 +177,12 @@ window.Mobile = (() => {
     if(canUndo)notice.querySelector('button').onclick=undo;
     noticeTimer=setTimeout(()=>notice.hidden=true,canUndo?4000:3100);
   }
-  function sheet({title,html,action='保存',onSubmit,onCancel,allowSync=false,noValidate=false}){
+  function sheet({title,html,action='保存',onSubmit,onCancel,onClose,allowSync=false,noValidate=false}){
     if(sheetBox.hidden)returnFocus=document.activeElement;
     notice.hidden=true;
-    activeSheet={onSubmit,onCancel,allowSync};
+    activeSheet?.onClose?.();
+    Mobile.resetViewEditor?.();
+    activeSheet={onSubmit,onCancel,onClose,allowSync};
     form.noValidate=noValidate;
     $('#sheetTitle').textContent=title;
     $('#sheetCancel').textContent=action?'取消':'完成';
@@ -154,17 +197,27 @@ window.Mobile = (() => {
     return form;
   }
   function close(){
+    activeSheet?.onClose?.();
+    Mobile.resetViewEditor?.();
     activeSheet=null;
     sheetBox.hidden=true;
     $('#app').inert=false;
     $('#sheetBody').replaceChildren();
+    if(returnFocus&&!returnFocus.isConnected){
+      // A successful save can replace the card that launched this sheet.
+      const memo=returnFocus.closest('[data-memo-id]')?.dataset.memoId;
+      const goal=returnFocus.closest('[data-month-goal]')?.dataset.monthGoal;
+      const parent=memo?$('[data-memo-id="'+memo+'"]'):goal?$('[data-month-goal="'+goal+'"]'):null;
+      const attr=Array.from(returnFocus.attributes).find(a=>/^data-(memo|month)-/.test(a.name));
+      returnFocus=attr&&parent?.querySelector('['+attr.name+']')||$('#nav [aria-current]');
+    }
     returnFocus?.focus({preventScroll:true});
     returnFocus=null;
     queueMicrotask(()=>Mobile.sync?.settle());
   }
   async function cancel(){
     const original=activeSheet;
-    if(!original||original.busy||!prompt.hidden)return;
+    if(!original||writing||original.busy||!prompt.hidden)return;
     if((await original.onCancel?.())!==false&&activeSheet===original)close();
   }
   form.onsubmit=async e=>{
@@ -210,8 +263,8 @@ window.Mobile = (() => {
   return {$,esc,icon,pretty,short,rangeText,native,missingBridge,state,tasks,groups,history,
     get data(){return data;},get canUndo(){return !!undoLog.length;},
     get locked(){return protectedRead;},get busy(){return writing;},
-    get blocksSyncUpdate(){return writing||!prompt.hidden||(activeSheet&&!activeSheet.allowSync);},
-    get editing(){return !prompt.hidden||!!(activeSheet&&!activeSheet.allowSync);},
+    get blocksSyncUpdate(){return writing||Mobile.hasViewDraft?.()||!prompt.hidden||(activeSheet&&!activeSheet.allowSync);},
+    get editing(){return !!Mobile.hasViewDraft?.()||!prompt.hidden||!!(activeSheet&&!activeSheet.allowSync);},
     currentOnDisk:()=>MobileProfiles.current()&&localStorage.getItem(key)===saved,
-    load,change,previous,undo,toggle,defaultTime,toast,sheet,close,confirm};
+    capacity,estimate,limitMessage,load,change,previous,undo,toggle,defaultTime,toast,sheet,close,confirm};
 })();

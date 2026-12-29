@@ -20,7 +20,7 @@ const at=(day,hour)=>new Date(day+'T'+hour+':00+08:00');
 const phone={...devices['iPhone 13'],viewport:{width:390,height:844},
   locale:'zh-CN',timezoneId:'Asia/Shanghai',deviceScaleFactor:1};
 
-// Playwright's service-worker support requires Chromium and a secure origin.
+// Verify the controlling service worker on loopback. WebKit does not expose fromServiceWorker().
 async function offline(page){
   const types={'index.html':'text/html; charset=utf-8','manifest.webmanifest':'application/manifest+json',
     'sw.js':'application/javascript','icon-180.png':'image/png','icon-192.png':'image/png','icon-512.png':'image/png'};
@@ -51,8 +51,12 @@ async function offline(page){
     await page.locator('#sheetSave').tap();
     await page.locator('#titleField').waitFor({state:'hidden'});
     await page.context().setOffline(true);
+    // Stop the HTTP listener too. A WebKit transport which ignores the
+    // simulated offline flag still cannot fetch a replacement document.
+    server.close();server.closeAllConnections();
     const response=await page.reload();
-    assert.ok(response.fromServiceWorker());
+    if(engine!=='webkit')assert.ok(response.fromServiceWorker());
+    assert.ok(await page.evaluate(()=>!!navigator.serviceWorker.controller));
     await page.locator('[data-tab="tasks"]').tap();
     await page.getByText('离线记录',{exact:true}).first().waitFor();
     console.log('PASS 主屏幕网页在子路径缓存后可断网重载，保留同源本地日程');
@@ -76,7 +80,7 @@ async function run(){
   const shot=name=>page.screenshot({path:path.join(dir,'mobile-'+engine+'-'+name+'.png')});
   const read=()=>page.evaluate(k=>JSON.parse(localStorage.getItem(k)),key);
   const tap=s=>$(s).first().tap();
-  const tab=name=>tap('#nav [data-tab="'+name+'"]');
+  const tab=name=>tap((['tasks','all'].includes(name)?'#top':'#nav')+' [data-tab="'+name+'"]');
   const day=d=>tap('[data-day="'+d+'"]');
   const edit=id=>'[data-edit="'+id+'"]';
   const check=id=>'[data-check="'+id+'"]';
@@ -196,7 +200,7 @@ async function run(){
     await fill('startTime','13:00');
     await fill('endTime','14:30');
     await save();
-    const backup=P.validate(await read());
+    const backup=P.wire(P.validate(await read()));
     assert.equal(backup.tasks.find(t=>t.title==='实验汇报').start,today+'T13:00');
     await tap('#settings');
     const [download]=await Promise.all([page.waitForEvent('download'),tap('[data-action="export"]')]);
@@ -512,10 +516,8 @@ async function run(){
     assert.equal(await page.evaluate(()=>Mobile.change(Planner.initial())),false);
     assert.equal(await page.evaluate(()=>sessionStorage.getItem('plan')),newer);
     console.log('PASS 原生 iOS 启动发现 v1 未知字段时提示升级并拒绝写入');
-    if(engine!=='webkit'){
-      await open();
-      await offline(page);
-    }
+    await open();
+    await offline(page);
     assert.deepEqual(errors,[]);
   } catch(e){
     if(page)await shot('failure');

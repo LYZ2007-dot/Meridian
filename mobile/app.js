@@ -1,15 +1,43 @@
 'use strict';
 ((M,P)=>{
   const {$,state:S,icon}=M;
-  const tabs={agenda:M.agenda,tasks:M.todo,all:M.library};
+  const tabs={agenda:M.agenda,tasks:M.todo,all:M.library,month:M.month,memos:M.memos};
+  const prefKey='meridian.view.v21.'+(MobileProfiles.id||'offline');
+  const persist=!M.native&&!M.missingBridge&&!MobileProfiles.invalid;
+  S.metric='minutes';
+  if(persist)try{
+    const pref=JSON.parse(localStorage.getItem(prefKey));
+    if(['agenda','month','memos'].includes(pref?.view))S.tab=pref.view;
+    if(['minutes','completion','off'].includes(pref?.metric))S.metric=pref.metric;
+  }catch{}
+  let lastPref,previous;
+  const scroll={};
+  function scheduleBar(){
+    $('#top').insertAdjacentHTML('afterbegin',`<nav class="mv-schedule" aria-label="日程导航">
+      <button data-schedule-home aria-label="返回当天">${icon('CalendarClock',17)} 今天</button>
+      <button data-tab="tasks">${icon('ListTodo',17)} 待办</button>
+      <button data-tab="all">${icon('NotebookTabs',17)} 全部</button></nav>`);
+    for(const b of document.querySelectorAll('#top [data-tab]'))
+      if(b.dataset.tab===S.tab)b.setAttribute('aria-current','page');
+  }
   function render(reset=false){
-    const y=$('#view').scrollTop;
-    for(const b of document.querySelectorAll('[data-tab]')){
-      if(S.tab===b.dataset.tab)b.setAttribute('aria-current','page');
+    const view=$('#view'), y=view.scrollTop;
+    if(previous)scroll[previous]=y;
+    const main=['month','memos'].includes(S.tab)?S.tab:'agenda';
+    $('#app').dataset.mainView=main;
+    $('#add').setAttribute('aria-label',({month:'新增月计划',memos:'写随心记'})[main]||'新建事项');
+    for(const b of document.querySelectorAll('#nav [data-tab]')){
+      if(main===b.dataset.tab)b.setAttribute('aria-current','page');
       else b.removeAttribute('aria-current');
     }
+    const pref=JSON.stringify({view:main,metric:S.metric});
+    if(persist&&pref!==lastPref&&MobileProfiles.current())try{
+      localStorage.setItem(prefKey,pref);lastPref=pref;
+    }catch{}
     tabs[S.tab]();
-    $('#view').scrollTop=reset?0:y;
+    if(main==='agenda')scheduleBar();
+    view.scrollTop=reset?(main==='agenda'?0:scroll[S.tab]||0):y;
+    previous=S.tab;
     if(reset&&S.tab==='agenda')M.scrollAgenda();
   }
   function goDay(day,range){
@@ -37,7 +65,7 @@
     M.refreshSettingsPlan();
   }
   Object.assign(M,{render,renderSynced,goDay,locate});
-  for(const [name,glyph] of Object.entries({agenda:'CalendarDays',tasks:'ListTodo',all:'NotebookTabs'})){
+  for(const [name,glyph] of Object.entries({agenda:'CalendarClock',month:'CalendarDays',memos:'NotebookPen'})){
     const b=$('[data-tab="'+name+'"]');
     b.innerHTML=icon(glyph,23)+b.textContent;
   }
@@ -48,7 +76,10 @@
     const b=e.target.closest('button');
     if(!b||b.disabled||M.busy)return;
     const d=b.dataset;
-    if(d.tab){S.tab=d.tab;render(true);}
+    if(d.tab){S.tab=d.tab;render(true);return;}
+    if('scheduleHome' in d)return goDay(P.columnDate());
+    if(b.id==='add'&&S.tab==='month')return M.openGoal();
+    if(b.id==='add'&&S.tab==='memos')return M.focusMemoComposer();
     if(b.id==='add'||'new' in d)openNew(S.tab==='agenda');
     if('newMarker' in d)editMarker({day:S.day,at:M.defaultTime(),allowSwitch:true});
     if('note' in d)openNew(false);
@@ -123,7 +154,7 @@
     const phone=$('#phone');
     phone.style.height=vv.height+'px';
     phone.style.top=vv.offsetTop+'px';
-    if(!$('#sheet').hidden&&document.activeElement?.matches('input,textarea'))
+    if(document.activeElement?.matches('#sheet input,#sheet textarea,#view input,#view textarea'))
       document.activeElement.scrollIntoView({block:'nearest'});
   }
   window.visualViewport?.addEventListener('resize',fit);
@@ -133,6 +164,11 @@
     const now=P.nowKey();
     if(document.hidden||!$('#sheet').hidden||now===minute)return;
     if(S.day===P.columnDate(minute))S.day=P.columnDate(now);
+    if(S.tab==='memos'){
+      if(now.slice(0,10)!==minute.slice(0,10))M.refreshMemos();
+      minute=now;return;
+    }
+    if(S.tab==='month'&&P.columnDate(now)===P.columnDate(minute)){minute=now;return;}
     minute=now;
     if(S.tab!=='all')render();
     else M.results();
@@ -229,5 +265,8 @@
     await M.sync?.start();
     $('#app').inert=!$('#sheet').hidden;
   }
+  window.addEventListener('beforeunload',e=>{
+    if(M.hasViewDraft()){e.preventDefault();e.returnValue='';}
+  });
   start();
 })(Mobile,Planner);

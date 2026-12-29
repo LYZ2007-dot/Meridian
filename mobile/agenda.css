@@ -37,6 +37,7 @@
 .display-mode button{width:40px;height:32px;border-radius:9px;color:var(--muted)}
 .display-mode [aria-pressed=true]{background:var(--surface);box-shadow:0 1px 4px #46290e1a;color:var(--accent)}
 /* Agenda */
+#view .agenda-target{outline:3px solid var(--accent);outline-offset:-3px}
 .day-list{--time-width:66px;position:relative;padding-bottom:2px}
 .day-list:before{
   content:"";position:absolute;top:22px;bottom:0;left:calc(var(--time-width) - 9px);
