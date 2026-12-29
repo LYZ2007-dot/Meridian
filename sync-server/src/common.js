@@ -73,8 +73,26 @@ export function flag(value){
   fail(503,'unavailable');
 }
 
+// Include dormant credentials. A mode change must never turn one server
+// secret (or its stored SHA-256 hex digest) into a different credential.
+const serverSecrets=o=>[o.authPepper,o.adminSecret,o.resendApiKey,o.token].filter(v=>v!=null&&v!=='');
+export async function distinctSecretDigests(o){
+  const values=serverSecrets(o);
+  if(values.some(v=>typeof v!=='string'))return false;
+  if(values.length<2)return true;
+  const hashes=new Set(await Promise.all(values.map(digest)));
+  return hashes.size===values.length&&!values.some(v=>hashes.has(v.toLowerCase()));
+}
+
+export function requireBootstrap(o){
+  if(o.planMaintenance!==true||!['account','hybrid'].includes(o.authMode)||(o.legacyAccess??'readonly')!=='readonly')
+    fail(409,'bootstrap_unavailable');
+}
+
 export function configOK(o){
   const {authMode:mode,db,token,adminSecret,authPepper,publicOrigin,legacyAccess='readonly'}=o;
+  const secrets=serverSecrets(o);
+  if(new Set(secrets).size!==secrets.length)return false;
   if(publicOrigin!==undefined&&!originOK(publicOrigin))return false;
   if(mode!=='account'&&(!token||!/^[^\s,]+$/.test(token)))return false;
   if(mode==='token')return !db&&!o.requireEmail;
@@ -82,8 +100,7 @@ export function configOK(o){
   if(mode==='hybrid'&&(!['readonly','readwrite'].includes(legacyAccess)||/^ms_[\w-]{43}$/.test(token)))return false;
   if(typeof authPepper!=='string'||utf8(authPepper).length<32||
     adminSecret!==undefined&&(!/^[^\s,]+$/.test(adminSecret)||/^ms_[\w-]{43}$/.test(adminSecret)||utf8(adminSecret).length<32))return false;
-  const secrets=[authPepper,adminSecret,o.resendApiKey,mode==='hybrid'?token:null].filter(Boolean);
-  return new Set(secrets).size===secrets.length&&(!o.requireEmail||!!o.mailer);
+  return !o.requireEmail||!!o.mailer;
 }
 export async function readJSON(request){
   const type=request.headers.get('Content-Type')||'';

@@ -6,11 +6,13 @@
 
 | AUTH_MODE | 存储与授权 | 实时通道 |
 | --- | --- | --- |
-| `token` | 只读 `SYNC_TOKEN` 配置，访问原 `personal-plan`。密钥允许读写计划 | 旧 SSE |
-| `account` | 按会话访问用户自己的空间，忽略残留旧密钥 | 一次性票据 WS |
-| `hybrid` | 账号照常使用，旧密钥仅访问 `personal-plan`，已绑定站长停用后同时拒绝旧密钥 | 账号 WS，旧密钥 SSE |
+| `token` | 使用 `SYNC_TOKEN` 读写原 `personal-plan` | 旧 SSE |
+| `account` | 按会话访问用户自己的空间，残留旧密钥无授权 | 一次性票据 WS |
+| `hybrid` | 账号照常使用。旧密钥仅访问 `personal-plan`，绑定站长后只读，站长停用后失效 | 账号 WS，旧密钥 SSE |
 
 未显式选择时，Worker 有 `AUTH_DB` 默认 account，只有 `SYNC_TOKEN` 默认 token。Node 需显式选择 account 或 hybrid 才打开 SQLite。纯 token 不加载 `node:sqlite`，禁止混用已绑定的身份库。配置错误不回退。hybrid 的 `LEGACY_ACCESS` 默认 `readonly`，只有维护预检前可临时选 `readwrite`。切换前先更换与 `ms_` 会话格式冲突的旧密钥。账号失效时客户端不得尝试旧密钥。
+
+三种模式都检查所有非空的 `ADMIN_SECRET`、`AUTH_PEPPER`、`SYNC_TOKEN` 和 `RESEND_API_KEY`，包括未启用的旧配置。各项须独立生成。明文相同、SHA-256 摘要相同，或一项为另一项的十六进制摘要时，API 返回 503 unavailable。
 
 ### Node 自托管与测试
 
@@ -47,7 +49,8 @@ node sync-server/node-server.cjs
 
 - `HOST`、`PORT` 默认为 `127.0.0.1`、`8787`。`SYNC_ASSETS_DIR` 默认 `sync-server/dist`，`SYNC_DATA_DIR` 默认 `sync-server/data`。站点根和数据根不得互相包含。私有目录仅供单实例独占，禁止链接、共享写入或从站点根发布源码、数据库、快照与配置。快照为明文，限制操作系统访问权限并单独备份。
 - 身份库为 `auth.sqlite`，按顺序事务应用 `migrations/`，开启外键。旧空间仍为 `plan.json`，新空间为 `spaces/<用户 UUID>/plan.json`。每空间独立队列、修订和推送集合。更新以同目录独占新文件写入、flush、rename 提交，损坏时停止操作。
-- 外部访问只用 HTTPS/WSS，明文仅限 `localhost`、`127.0.0.1`、`[::1]`。Node 放在可信 HTTPS 反代后，明确设置外部 `PUBLIC_ORIGIN`，不带路径、尾斜杠、默认端口或凭据。只允许反代连接后端，转发真实 Origin 和 Upgrade，关闭 API 缓存、SSE 缓冲、重定向、压缩改写、跨域放行与敏感日志。默认按 socket IP 限流，账号模式的非回环连接须配置 HTTPS 的 `PUBLIC_ORIGIN` 与 `TRUSTED_PROXY`。后者只填唯一可信直连代理的精确 socket 地址，仅采用该代理覆盖的单值 `X-Real-IP`。不得透传用户自报地址。Worker 使用平台连接 IP。
+- POSIX 上将数据目录、`spaces/` 和用户子目录设为 `0700`，SQLite 文件与计划快照设为 `0600`。已有路径含组或其他用户权限时拒绝启动。Windows 请使用系统访问控制保护这些路径。
+- 外部访问只用 HTTPS/WSS。Node 各模式允许本机 `localhost`、`127.0.0.1`、`::ffff:127.0.0.1` 和 `::1` 直接明文连接。非回环连接须使用 TLS 或可信 HTTPS 反代。使用反代时将 `PUBLIC_ORIGIN` 设为外部 HTTPS 源，不带路径、尾斜杠、默认端口或凭据。将 `TRUSTED_PROXY` 设为唯一可信直连代理的精确 socket 地址。代理须覆盖并发送单值 `X-Forwarded-Proto: https`，覆盖 `X-Real-IP` 后才能用于限流。仅允许反代连接后端，转发真实 Origin 和 Upgrade，关闭 API 缓存、SSE 缓冲、重定向、压缩改写、跨域放行与敏感日志。Worker 使用平台连接 IP。
 - 账号请求存在 Origin 时须与 `PUBLIC_ORIGIN` 精确一致，管理请求禁 Origin。直接回环 Node 测试可省略该配置，服务按真实监听地址和端口核对。原生与 CLI 可无 Origin。旧跨源部署如需兼容，请在原受信代理维护明确的源白名单。所有层关闭 URL 查询串、Authorization、请求/响应体、验证码、密钥和计划日志，包括追踪与异常采集。
 
 ### Worker、D1 与 Durable Objects
@@ -118,10 +121,13 @@ WS 建立即就绪。每 25 秒发文本 `ping`，收到 `pong` 或如下更新�
 - 连接成功、恢复前台与更新时用条件 HTTP 补查。握手超时 12 秒，连续 60 秒无有效消息则断开。重连先换票并调用 `reconnectDelay(attempt)`，稳定 15 秒或收到 pong 后重置退避，429/503 遵守 Retry-After。连续三次失败提示实时不可用，前台每五分钟条件补查直到恢复。
 - 4401 会话结束、4403 停用，或计划、发票接口 401/403 时停止自动联网，保留草稿与基线。浏览器 1006 不足以判定授权失败，下一次发票或 me 确认。1011 内部错误、1013 过载均应退避。离线、后台、关闭和换号时取消旧任务。空闲到期的休眠连接可能仍收到固定 pong，广播会重新核验身份。
 - Node 仅支持文本 ping、标准控制帧与有界续帧，不协商扩展。应用上限 8192 字节。1000 正常、1001 离开、1002 帧错误、1003 二进制、1007 非法 UTF-8、1008 非法应用消息、1009 超长。
+- WS 达到上限时先批量核验并关闭失效连接，仅仍然有效且打开的连接占名额。Node 写入积压期间只保留最新修订提示，恢复可写后复核会话再补发。
 
 ### 固定错误映射
 
 错误正文为 `{"error":"枚举值"}`，计划 409 冲突除外。unauthorized 带 WWW-Authenticate，405 带 Allow，429 带 Retry-After 整秒，流满 503 建议 30 秒后重试。
+
+账号 JS 和 WS 票据请求按下表配对校验状态码与错误枚举。组合不匹配时抛出 `invalid_response`，保留原 HTTP 状态和重试时间。管理 CLI 收到与命令不符的 2xx 状态、响应结构或字段类型时仅向标准错误输出 `invalid_response`，退出码为 1。
 
 | HTTP | 枚举 |
 | --- | --- |
@@ -155,7 +161,7 @@ invite 仅含 `{id,maxUses,used,expiresAt,note,bootstrap,boundEmail,revokedAt}`�
 
 1. 先在隔离环境演练。正式维护前，核对原账号、Worker、环境、PLANS 实际 namespace、PlanSync 类和 personal-plan 名称。让各端同步，分别导出未合并草稿，停止写入。用旧密钥 GET 原文，离线密封保存原始字节、ETag、字节数与 SHA-256。查不到旧对象、空库、修订或摘要不符均应停止，禁止初始化替代计划。
 2. 在原命名空间启用已迁移 D1 和兼容服务，明确配置 hybrid、readonly、`PLAN_MAINTENANCE=true`。关闭旧 SSE 和旧实例，排空在途写请求，再 GET 核对，变化则重做备份。维护期间允许 GET 和账号管理，所有写计划及新实时连接返回 503。
-3. 仅此窗口签发唯一 bootstrap 邀请，用无本地数据的受控客户端注册，保存恢复码。注册只写身份映射，绝不 PUT 或复制旧正文。核对 user-list 唯一 legacyOwner、新会话 GET 的原字节、ETag、长度和 SHA-256，并以 If-None-Match 验证 304。普通账号首次 GET 必须 404 empty。
+3. bootstrap 邀请的签发和兑换都要求 `PLAN_MAINTENANCE=true`，模式为 account 或 hybrid，`LEGACY_ACCESS` 省略或设为 `readonly`。窗口外返回 409 bootstrap_unavailable。用无本地数据的受控客户端注册，保存恢复码。注册只写身份映射，绝不 PUT 或复制旧正文。绑定后即便重启为 hybrid + readwrite，旧密钥 PUT 仍返回 403 legacy_read_only。核对 user-list 唯一 legacyOwner、新会话 GET 的原字节、ETag、长度和 SHA-256，并以 If-None-Match 验证 304。普通账号首次 GET 必须 404 empty。
 4. 保持维护，切 account，移除旧密钥，关闭旧实例和全部旧流。核实旧 Bearer、旧 SSE 票和再签请求均为 401。重新登录确认原文后解除维护。站长新档案先拉取，核对两端与 Muse 基线后再发普通邀请。
 5. 回滚保持原 D1 和 PLANS，优先恢复只读维护。注册丢响应先查用户列表和登录，必要时重签恢复码。禁止二次绑定、删表、删对象、改类、恢复泄露密钥、回到仅 token 的旧代码或自动覆盖计划。异常时保全双方快照，核对原用户与空间映射再修复。
 
@@ -216,7 +222,7 @@ try {
 
 ## 验证
 
-在仓库根目录分组运行。最后一项使用已有 Wrangler 开发依赖，只在系统临时目录创建隔离配置和本地 D1，先 dry-run 未改动的源码，再在临时副本标记构造实例，确认真实 workerd 休眠后仍能收到推送。无需登录、远端数据库或真实邮件。
+在仓库根目录分组运行。最后一项使用已有 Wrangler 开发依赖，只在系统临时目录创建隔离配置和本地 D1，先 dry-run 未改动的源码，再在临时副本标记构造实例，确认真实 workerd 休眠后仍能收到推送，并验证 32 条空闲连接过期后新会话可立即连接。无需登录、远端数据库或真实邮件。
 
 ```sh
 node --test tests/cloud-sync.test.cjs

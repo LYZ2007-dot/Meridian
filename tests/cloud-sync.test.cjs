@@ -473,6 +473,24 @@ test('strict health v1 recognition and sanitized errors without network body, cr
   await assert.rejects(make(async()=>{throw Error();}).health({signal:AbortSignal.abort()}),{code:'aborted'});
 });
 
+test('auth and WS ticket errors require the exact HTTP status and error pair',async()=>{
+  const baseUrl='https://fixture.invalid';
+  for(const [status,error] of [
+    [400,'invalid_request'],[401,'unauthorized'],[401,'invalid_credentials'],[401,'invalid_ticket'],
+    [403,'forbidden_origin'],[403,'legacy_read_only'],[404,'empty'],[405,'method_not_allowed'],
+    [409,'bootstrap_unavailable'],[413,'payload_too_large'],[415,'unsupported_media_type'],
+    [426,'upgrade_required'],[428,'precondition_required'],[429,'rate_limited'],
+    [500,'internal_error'],[503,'unavailable'],[503,'too_many_streams']
+  ]){
+    for(const httpStatus of new Set([status,401,403,429,502])){
+      const fetchImpl=async()=>Response.json({error},{status:httpStatus,headers:{'Retry-After':'7'}});
+      const expected={httpStatus,code:httpStatus===status?error:'invalid_response',retryAfter:7};
+      await assert.rejects(CloudSync.createAuthClient({baseUrl,fetchImpl,token}).me(),expected);
+      await assert.rejects(CloudSync.createClient({baseUrl,fetchImpl,token}).webSocketUrl(),expected);
+    }
+  }
+});
+
 test('WebSocket URL validates one-use ticket format and only application protocol messages are parsed',async()=>{
   const ticket='mw_'+'A'.repeat(43);
   const make=(value,baseUrl='https://fixture.invalid')=>CloudSync.createClient({baseUrl,token,fetchImpl:async(url,init)=>{

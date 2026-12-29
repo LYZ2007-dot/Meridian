@@ -1,4 +1,4 @@
-import {check,configOK,fail,Failure,readJSON,unauthorized} from './common.js';
+import {check,configOK,distinctSecretDigests,fail,Failure,readJSON,unauthorized} from './common.js';
 import {checkSchema,cleanup,recheck} from './database.js';
 import {account,actions,auth} from './auth.js';
 import {admin,paths} from './admin.js';
@@ -72,12 +72,10 @@ export function failure(e){
   return e instanceof Failure?error(e.message,e.status,e.headers):error('unavailable',503);
 }
 export async function authorizeCommit(o,p){
-  if(o.planMaintenance)return error('unavailable',503);
   try{
-    if(!await recheck(o,p))return error('unauthorized',401,{'WWW-Authenticate':'Bearer'});
-    if(p.kind==='token'&&o.authMode==='hybrid'&&o.legacyAccess!=='readwrite')return error('legacy_read_only',403);
+    if(!await recheck(o,p,true))unauthorized();
     if(o.planMaintenance)return error('unavailable',503);
-  }catch{return error('unavailable',503);}
+  }catch(e){return failure(e);}
 }
 export async function route(request,options){
   try{
@@ -90,8 +88,8 @@ export async function route(request,options){
     const ws=path==='/api/ws', events=path==='/api/events', plan=path==='/api/plan', health=path==='/api/health';
     const isAdmin=accounts&&o.adminSecret&&paths.includes(adminPath);
     const isAuth=accounts&&actions.includes(action);
+    if(!configOK(o)||!(o.secretsValid??await distinctSecretDigests(o)))fail(503,'unavailable');
     if(!health&&!ws&&!events&&!plan&&!isAdmin&&!isAuth&&action!=='ws-ticket')fail(404,'not_found');
-    if(!configOK(o))fail(503,'unavailable');
     const origin=request.headers.get('Origin');
     if(origin!==null&&(isAdmin||origin!==o.publicOrigin))fail(403,'forbidden_origin');
     if(accounts)await checkSchema(o.db);
@@ -126,7 +124,7 @@ export async function route(request,options){
     if(await bearerMatches(request,legacy,o.timingSafeEqual)||
       events&&!issue&&!request.headers.has('Authorization')&&await ticketMatches(url.searchParams.get('ticket'),legacy,o.now())){
       p=tokenPrincipal;
-      if(!await recheck(o,p))unauthorized();
+      if(!await recheck(o,p,method==='PUT'))unauthorized();
     }else if(accounts){
       p=(await account(o,request)).p;
       if(events)fail(403,'realtime_forbidden');
@@ -134,10 +132,7 @@ export async function route(request,options){
     if(plan)check(!url.search);
     if(events)check([...url.searchParams].length<=1&&[...url.searchParams.keys()].every(k=>k==='ticket'));
     if(o.planMaintenance&&(events||method==='PUT'))fail(503,'unavailable');
-    if(method==='PUT'){
-      if(p.kind==='token'&&o.authMode==='hybrid'&&o.legacyAccess!=='readwrite')fail(403,'legacy_read_only');
-      if(request.headers.has('Content-Encoding'))fail(415,'unsupported_media_type');
-    }
+    if(method==='PUT'&&request.headers.has('Content-Encoding'))fail(415,'unsupported_media_type');
     if(issue)return json(await issueTicket(legacy,o.now()));
     return await o.dispatch(internal(request,p),p);
   }catch(e){return failure(e);}

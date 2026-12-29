@@ -30,16 +30,21 @@ const ping=async ws=>{
   ws.send('ping');
   assert.equal((await p).data,'pong');
 };
-async function server(t){
+async function server(t,bootstrapName){
   const dataDir=await fs.mkdtemp(path.join(os.tmpdir(),'meridian-ws-'));
   let time=Date.now();
   const adminSecret=key(),token=key();
-  const server=await createServer({authMode:'hybrid',token,adminSecret,authPepper:key(),dataDir,now:()=>time});
+  const options={authMode:'hybrid',token,adminSecret,authPepper:key(),dataDir,now:()=>time};
+  let server,origin;
+  async function start(planMaintenance){
+    server=await createServer({...options,planMaintenance});
+    server.listen(0,'127.0.0.1');
+    await once(server,'listening');
+    origin='http://127.0.0.1:'+server.address().port;
+  }
+  await start(!!bootstrapName);
   const db=new DatabaseSync(path.join(dataDir,'auth.sqlite'));
   t.after(async()=>{db.close();await server.meridian.shutdown();await fs.rm(dataDir,{recursive:true,force:true});});
-  server.listen(0,'127.0.0.1');
-  await once(server,'listening');
-  const origin='http://127.0.0.1:'+server.address().port;
   const admin=async(route,body)=>{
     const r=await fetch(origin+'/api/admin/'+route,{method:'POST',headers:{...auth(adminSecret),'Content-Type':'application/json'},
       body:JSON.stringify(body)});
@@ -60,7 +65,12 @@ async function server(t){
       'X-Space-Id':'personal-plan',...(title?match?{'If-Match':match}:{'If-None-Match':'*'}:{})},
     ...(title?{body:JSON.stringify({version:1,tasks:[{title}]})}:{})
   });
-  return {advance:ms=>{time+=ms;},dataDir,db,server,origin,admin,create,client,url,plan,token};
+  const owner=bootstrapName&&await create(bootstrapName,true);
+  if(owner){
+    await server.meridian.shutdown();
+    await start(false);
+  }
+  return {advance:ms=>{time+=ms;},dataDir,db,server,origin,admin,create,client,url,plan,token,owner};
 }
 
 test('shared fixture supports Stage 2 login, mail drain, WS disconnect, reconnect and automatic cleanup',async t=>{
@@ -84,8 +94,8 @@ test('shared fixture supports Stage 2 login, mail drain, WS disconnect, reconnec
 });
 
 test('three physical spaces isolate GET, CAS and broadcast even with spoofed headers, and hybrid SSE is owner only',async t=>{
-  const f=await server(t);
-  const users=await Promise.all([f.create('Owner',true),f.create('Alice'),f.create('Bobby')]);
+  const f=await server(t,'Owner');
+  const users=await Promise.all([f.owner,f.create('Alice'),f.create('Bobby')]);
   const sockets=await Promise.all(users.map(async u=>connect(await f.url(u.token))));
   const messages=sockets.map(ws=>{
     const list=[];
@@ -216,6 +226,87 @@ test('per-session limits and per-space capacity release on close',async t=>{
   assert.equal(f.server.meridian.socketCount(),33);
 });
 
+test('a fresh login can upgrade past 32 idle expired sockets without a broadcast',async t=>{
+  const f=await server(t),{token}=await f.create('Alice');
+  const idle=[];
+  for(let i=0;i<32;i++){
+    if(i&&i%12===0)f.advance(60000);
+    idle.push(await connect(await f.url(token)));
+  }
+  f.advance(30*86400000);
+  const fresh=await f.client().login({identifier:'Alice',password});
+  const url=await f.url(fresh.token);
+  assert.equal(f.server.meridian.socketCount(),32);
+  const closed=Promise.all(idle.map(ws=>next(ws,'close')));
+  await ping(await connect(url));
+  assert.ok((await closed).every(event=>event.code===4401));
+  assert.equal(f.server.meridian.socketCount(),1);
+});
+
+test('capacity checks remove disabled, revoked and closing sockets in one batch and recount competing upgrades',async()=>{
+  const {revalidatePeers,requireCapacity}=await import('../sync-server/src/realtime.js');
+  const id=randomUUID(),space='user:'+id,rows=[],peers=[],closed=[];
+  function add(fields={},readyState=1){
+    const session=randomUUID();
+    rows.push({id,space_id:space,auth_version:1,session_id:session,version:1,expires_at:100,
+      disabled_at:null,revoked_at:null,...fields});
+    peers.push({readyState,close(code){this.readyState=2;closed.push(code);},
+      deserializeAttachment:()=>({spaceId:space,userId:id,sessionId:session,authVersion:1,expiresAtMs:100})});
+  }
+  for(let i=0;i<29;i++)add();
+  add({disabled_at:1});
+  add({revoked_at:1});
+  add({},2);
+  let queries=0;
+  const db={all(sql,...args){queries++;assert.equal(args.length,31);return rows;}};
+  await revalidatePeers({db,now:()=>0},peers,space);
+  assert.equal(queries,1);
+  assert.deepEqual(closed.sort(),[1001,4401,4403]);
+  add();add();
+  requireCapacity(peers);
+  add();
+  assert.throws(()=>requireCapacity(peers),{status:503,message:'too_many_streams',headers:{'Retry-After':'30'}});
+});
+
+test('shutdown closes the listener before waiting for initialization and rejects a simultaneous Upgrade',{timeout:8000},async t=>{
+  const f=await server(t),{token,user}=await f.create('Alice');
+  const ws=await connect(await f.url(token));
+  const events=await fetch(f.origin+'/api/events',{headers:auth(f.token)});
+  const reader=events.body.getReader();
+  await reader.read();
+  const url=await f.url(token);
+  const gate=Promise.withResolvers(),entered=Promise.withResolvers(),realpath=fs.realpath;
+  t.mock.method(fs,'realpath',async(file,...args)=>{
+    if(path.basename(file)===user.id){entered.resolve();await gate.promise;}
+    return realpath(file,...args);
+  });
+  const request=f.plan(token).catch(()=>null);
+  let stopping,listening,settled=false;
+  try{
+    await entered.promise;
+    f.server.prependOnceListener('upgrade',()=>{
+      stopping=f.server.meridian.shutdown();
+      stopping.then(()=>{settled=true;});
+      listening=f.server.listening;
+    });
+    const status=await new Promise((resolve,reject)=>{
+      const req=require('node:http').get(url.replace(/^ws/,'http'),{agent:false,headers:{
+        Connection:'Upgrade',Upgrade:'websocket','Sec-WebSocket-Key':randomBytes(16).toString('base64'),
+        'Sec-WebSocket-Version':'13'
+      }},res=>{res.resume();resolve(res.statusCode);});
+      req.on('upgrade',(res,socket)=>{socket.destroy();resolve(res.statusCode);});
+      req.on('error',e=>e.code==='ECONNRESET'?resolve(0):reject(e));
+    });
+    assert.equal(listening,false);
+    assert.notEqual(status,101);
+    assert.equal(settled,false);
+    assert.equal(f.server.meridian.shutdown(),stopping);
+  }finally{gate.resolve();}
+  await Promise.all([request,stopping,reader.read().catch(()=>null)]);
+  assert.equal(f.server.meridian.socketCount(),0);
+  if(ws.readyState!==WebSocket.CLOSED)await next(ws,'close');
+});
+
 function masked(input,{op=1,fin=true,mask=true,rsv=0,force=0}={}){
   const data=Buffer.from(input);
   const n=force||(data.length<126?0:data.length<65536?2:8);
@@ -331,24 +422,39 @@ test('node:net rejects malformed frames, noncanonical lengths, reserved close co
   }
 });
 
-test('backpressure suppresses broadcasts until drain and drops a slow peer individually',async()=>{
+test('drain rechecks the session, replays only the newest revision and still drops a slow peer',async()=>{
   const {peer}=await import('../sync-server/src/node-ws.js');
-  const socket=new EventEmitter(), sent=[], peers=new Set();
-  socket.write=buf=>{sent.push(buf);return false;};
-  socket.end=buf=>sent.push(buf);
-  socket.destroy=()=>{};
-  const {ws}=peer(socket,peers,{});
-  ws.send('message');
-  ws.send('blocked');
-  assert.equal(sent.length,1);
-  socket.emit('drain');
-  ws.send('ok');
-  assert.equal(sent.length,2);
-  socket.emit('drain');
-  socket.writableLength=65537;
-  ws.send('overload');
-  assert.equal(peers.size,0);
-  assert.equal(sent.at(-1).readUInt16BE(2),1013);
+  const {broadcast}=await import('../sync-server/src/realtime.js');
+  const id=randomUUID(),session=randomUUID(),space='user:'+id;
+  const p={spaceId:space,userId:id,sessionId:session,authVersion:1,expiresAtMs:100};
+  const update=n=>({rev:'"'+id+':'+n+'"',updatedAt:new Date(n).toISOString()});
+  for(const revoked of [false,true]){
+    const socket=new EventEmitter(),sent=[],peers=new Set();
+    socket.write=buf=>{sent.push(buf);return false;};
+    socket.end=buf=>sent.push(buf);
+    socket.destroy=()=>{};
+    const row={id,space_id:space,auth_version:1,session_id:session,version:1,
+      expires_at:100,disabled_at:null,revoked_at:null};
+    let checks=0;
+    const o={now:()=>0,db:{all:()=>{checks++;return [row];}}};
+    const {ws}=peer(socket,peers,p,o);
+    for(const n of [1,2,3])await broadcast(o,peers,space,update(n));
+    assert.equal(sent.length,1);
+    if(revoked)row.revoked_at=1;
+    socket.emit('drain');
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(checks,4);
+    assert.equal(sent.length,2);
+    if(!revoked){
+      assert.deepEqual(Cloud.parseSocketMessage(sent[1].subarray(2).toString()),{type:'plan_updated',...update(3)});
+      socket.emit('drain');
+      socket.writableLength=65537;
+      ws.send('overload');
+    }
+    assert.equal(peers.size,0);
+    assert.equal(sent.at(-1)[0],0x88);
+    assert.equal(sent.at(-1).readUInt16BE(2),revoked?4401:1013);
+  }
 });
 
 test('one batched revalidation per broadcast from attachments, no peers means no query and sends fail independently',async()=>{

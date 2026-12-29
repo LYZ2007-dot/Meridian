@@ -7,14 +7,22 @@ const CloudSync = ((desktop,model)=>{
   const failure=(code,message,context)=>({ok:false,code,message,...context});
 
 
-  const apiErrors=new Set((
-    'invalid_json invalid_request invalid_username invalid_email weak_password invalid_code invalid_reset '+
-    'invalid_plan invalid_precondition invalid_upgrade unauthorized invalid_credentials invalid_ticket '+
-    'invalid_invite forbidden_origin legacy_read_only realtime_forbidden admin_forbidden not_found empty '+
-    'method_not_allowed registration_unavailable email_disabled already_verified bootstrap_unavailable '+
-    'state_changed payload_too_large unsupported_media_type upgrade_required precondition_required '+
-    'rate_limited internal_error unavailable too_many_streams'
-  ).split(' '));
+  const apiErrors=new Map([
+    [400,['invalid_json','invalid_request','invalid_username','invalid_email','weak_password','invalid_code',
+      'invalid_reset','invalid_plan','invalid_precondition','invalid_upgrade']],
+    [401,['unauthorized','invalid_credentials','invalid_ticket']],
+    [403,['invalid_invite','forbidden_origin','legacy_read_only','realtime_forbidden','admin_forbidden']],
+    [404,['not_found','empty']],
+    [405,['method_not_allowed']],
+    [409,['registration_unavailable','email_disabled','already_verified','bootstrap_unavailable','state_changed']],
+    [413,['payload_too_large']],
+    [415,['unsupported_media_type']],
+    [426,['upgrade_required']],
+    [428,['precondition_required']],
+    [429,['rate_limited']],
+    [500,['internal_error']],
+    [503,['unavailable','too_many_streams']]
+  ]);
   function apiFailure(code,httpStatus=0,retryAfter=null){
     return Object.assign(new Error(code),{code,httpStatus,retryAfter});
   }
@@ -84,7 +92,7 @@ const CloudSync = ((desktop,model)=>{
       let value;
       try{value=await response.json();}
       catch(e){throw apiFailure(signal?.aborted||e?.name==='AbortError'?'aborted':'invalid_response',status,retry);}
-      if(status>=400&&exact(value,'error')&&apiErrors.has(value.error))throw apiFailure(value.error,status,retry);
+      if(exact(value,'error')&&apiErrors.get(status)?.includes(value.error))throw apiFailure(value.error,status,retry);
       const expected=path==='register'?201:path.startsWith('send-')?202:200;
       if(status!==expected||!validResponse(path,value))throw apiFailure('invalid_response',status,retry);
       return value;

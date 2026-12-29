@@ -73,46 +73,67 @@ async function parse(command,args,read){
   return {id,newPassword};
 }
 
+const exact=(value,...keys)=>value!==null&&typeof value==='object'&&!Array.isArray(value)&&
+  Object.keys(value).length===keys.length&&keys.every(key=>Object.hasOwn(value,key));
+function result(command,data,{clean,email,iso,username,uuid,validSecret}){
+  const date=v=>typeof v==='string'&&Number.isFinite(Date.parse(v))&&iso(Date.parse(v))===v;
+  const address=v=>typeof v==='string'&&email(v)===v;
+  const user=u=>exact(u,'id','username','email','emailVerified','disabled','legacyOwner','createdAt')&&
+    uuid(u.id)&&typeof u.username==='string'&&username(u.username)===u.username&&address(u.email)&&
+    typeof u.emailVerified==='boolean'&&typeof u.disabled==='boolean'&&typeof u.legacyOwner==='boolean'&&date(u.createdAt);
+  const invite=i=>exact(i,'id','maxUses','used','expiresAt','note','bootstrap','boundEmail','revokedAt')&&
+    uuid(i.id)&&Number.isInteger(i.maxUses)&&i.maxUses>=1&&i.maxUses<=100&&Number.isInteger(i.used)&&i.used>=0&&
+    i.used<=i.maxUses&&date(i.expiresAt)&&typeof i.note==='string'&&clean(i.note)&&Array.from(i.note).length<=120&&
+    typeof i.bootstrap==='boolean'&&(i.bootstrap?i.maxUses===1&&address(i.boundEmail):i.boundEmail===null)&&
+    (i.revokedAt===null||date(i.revokedAt));
+  if(command==='invite-create'){
+    if(exact(data,'invite','inviteCode')&&invite(data.invite)&&validSecret(data.inviteCode,'mi_'))
+      return {id:data.invite.id,inviteCode:data.inviteCode};
+  }else if(command.endsWith('-list')){
+    if(exact(data,'items','next')&&Array.isArray(data.items)&&data.items.length<=50&&
+      data.items.every(command==='user-list'?user:invite)&&
+      (data.next===null||uuid(data.next)&&data.items.at(-1)?.id===data.next))return data;
+  }else if(issued.has(command)){
+    if(exact(data,'ok','recoveryCode')&&data.ok===true&&validSecret(data.recoveryCode,'mr_'))return data;
+  }else if(exact(data,'ok')&&data.ok===true)return data;
+}
+
 // IO injection is only for in-process tests. The executable always checks
 // the real terminal before requesting a one-time secret.
 async function main(argv,io={}){
   const {env=process.env,read=hidden,tty=process.stdout.isTTY===true,
     write=s=>process.stdout.write(s+'\n'),warn=s=>process.stderr.write(s+'\n')}=io;
   const [command,...args]=argv;
-  const {originOK,validSecret}=await import('./src/common.js');
+  const common=await import('./src/common.js');
   const origin=env.ADMIN_ORIGIN;
   let body,secret;
   try{
-    if(!commands.has(command)||!originOK(origin)||issued.has(command)&&!tty)throw Error();
+    if(!commands.has(command)||!common.originOK(origin)||issued.has(command)&&!tty)throw Error();
     body=await parse(command,args,read);
     secret=env.ADMIN_SECRET??await read('管理密钥 ');
     if(!secret||/[\s,]/.test(secret))throw Error();
   }catch{warn('invalid_request');return 2;}
+  let response;
   try{
-    const response=await fetch(origin+'/api/admin/'+commands.get(command),{
+    response=await fetch(origin+'/api/admin/'+commands.get(command),{
       method:'POST',redirect:'error',credentials:'omit',cache:'no-store',signal:AbortSignal.timeout(15000),
       headers:{Authorization:'Bearer '+secret,'Content-Type':'application/json'},body:JSON.stringify(body)
     });
+  }catch{warn('network_error');return 1;}
+  try{
     const data=await response.json();
     if(!response.ok){
       const allowed=['not_found','admin_forbidden','rate_limited','unavailable','bootstrap_unavailable','state_changed',
         'invalid_request','invalid_email','weak_password','internal_error','forbidden_origin','invalid_json'];
-      warn(allowed.includes(data?.error)?data.error:'invalid_response');
+      warn(exact(data,'error')&&allowed.includes(data.error)?data.error:'invalid_response');
       return 1;
     }
-    if(issued.has(command)){
-      const invite=command==='invite-create';
-      const code=invite?data.inviteCode:data.recoveryCode;
-      if(!validSecret(code,invite?'mi_':'mr_'))throw Error();
-      write(JSON.stringify(invite?{id:data.invite.id,inviteCode:code}:{ok:true,recoveryCode:code}));
-    }else if(command.endsWith('-list')){
-      const keys=command==='user-list'?['id','username','email','emailVerified','disabled','legacyOwner','createdAt']:
-        ['id','maxUses','used','expiresAt','note','bootstrap','boundEmail','revokedAt'];
-      write(JSON.stringify(data,[...keys,'items','next']));
-    }else if(data.ok===true)write('{"ok":true}');
-    else throw Error();
+    if(response.status!==(command==='invite-create'?201:200))throw Error();
+    const output=result(command,data,common);
+    if(!output)throw Error();
+    write(JSON.stringify(output));
     return 0;
-  }catch{warn('network_error');return 1;}
+  }catch{warn('invalid_response');return 1;}
 }
 if(require.main===module)main(process.argv.slice(2)).then(code=>{process.exitCode=code;});
 module.exports={main};

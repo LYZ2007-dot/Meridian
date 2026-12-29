@@ -69,7 +69,7 @@ async function openStore(directory) {
   return {
     read:()=>current,
     async write(plan){
-      if(path.relative(directory,await fs.realpath(directory))!=='')throw new Error('Unsafe snapshot directory.');
+      await checkedDirectory(directory);
       await privateFile(file);
       const temporary = path.join(directory,`${randomUUID()}.writing`);
       try{
@@ -84,17 +84,39 @@ async function openStore(directory) {
 }
 
 
+function checkPermissions(stat){
+  if(process.platform!=='win32'&&(stat.mode&0o077)!==0){
+    throw Object.assign(new Error('Unsafe private permissions. Restrict directories to 0700 and files to 0600.'),
+      {code:'UNSAFE_PERMISSIONS'});
+  }
+}
 async function privateFile(file){
   try{
     const st=await fs.lstat(file);
     if(!st.isFile()||st.isSymbolicLink()||st.nlink!==1)throw new Error('Unsafe private file.');
+    checkPermissions(st);
   }catch(e){if(e.code!=='ENOENT')throw e;}
+}
+async function checkedDirectory(dir){
+  const st=await fs.lstat(dir);
+  const real=await fs.realpath(dir);
+  if(!st.isDirectory()||st.isSymbolicLink()||path.relative(real,dir)!=='')throw new Error('Unsafe private directory.');
+  checkPermissions(st);
+  return real;
 }
 async function privateDirectory(dir){
   await fs.mkdir(dir,{mode:0o700,recursive:true});
-  const real=await fs.realpath(dir);
-  if((await fs.lstat(dir)).isSymbolicLink()||path.relative(real,dir)!=='')throw new Error('Unsafe private directory.');
-  return real;
+  return checkedDirectory(dir);
+}
+async function checkSpaces(directory,uuid){
+  const root=path.join(directory,'spaces');
+  try{await checkedDirectory(root);}
+  catch(e){if(e.code==='ENOENT')return;throw e;}
+  for(const id of await fs.readdir(root)){
+    if(!uuid(id))continue;
+    const space=await checkedDirectory(path.join(root,id));
+    await privateFile(path.join(space,'plan.json'));
+  }
 }
 async function identity(directory){
   let DatabaseSync;
@@ -145,7 +167,7 @@ async function createServer({token,dataDir=path.join(__dirname,'data'),assetsDir
   authMode='token',adminSecret,authPepper,mailer,legacyAccess='readonly',publicOrigin,now=Date.now,
   requireEmail=false,planMaintenance=false,resendApiKey,mailFrom,trustedProxy}={}){
   const {authorizeCommit,createPlanService,error,internalError,isApi,route}=await import('./src/protocol.js');
-  const {derive,flag,uuid}=await import('./src/common.js');
+  const {derive,distinctSecretDigests,flag,uuid}=await import('./src/common.js');
   const {broadcast,evict}=await import('./src/realtime.js');
   const {recheck}=await import('./src/database.js');
   const {resend}=await import('./src/mail.js');
@@ -154,11 +176,13 @@ async function createServer({token,dataDir=path.join(__dirname,'data'),assetsDir
   planMaintenance=flag(planMaintenance);
   if(!['account','hybrid','token'].includes(authMode))throw new Error('Invalid AUTH_MODE.');
   if(authMode==='token'&&(!token||!/^[^\s,]+$/.test(token)))throw new Error('Set SYNC_TOKEN to a non-empty token without spaces.');
+  const secretsValid=await distinctSecretDigests({token,adminSecret,authPepper,resendApiKey});
   const root=assetsDir===undefined&&authMode!=='token'?null:await fs.realpath(assetsDir??path.join(__dirname,'dist'));
   const directory=path.resolve(dataDir);
   if(root&&(inside(root,directory)||inside(directory,root)))throw new Error('Separate SYNC_DATA_DIR and the static assets directory.');
   const resolved=await privateDirectory(directory);
   if(root&&(inside(root,resolved)||inside(resolved,root)))throw new Error('Separate SYNC_DATA_DIR and the static assets directory.');
+  if(process.platform!=='win32')await checkSpaces(resolved,uuid);
   if(authMode==='token'){
     try{
       await fs.lstat(path.join(resolved,'auth.sqlite'));
@@ -167,10 +191,10 @@ async function createServer({token,dataDir=path.join(__dirname,'data'),assetsDir
   }
   const personal=await openStore(resolved);
   let db=null;
-  if(authMode!=='token'){
+  if(authMode!=='token'&&secretsValid){
     try{db=await identity(resolved);}
     catch(e){
-      if(e.code==='SQLITE_REQUIRED')throw e;
+      if(e.code==='SQLITE_REQUIRED'||e.code==='UNSAFE_PERMISSIONS')throw e;
       // Keep the selected mode. The common configuration check returns a
       // sanitized 503 for every API when the identity store cannot open.
     }
@@ -191,7 +215,7 @@ async function createServer({token,dataDir=path.join(__dirname,'data'),assetsDir
   }
   async function drainMail(){while(jobs.size)await Promise.all(jobs);}
   const options={authMode,token,adminSecret,authPepper,mailer,legacyAccess,now,db,kdf:derive,
-    resendApiKey,requireEmail,planMaintenance,background,timingSafeEqual,
+    secretsValid,resendApiKey,requireEmail,planMaintenance,background,timingSafeEqual,
     async close(space,target){
       evict(peers(space),space,target);
       if(target.code===4403)(await services.get(space))?.closeStreams();
@@ -216,10 +240,11 @@ async function createServer({token,dataDir=path.join(__dirname,'data'),assetsDir
       notify:notice=>broadcast(options,peers(space),space,notice),
       authorizeStream:async()=>!planMaintenance&&recheck(options,{kind:'token'})});
   }
-  function trustedTransport(socket){
-    const address=socket.remoteAddress?.replace(/^::ffff:/,'');
-    return address==='127.0.0.1'||address==='::1'||socket.encrypted||
-      (trustedProxy&&trustedProxy===socket.remoteAddress&&publicOrigin?.startsWith('https://'));
+  function trustedTransport({socket,headersDistinct}){
+    if(socket.encrypted===true||['127.0.0.1','::1','::ffff:127.0.0.1','localhost'].includes(socket.remoteAddress))return true;
+    const proto=headersDistinct['x-forwarded-proto'];
+    return trustedProxy&&trustedProxy===socket.remoteAddress&&publicOrigin?.startsWith('https://')&&
+      proto?.length===1&&proto[0].toLowerCase()==='https';
   }
   function requestOptions(req){
     const {remoteAddress,localAddress,localPort}=req.socket;
@@ -229,13 +254,20 @@ async function createServer({token,dataDir=path.join(__dirname,'data'),assetsDir
     const ip=proxyIP&&require('node:net').isIP(proxyIP)?proxyIP:remoteAddress;
     return {...options,ip,publicOrigin:publicOrigin??local,allowWebSocket:false};
   }
-  const server=http.createServer(async(req,res)=>{
+  let closing=false,stopping;
+  const active=new Set();
+  function track(task,socket){
+    const pending=task.catch(()=>socket.destroy());
+    active.add(pending);
+    pending.finally(()=>active.delete(pending));
+  }
+  async function handleRequest(req,res){
     const abort=new AbortController();
     res.on('close',()=>abort.abort());
     let outgoing;
     try{
       const url=new URL('http://localhost'+req.url);
-      if(authMode!=='token'&&!trustedTransport(req.socket)){
+      if(!trustedTransport(req)){
         outgoing=error('forbidden_origin',403);
       }else if(!req.url.startsWith('/')||req.url.split('?')[0]!==url.pathname||url.hash||
         ['authorization','origin','host','content-type'].some(key=>req.headersDistinct[key]?.length>1)){
@@ -257,29 +289,35 @@ async function createServer({token,dataDir=path.join(__dirname,'data'),assetsDir
     if(!outgoing.body||req.method==='HEAD'){res.end();return;}
     try{await pipeline(Readable.fromWeb(outgoing.body),res);}
     catch{res.destroy();}
+  }
+  const server=http.createServer((req,res)=>{
+    if(closing)return req.socket.destroy();
+    track(handleRequest(req,res),req.socket);
   });
   server.on('upgrade',(req,socket,head)=>{
+    if(closing)return socket.destroy();
     upgraded.add(socket);
     socket.once('close',()=>upgraded.delete(socket));
-    const secure=authMode==='token'||trustedTransport(req.socket);
-    upgrade(req,socket,head,requestOptions(req),peers,secure).catch(()=>socket.destroy());
+    const secure=trustedTransport(req);
+    track(upgrade(req,socket,head,requestOptions(req),peers,secure),socket);
   });
   function disconnectSockets(){
     for(const group of sockets.values())for(const ws of group)ws.close(1001);
   }
-  let stopping;
   server.meridian={
     drainMail,disconnectSockets,
     socketCount:()=>Array.from(sockets.values()).reduce((count,set)=>count+set.size,0),
     shutdown:()=>stopping??=(async()=>{
+      closing=true;
+      const closed=server.listening?new Promise(resolve=>server.close(resolve)):Promise.resolve();
+      // Abort body readers and SSE pipelines before waiting on their handlers.
+      // closeAllConnections does not include sockets in the Upgrade handshake.
+      server.closeAllConnections();
       disconnectSockets();
       for(const socket of upgraded)socket.destroy();
+      await Promise.all(active);
       for(const service of services.values())(await service).closeStreams();
-      if(server.listening){
-        const done=new Promise(resolve=>server.close(resolve));
-        server.closeAllConnections();
-        await done;
-      }
+      await closed;
       await drainMail();
       db?.close();
     })()
@@ -296,7 +334,7 @@ if(require.main===module){
     publicOrigin,requireEmail,planMaintenance,resendApiKey,mailFrom,trustedProxy}).then(server=>{
     server.on('error',()=>{console.error('unavailable');process.exitCode=1;});
     server.listen(Number(PORT),HOST,()=>console.log(`Meridian sync listening on ${HOST}:${server.address().port}`));
-  }).catch(e=>{console.error(e.message.includes('requires node:sqlite')?e.message:'unavailable');process.exitCode=1;});
+  }).catch(e=>{console.error(['SQLITE_REQUIRED','UNSAFE_PERMISSIONS'].includes(e.code)?e.message:'unavailable');process.exitCode=1;});
 }
 
 module.exports={createServer,createMemoryMailer};

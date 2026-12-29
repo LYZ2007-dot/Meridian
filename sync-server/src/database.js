@@ -57,15 +57,17 @@ export const bucket=(o,action,dimension,key)=>hmac(o.authPepper,[action,dimensio
 export function limited(ms){
   fail(429,'rate_limited',{'Retry-After':String(Math.max(1,Math.ceil(ms/1000)))});
 }
-export async function rate(o,action,dimension,key,max,duration,hidden=false){
-  const name=await bucket(o,action,dimension,key);
-  const time=o.now();
-  const row=await first(o.db,`INSERT INTO auth_rate_limits(bucket,count,reset_at) VALUES(?,1,?)
+export function claimSlot(db,name,time,max,duration){
+  return first(db,`INSERT INTO auth_rate_limits(bucket,count,reset_at) VALUES(?,1,?)
       ON CONFLICT(bucket) DO UPDATE SET
         count=CASE WHEN reset_at<=? THEN 1 ELSE count+1 END,
         reset_at=CASE WHEN reset_at<=? THEN excluded.reset_at ELSE reset_at END
-      WHERE count<? OR reset_at<=? RETURNING count`,name,time+duration,time,time,max,time);
-  if(row)return true;
+      WHERE count<? OR reset_at<=? RETURNING reset_at`,name,time+duration,time,time,max,time);
+}
+export async function rate(o,action,dimension,key,max,duration,hidden=false){
+  const name=await bucket(o,action,dimension,key);
+  const time=o.now();
+  if(await claimSlot(o.db,name,time,max,duration))return true;
   if(hidden)return false;
   const existing=await first(o.db,'SELECT reset_at FROM auth_rate_limits WHERE bucket=?',name);
   limited((existing?.reset_at??time)-o.now());
@@ -88,10 +90,13 @@ export async function session(o,value,byId=false){
   return first(o.db,`SELECT u.*,s.id AS session_id,s.expires_at ${join}
     WHERE s.${byId?'id':'token_hash'}=? AND ${active}`,value,o.now());
 }
-export async function recheck(o,p){
+export async function recheck(o,p,writing=false){
   if(p.kind==='token'){
     if(o.authMode==='account')return false;
-    return !o.db||!await first(o.db,"SELECT 1 FROM users WHERE space_id='personal-plan' AND disabled_at IS NOT NULL");
+    if(o.authMode==='token')return true;
+    const owner=await first(o.db,"SELECT disabled_at FROM users WHERE space_id='personal-plan'");
+    if(writing&&(owner||!o.planMaintenance&&o.legacyAccess!=='readwrite'))fail(403,'legacy_read_only');
+    return owner?.disabled_at==null;
   }
   return sameSession(p,principal(await session(o,p.sessionId,true)))&&p.expiresAtMs>o.now();
 }

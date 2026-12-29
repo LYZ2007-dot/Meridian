@@ -1,5 +1,5 @@
-import {unauthorized,check,day,encode,email,fail,hmac,hour,minute,random,utf8} from './common.js';
-import {activeSession,recheck,bucket,first,guarded,limited,rate,rejected} from './database.js';
+import {unauthorized,check,day,encode,email,fail,hmac,hour,minute,random,requireBootstrap,utf8} from './common.js';
+import {activeSession,recheck,bucket,claimSlot,first,guarded,limited,rate,rejected} from './database.js';
 
 const subjects={register:'Meridian 注册验证码',reset:'Meridian 重置密码验证码',verify:'Meridian 邮箱验证码'};
 export function resend(apiKey,from){
@@ -30,6 +30,7 @@ export async function invitation(o,hash,address){
     AND expires_at>? AND (bootstrap=0 OR (bound_email=? AND NOT EXISTS(SELECT 1 FROM users WHERE space_id='personal-plan')))`,
     hash,o.now(),address);
   if(!row)fail(403,'invalid_invite');
+  if(row.bootstrap)requireBootstrap(o);
   return row;
 }
 
@@ -82,7 +83,7 @@ async function explainLimit(o,purpose,key){
 const ownerTest=(user,purpose)=>[`EXISTS(SELECT 1 FROM users WHERE id=? AND email=? AND auth_version=?
   AND disabled_at IS NULL AND email_verified_at IS ${purpose==='reset'?'NOT ':''}NULL)`,user.id,user.email,user.auth_version];
 
-async function reserve(o,purpose,address,key,invite,user,p){
+async function reserve(o,purpose,address,{key,invite,user,p,resetAt}){
   const row={id:crypto.randomUUID(),purpose,email:address,invite_id:invite?.id??null,salt:encode(random(16))};
   const code=digits();
   const hash=await codeHash(o,row,code);
@@ -90,7 +91,9 @@ async function reserve(o,purpose,address,key,invite,user,p){
   const time=o.now();
   const tests=now=>[
     invite?inviteTest(invite,now):ownerTest(user,purpose),
-    ...(p?[activeSession(p,now)]:[])
+    ...(p?[activeSession(p,now)]:[]),
+    // Check the foreground claim both in tx_guard and just before delivery.
+    ...(purpose==='reset'?[['EXISTS(SELECT 1 FROM auth_rate_limits WHERE bucket=? AND reset_at=?)',key,resetAt]]:[])
   ];
   const conditions=tests(time);
   const writes=[];
@@ -135,16 +138,17 @@ export async function sendCode(o,purpose,address,invite,user,p){
   const reset=purpose==='reset';
   if(!await rate(o,'send','email',address,5,hour,reset))return;
   if(invite)await rate(o,'send','invite',invite.id,10,hour);
+  const key=await bucket(o,'send','cooldown',address);
   if(reset){
-    if(!await rate(o,'send','cooldown',address,1,minute,true))return;
+    const claim=await claimSlot(o.db,key,o.now(),1,minute);
+    if(!claim)return;
     o.background(async()=>{
       const owner=await first(o.db,'SELECT * FROM users WHERE email=? AND disabled_at IS NULL AND email_verified_at IS NOT NULL',address);
-      const send=await reserve(o,purpose,address,null,null,owner);
+      const send=await reserve(o,purpose,address,{key,user:owner,resetAt:claim.reset_at});
       if(send)await send();
     });
   }else{
-    const key=await bucket(o,'send','cooldown',address);
-    const send=await reserve(o,purpose,address,key,invite,user,p);
+    const send=await reserve(o,purpose,address,{key,invite,user,p});
     o.background(send);
   }
 }

@@ -2,7 +2,7 @@ import {authorizeCommit,createPlanService,error,failure,isApi,route} from './pro
 import {derive,fail,flag} from './common.js';
 import {d1,recheck} from './database.js';
 import {resend} from './mail.js';
-import {broadcast,checkAccepted,closeSocket,evict,validClose} from './realtime.js';
+import {broadcast,checkAccepted,closeSocket,evict,requireCapacity,revalidatePeers,socketLimit,validClose} from './realtime.js';
 
 // Accessible exclusively through the AUTH_KDF binding. Wire layout is a
 // 16-byte salt followed by raw UTF-8 password bytes, with no identity data.
@@ -77,7 +77,9 @@ export class PlanSync {
       if(path==='/api/ws'){
         if(this.o.planMaintenance)fail(503,'unavailable');
         if(p.kind!=='account'||!await recheck(this.o,p))fail(401,'invalid_ticket');
-        if(this.sockets().length>=32)fail(503,'too_many_streams',{'Retry-After':'30'});
+        const peers=this.sockets();
+        if(peers.length>=socketLimit)await revalidatePeers(this.o,peers,this.space);
+        requireCapacity(this.sockets());
         const [client,server]=Object.values(new WebSocketPair());
         const {spaceId,userId,sessionId,authVersion,expiresAtMs}=p;
         this.ctx.acceptWebSocket(server);

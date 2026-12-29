@@ -17,6 +17,7 @@ let stage='setup';
 async function verify(){
   const temp=process.cwd();
   let worker,ws;
+  const idle=[];
   try{
     for(const name of Object.keys(process.env)){
       if(/^(CLOUDFLARE|CF_|WRANGLER|RESEND|SYNC_|AUTH_|ADMIN_|MAIL_)/.test(name))delete process.env[name];
@@ -53,6 +54,8 @@ async function verify(){
         return response;`)
       .replace('const o=options(env);',`const o=options(env);
       if(url.pathname==='/api/health'){
+        if(request.headers.get('X-Test-Expire')==='idle')
+          await o.db.all('UPDATE sessions SET expires_at=created_at+1 WHERE revoked_at IS NULL');
         let rejected=false;
         try{await o.db.batch([['INSERT INTO tx_guard VALUES(1)'],['INSERT INTO tx_guard VALUES(0)']]);}
         catch{rejected=true;}
@@ -123,6 +126,40 @@ async function verify(){
     await Cloud.createAuthClient({baseUrl,token}).logout();
     assert.equal((await end)[0].code,4401);
     console.log('Targeted 4401 passed');
+    stage='idle WebSocket capacity';
+    const login=async()=>Cloud.createClient({baseUrl,token:(await client.login({identifier:user.username,password})).token});
+    const open=async account=>{
+      const socket=new WebSocket(await account.webSocketUrl());
+      await once(socket,'open',{signal:AbortSignal.timeout(5000)});
+      return socket;
+    };
+    let account;
+    for(let i=0;i<32;i++){
+      stage='opening idle WebSocket '+(i+1);
+      if(i%12===0)account=await login();
+      idle.push(await open(account));
+    }
+    assert.ok(idle.every(socket=>socket.readyState===WebSocket.OPEN));
+    // Expire the test sessions without delivering a close notification.
+    stage='expiring idle WebSockets';
+    const expired=await fetch(baseUrl+'/api/health',{headers:{'X-Test-Expire':'idle'}});
+    assert.equal(expired.status,200);
+    const fresh=await login();
+    stage='upgrading past expired sockets';
+    // A close frame can precede the local runtime's final close event by
+    // a hibernation interval. The fresh socket must work throughout.
+    const closed=Promise.all(idle.map(socket=>once(socket,'close',{signal:AbortSignal.timeout(30000)})));
+    ws=await open(fresh);
+    stage='ping after reclaiming sockets';
+    const ready=next();
+    ws.send('ping');
+    assert.equal(await ready,'pong');
+    stage='closing expired peers';
+    assert.ok((await closed).every(([event])=>event.code===4401));
+    const checked=next();
+    ws.send('ping');
+    assert.equal(await checked,'pong');
+    console.log('PlanSync reclaimed 32 expired sockets for a fresh login');
     stage='independent PBKDF2 verification';
     const {DatabaseSync}=require('node:sqlite');
     const dir=path.join(persistTo,'v3/d1/miniflare-D1DatabaseObject');
@@ -137,6 +174,7 @@ async function verify(){
     }finally{local.close();}
     console.log('Independent 100000-iteration PBKDF2 comparison passed');
   }finally{
+    for(const socket of idle)if(socket.readyState===1)socket.close();
     if(ws?.readyState===1)ws.close();
     await worker?.stop();
   }

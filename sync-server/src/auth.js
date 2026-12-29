@@ -37,7 +37,7 @@ const invalidReset=()=>fail(400,'invalid_reset');
 const invalidCode=()=>fail(400,'invalid_code');
 async function find(o,value,action,max){
   const key=identifier(value);
-  await rate(o,action,'identifier',key||'invalid',max,15*minute);
+  await rate(o,action,key?'identifier':'invalid_identifier',key||ipKey(o.ip),max,15*minute);
   const row=await first(o.db,`SELECT * FROM users WHERE ${value.includes('@')?'email':'username_key'}=?`,key||'');
   if(row&&!await rate(o,action,'user',row.id,max,15*minute,true)){
     if(action==='login')invalidCredentials();

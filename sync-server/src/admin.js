@@ -1,4 +1,4 @@
-import {bearer,check,clean,day,digest,email,fail,fields,iso,minute,secret,utf8,uuid} from './common.js';
+import {bearer,check,clean,day,digest,email,fail,fields,iso,minute,requireBootstrap,secret,utf8,uuid} from './common.js';
 import {constraint,first,guarded,ipKey,rate,rejected} from './database.js';
 import {invalidate,newPassword,publicUser} from './auth.js';
 
@@ -11,6 +11,7 @@ const adminUser=u=>({...publicUser(u),disabled:u.disabled_at!==null,legacyOwner:
 async function createInvite(o,b){
   fields(b,['maxUses','expiresAt','note','bootstrap'],b?.bootstrap===true?['boundEmail']:[]);
   const {maxUses,expiresAt,note,bootstrap}=b;
+  if(bootstrap)requireBootstrap(o);
   const expiry=Date.parse(expiresAt);
   check(Number.isSafeInteger(expiry)&&iso(expiry)===expiresAt&&clean(note)&&Array.from(note).length<=120);
   check(Number.isInteger(maxUses)&&maxUses>=1&&maxUses<=(bootstrap?1:100));

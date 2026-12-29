@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import {error,route} from './protocol.js';
 import {recheck} from './database.js';
-import {checkAccepted,validClose} from './realtime.js';
+import {checkAccepted,requireCapacity,revalidatePeers,socketLimit,validClose} from './realtime.js';
 
 const magic='258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const decode=buffer=>new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(buffer);
@@ -91,11 +91,12 @@ export function parser(send,close){
   };
 }
 
-export function peer(socket,peers,p){
-  let waiting,closing=false;
+export function peer(socket,peers,p,o){
+  let waiting,missedUpdate,replaying=false,closing=false;
   function remove(){
     peers.delete(ws);
     clearTimeout(waiting);
+    missedUpdate=undefined;
     closing=true;
   }
   function close(code){
@@ -113,12 +114,29 @@ export function peer(socket,peers,p){
   }
   const ws={
     deserializeAttachment:()=>p,
-    get readyState(){return closing||socket.destroyed?3:1;},
-    send(text){if(!waiting)send(1,text);},
+    get readyState(){return closing||socket.destroyed||socket.writableEnded?3:1;},
+    send(text){
+      if(closing)return;
+      if(waiting||replaying)missedUpdate=text;
+      else send(1,text);
+    },
     close
   };
   peers.add(ws);
-  socket.on('drain',()=>{clearTimeout(waiting);waiting=null;});
+  socket.on('drain',async()=>{
+    clearTimeout(waiting);
+    waiting=null;
+    if(closing||replaying||!missedUpdate)return;
+    replaying=true;
+    try{
+      if(await checkAccepted(o,p,ws)&&!waiting&&!closing){
+        const latest=missedUpdate;
+        missedUpdate=undefined;
+        send(1,latest);
+      }
+    }catch{close(1011);}
+    finally{replaying=false;}
+  });
   for(const event of ['error','end','close'])socket.once(event,remove);
   socket.once('end',()=>{if(!socket.writableEnded)socket.end();});
   const read=parser(send,close);
@@ -160,13 +178,14 @@ export async function upgrade(req,socket,head,o,getPeers,secure){
   const result=await route(request,{...o,allowWebSocket:true,dispatch:async(_,p)=>{
     const peers=getPeers(p.spaceId);
     if(!await recheck(o,p))return error('invalid_ticket',401);
-    if(peers.size>=32)return error('too_many_streams',503,{'Retry-After':'30'});
+    if(peers.size>=socketLimit)await revalidatePeers(o,peers,p.spaceId);
+    requireCapacity(peers);
     if(socket.destroyed)return;
     const accept=createHash('sha1').update(req.headers['sec-websocket-key']+magic).digest('base64');
     socket.write(['HTTP/1.1 101 Switching Protocols','Upgrade: websocket','Connection: Upgrade',
       'Sec-WebSocket-Accept: '+accept,'',''].join('\r\n'));
     clearTimeout(deadline);
-    const {ws,receive}=peer(socket,peers,p);
+    const {ws,receive}=peer(socket,peers,p,o);
     await checkAccepted(o,p,ws);
     receive(head);
     socket.resume();

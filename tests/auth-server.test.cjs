@@ -101,6 +101,72 @@ test('migrations, flags, mode errors, no implicit legacy fallback or admin acces
   }
 });
 
+test('all server credentials are distinct even when dormant, at Node startup and per Worker request',async t=>{
+  const f=await setup(t,{authMode:'token'});
+  const {default:worker}=await import('../sync-server/src/worker.js');
+  const secrets={token:f.token,adminSecret:f.adminSecret,authPepper:f.authPepper,resendApiKey:key()};
+  const names=Object.keys(secrets);
+  const cases=[];
+  for(const [i,a] of names.entries()){
+    for(const b of names.slice(i+1))cases.push({...secrets,[b]:secrets[a]});
+  }
+  cases.push({...secrets,adminSecret:hash(f.token)},{...secrets,token:hash(f.authPepper).toUpperCase()},
+    {...secrets,adminSecret:f.token+'\ud800',authPepper:f.token+'\ud801'}); // different strings, identical UTF-8
+  const env={PLANS:{},AUTH_KDF:{},MAIL_FROM:'noreply@example.test'};
+  const checkWorker=async values=>{
+    Object.assign(env,{SYNC_TOKEN:values.token,ADMIN_SECRET:values.adminSecret,
+      AUTH_PEPPER:values.authPepper,RESEND_API_KEY:values.resendApiKey});
+    return worker.fetch(new Request('https://test.invalid/api/health'),env,{waitUntil(){}});
+  };
+  for(const authMode of ['token','hybrid','account']){
+    env.AUTH_MODE=authMode;
+    if(authMode!=='token')env.AUTH_DB={prepare:()=>({all:()=>({results:[]})})};
+    assert.equal((await checkWorker(secrets)).status,200);
+    for(const values of cases){
+      const wr=await checkWorker(values);
+      assert.equal(wr.status,503);
+      assert.deepEqual(await wr.json(),{error:'unavailable'});
+      await f.start({authMode,...values});
+      await bad(f.auth().health(),'unavailable',{httpStatus:503});
+      const r=await f.post('/api/admin/users/list',{},bearer(values.token));
+      assert.equal(r.status,503);
+      assert.deepEqual(await r.json(),{error:'unavailable'});
+      assert.equal((await f.request('/api/plan',{headers:bearer(values.token)})).status,503);
+    }
+    assert.equal((await checkWorker(secrets)).status,200);
+  }
+});
+
+test('token HTTP and Upgrade trust only loopback, TLS or a direct proxy declaring HTTPS',async t=>{
+  const f=await setup(t,{authMode:'token'});
+  const remote='192.0.2.30';
+  const probe=(address,{proto,encrypted=false,upgrade=false}={})=>new Promise((resolve,reject)=>{
+    // Exercise the real listener without binding a test server to an external interface.
+    f.server.prependOnceListener('connection',socket=>{
+      Object.defineProperties(socket,{remoteAddress:{value:address},encrypted:{value:encrypted}});
+    });
+    const headers={...bearer(f.token),'X-Real-IP':'127.0.0.1','X-Forwarded-For':'127.0.0.1'};
+    if(proto)headers['X-Forwarded-Proto']=proto;
+    if(upgrade)Object.assign(headers,{Connection:'Upgrade',Upgrade:'websocket',
+      'Sec-WebSocket-Version':'13','Sec-WebSocket-Key':randomBytes(16).toString('base64')});
+    require('node:http').get(f.origin+(upgrade?'/api/ws':'/api/plan'),{agent:false,headers},res=>{
+      let body='';
+      res.setEncoding('utf8').on('data',chunk=>{body+=chunk;});
+      res.on('end',()=>resolve([res.statusCode,JSON.parse(body).error]));
+    }).on('error',reject);
+  });
+  const allowed=[404,'empty'],denied=[403,'forbidden_origin'];
+  for(const local of ['127.0.0.1','::1','::ffff:127.0.0.1','localhost'])assert.deepEqual(await probe(local),allowed);
+  assert.deepEqual(await probe(remote),denied);
+  assert.deepEqual(await probe(remote,{upgrade:true}),denied);
+  assert.deepEqual(await probe(remote,{proto:'https'}),denied);
+  assert.deepEqual(await probe(remote,{encrypted:true}),allowed);
+  await f.start({trustedProxy:remote,publicOrigin:'https://proxy.example.test'});
+  for(const proto of [undefined,'http','https, http',['https','https']])assert.deepEqual(await probe(remote,{proto}),denied);
+  assert.deepEqual(await probe('192.0.2.31',{proto:'https'}),denied);
+  assert.deepEqual(await probe(remote,{proto:'https'}),allowed);
+});
+
 test('strict same-origin, request shapes, UTF-8 and streaming 16 KiB boundary',async t=>{
   const f=await setup(t),url=authPath+'login';
   for(const Origin of ['null','https://example.test',f.origin+', '+f.origin,f.origin+'/']){
@@ -178,7 +244,7 @@ test('new passwords count Unicode scalars and preserve spaces, no arbitrary ids 
 });
 
 test('invalid and revoked invitations reserve nothing, expiry and unique bootstrap ownership',async t=>{
-  const f=await setup(t), a=f.auth();
+  const f=await setup(t,{planMaintenance:true}), a=f.auth();
   const bootstrap={bootstrap:true,boundEmail:email};
   const first=await f.create(bootstrap);
   await f.create(bootstrap,409);
@@ -202,6 +268,48 @@ test('invalid and revoked invitations reserve nothing, expiry and unique bootstr
   const owner=await f.register(sample,await f.invite(bootstrap));
   await f.admin('users/disable',{id:owner.user.id});
   await f.create(bootstrap,409);
+});
+
+test('bootstrap issue and redemption require maintenance without legacy writes, then lock both PUT gates',async t=>{
+  const f=await setup(t,{authMode:'hybrid',mailer:null});
+  const bootstrap={bootstrap:true,boundEmail:email};
+  const readwrite={authMode:'hybrid',legacyAccess:'readwrite'};
+  const {authorizeCommit}=await import('../sync-server/src/protocol.js');
+  const commit=()=>authorizeCommit({...readwrite,db:{all:(sql,...args)=>f.db.prepare(sql).all(...args)}},
+    {kind:'token',spaceId:'personal-plan'});
+  const put=(token,rev)=>f.request('/api/plan',{method:'PUT',body:'{"version":1,"tasks":[]}',
+    headers:{...bearer(token),...(rev?{'If-Match':rev}:{'If-None-Match':'*'})}});
+  await f.start(readwrite);
+  const before=await put(f.token);
+  assert.equal(before.status,200);
+  const rev=before.headers.get('etag');
+  assert.equal(await commit(),undefined);
+  const closed=[readwrite,{...readwrite,planMaintenance:true},{authMode:'hybrid'},{authMode:'account'},
+    {authMode:'account',planMaintenance:true,legacyAccess:'readwrite'}];
+  for(const opts of closed){
+    await f.start(opts);
+    assert.deepEqual(await f.create(bootstrap,409),{error:'bootstrap_unavailable'});
+  }
+  assert.equal(f.one('SELECT count(*) n FROM invites').n,0);
+  await f.start({authMode:'account',planMaintenance:true});
+  const inviteCode=await f.invite(bootstrap);
+  for(const opts of closed){
+    await f.start(opts);
+    await bad(f.auth().register({...sample,inviteCode}),'bootstrap_unavailable',{httpStatus:409});
+  }
+  assert.equal(f.one('SELECT used FROM invites').used,0);
+  assert.equal(f.one('SELECT count(*) n FROM users').n,0);
+  f.advance(15*60000);
+  await f.start({planMaintenance:true});
+  const owner=await f.register(sample,inviteCode);
+  await f.start(readwrite);
+  for(const response of [await put(f.token,rev),await commit(),
+    await f.request('/api/plan',{method:'PUT',headers:bearer(f.token)})]){
+    assert.equal(response.status,403);
+    assert.deepEqual(await response.json(),{error:'legacy_read_only'});
+  }
+  assert.equal((await f.request('/api/plan',{headers:bearer(f.token)})).headers.get('etag'),rev);
+  assert.equal((await put(owner.token,rev)).status,200);
 });
 
 test('leading zero rejection sampling, resend, 60 s cooldown, exact expiry and 5 attempts',async t=>{
@@ -349,6 +457,37 @@ test('reset privacy never waits for delivery, hides cooldown, missing users, dis
   await bad(a.login({identifier:email,password}),'invalid_credentials');
 });
 
+test('a delayed reset reservation cannot replace or send over a newer cooldown generation',{timeout:6000},async t=>{
+  const f=await setup(t),a=f.auth();
+  await f.register();
+  f.advance(60000);
+  const held=Promise.withResolvers(),resume=Promise.withResolvers(),delivered=Promise.withResolvers();
+  const sign=crypto.subtle.sign.bind(crypto.subtle),send=f.mailer.send;
+  let first=true;
+  t.mock.method(crypto.subtle,'sign',async(algorithm,key,data)=>{
+    if(first&&new TextDecoder().decode(data).startsWith('["reset",')){
+      first=false;
+      held.resolve();
+      await resume.promise;
+    }
+    return sign(algorithm,key,data);
+  });
+  f.mailer.send=async message=>{await send(message);delivered.resolve(message);};
+  let newer;
+  try{
+    assert.deepEqual(await a.sendResetCode({email}),accepted);
+    await held.promise;
+    f.advance(60000);
+    assert.deepEqual(await a.sendResetCode({email}),accepted);
+    newer=await delivered.promise;
+  }finally{resume.resolve();}
+  await f.drain();
+  assert.equal(f.mailer.messages.filter(m=>m.purpose==='reset').length,1);
+  assert.equal(f.one("SELECT count(*) n FROM mail_reservations WHERE purpose='reset'").n,1);
+  assert.equal(f.one("SELECT id FROM email_codes WHERE purpose='reset' AND status='sent'").id,newer.challengeId);
+  assert.equal((await a.resetPassword({method:'email',email,code:newer.code,newPassword:password+'!'})).ok,true);
+});
+
 test('late delivery cannot mark a replacement sent and provider failure costs a reservation',async t=>{
   const f=await setup(t),a=f.auth(),inviteCode=await f.invite();
   const gate=Promise.withResolvers(),started=Promise.withResolvers();
@@ -422,6 +561,19 @@ test('independent HMAC buckets for IP, email, invitation and user alias; rejecti
   assert.ok(f.db.prepare('SELECT bucket FROM auth_rate_limits').all().every(r=>/^[a-f0-9]{64}$/.test(r.bucket)));
 });
 
+test('malformed identifiers cannot exhaust the login or reset bucket of username Invalid',async t=>{
+  const f=await setup(t,{mailer:null}),a=f.auth();
+  const {user,recoveryCode}=await f.register({...sample,username:'Invalid'});
+  const malformed=()=>a.login({identifier:'!',password});
+  for(let i=0;i<10;i++)await bad(malformed(),'invalid_credentials');
+  await bad(malformed(),'rate_limited');
+  assert.equal((await a.login({identifier:'INVALID',password})).user.id,user.id);
+  const reset=identifier=>a.resetPassword({method:'recovery',identifier,recoveryCode,newPassword:password+'!'});
+  for(let i=0;i<8;i++)await bad(reset('!'),'invalid_reset');
+  await bad(reset('!'),'rate_limited');
+  assert.equal((await reset('Invalid')).ok,true);
+});
+
 test('Resend adapter uses fixed HTTPS endpoint, safe template, idempotency and no redirects',async t=>{
   const {resend}=await import('../sync-server/src/mail.js');
   const apiKey=key(),from='Meridian <no-reply@example.test>',mailer=resend(apiKey,from);
@@ -450,7 +602,7 @@ test('Resend adapter uses fixed HTTPS endpoint, safe template, idempotency and n
 });
 
 test('all admin CLI commands, bootstrap confirmation, idempotence, pagination and TTY-only issuance',async t=>{
-  const f=await setup(t,{mailer:null});
+  const f=await setup(t,{mailer:null,planMaintenance:true});
   const env={ADMIN_ORIGIN:f.origin,ADMIN_SECRET:f.adminSecret};
   const expires=new Date(f.time+600000).toISOString();
   async function cli(args,expected=0,extra={}){
@@ -496,6 +648,35 @@ test('all admin CLI commands, bootstrap confirmation, idempotence, pagination an
   assert.equal(page.next,page.items[49].id);
   assert.equal((await cli(['invite-list','--after',page.next])).items.length,1);
   assert.ok(!JSON.stringify(page).includes(inviteCode));
+});
+
+test('admin CLI rejects malformed successes without echoing data to a pipe or terminal',async t=>{
+  const env={ADMIN_ORIGIN:'https://example.test',ADMIN_SECRET:key()};
+  const id=randomUUID(),date=new Date(Date.now()+60000).toISOString(),privateText=key();
+  const invite={id,maxUses:1,used:0,expiresAt:date,note:'',bootstrap:false,boundEmail:null,revokedAt:null};
+  const user={id,username:'Alice',email,emailVerified:true,disabled:false,legacyOwner:false,createdAt:date};
+  const list=['user-list'],create=['invite-create','--expires-at',date];
+  let response;
+  t.mock.method(globalThis,'fetch',async()=>response);
+  for(const [args,data,status=200] of [
+    [list,privateText],[list,null],[list,[privateText]],[list,{items:privateText,next:null}],
+    [list,{items:[{...user,disabled:0}],next:null}],[list,{items:[user],next:privateText}],
+    [list,{items:[],next:null,unexpected:privateText}],[list,{items:[],next:null},202],
+    [['invite-list'],{items:[{...invite,maxUses:'1'}],next:null}],
+    [['invite-revoke','--id',id],{ok:'true'}],[['user-enable','--id',id],{ok:true,extra:privateText}],
+    [create,{invite:privateText,inviteCode:'mi_'+'A'.repeat(32)},201],
+    [create,{invite,inviteCode:'mi_'+'A'.repeat(32)}],[create,{invite,inviteCode:privateText},201],
+    [['user-recovery','--id',id],{ok:false,recoveryCode:'mr_'+'A'.repeat(32)}],
+    [['user-reset','--id',id],{ok:true,recoveryCode:123}],[list,undefined]
+  ]){
+    response=data===undefined?new Response('{'):Response.json(data,{status});
+    const output=[],errors=[];
+    const exit=await main(args,{env,tty:!args[0].endsWith('-list'),read:async()=>password,
+      write:s=>output.push(s),warn:s=>errors.push(s)});
+    assert.equal(exit,1);
+    assert.equal(output.length,0);
+    assert.deepEqual(errors,['invalid_response']);
+  }
 });
 
 test('token → readonly maintenance → account → rollback → restart preserves exact personal snapshot and ETag',async t=>{
@@ -615,8 +796,9 @@ test('fifth wrong attempt racing a correct code cannot bypass final CAS or spend
 });
 
 test('long PUT loses authorization after logout, disabled owner terminates SSE and no partial snapshot appears',async t=>{
-  const f=await setup(t,{mailer:null,authMode:'hybrid'});
+  const f=await setup(t,{mailer:null,authMode:'hybrid',planMaintenance:true});
   const {token,user}=await f.register(sample,await f.invite({bootstrap:true,boundEmail:email}));
+  await f.start({planMaintenance:false});
   const sse=await f.request('/api/events',{headers:bearer(f.token)});
   const stream=sse.body.getReader();
   await stream.read();
@@ -656,6 +838,47 @@ test('data and asset roots are disjoint in both directions, directory links and 
   await f.stop();
   await fs.writeFile(path.join(f.dataDir,'plan.json'),'{');
   await assert.rejects(f.start());
+});
+
+test('POSIX startup rejects group or other access to existing directories, SQLite and snapshots',async t=>{
+  const f=await setup(t,{authMode:'hybrid',legacyAccess:'readwrite',mailer:null});
+  const {user,token}=await f.register();
+  for(const credential of [f.token,token]){
+    const r=await f.request('/api/plan',{method:'PUT',headers:{...bearer(credential),'If-None-Match':'*'},
+      body:'{"version":1,"tasks":[]}'});
+    assert.equal(r.status,200);
+  }
+  await f.stop();
+  const platform=Object.getOwnPropertyDescriptor(process,'platform');
+  const windows=process.platform==='win32',lstat=fs.lstat;
+  let target,bits;
+  if(windows){
+    // Windows has no POSIX mode bits. Model those lstat results only in this
+    // isolated test process. On POSIX the same test changes real permissions.
+    t.mock.method(fs,'lstat',async(file,...args)=>{
+      const st=await lstat(file,...args);
+      st.mode=(st.mode&~0o077)|(file===target?bits:0);
+      return st;
+    });
+    Object.defineProperty(process,'platform',{value:'linux'});
+  }
+  try{
+    const spaces=path.join(f.dataDir,'spaces'),space=path.join(spaces,user.id);
+    for(target of [f.dataDir,spaces,space,path.join(f.dataDir,'plan.json'),path.join(space,'plan.json'),
+      path.join(f.dataDir,'auth.sqlite')]){
+      const mode=(await lstat(target)).isDirectory()?0o700:0o600;
+      for(bits of [0o040,0o001]){
+        if(!windows)await fs.chmod(target,mode|bits);
+        await assert.rejects(f.start(),{code:'UNSAFE_PERMISSIONS'});
+      }
+      if(!windows)await fs.chmod(target,mode);
+    }
+    target=null;
+    await f.start();
+    assert.equal((await f.auth().health()).authMode,'hybrid');
+  }finally{
+    if(windows)Object.defineProperty(process,'platform',platform);
+  }
 });
 
 test('a failed migration leaves hybrid unavailable to both old and new credentials and never recreates tables',async t=>{

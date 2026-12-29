@@ -22,9 +22,19 @@ export function closeSocket(ws,code){
 }
 export const validClose=code=>(code>=1000&&code<=1014&&![1004,1005,1006].includes(code))||(code>=3000&&code<5000);
 
+export const socketLimit=32;
+// Count again synchronously immediately before accepting. Other upgrades
+// can complete while we await D1, and a closing DO socket can remain listed.
+export function requireCapacity(peers){
+  let open=0;
+  for(const ws of peers){
+    if(ws.readyState===1&&++open>=socketLimit)fail(503,'too_many_streams',{'Retry-After':'30'});
+  }
+}
 function sockets(peers,space){
   const entries=[];
   for(const ws of peers){
+    if(ws.readyState!==1){closeSocket(ws,1001);continue;}
     try{
       const p=ws.deserializeAttachment();
       if(p?.spaceId===space&&p.sessionId){entries.push([ws,p]);continue;}
@@ -48,26 +58,31 @@ export async function checkAccepted(o,p,ws){
   try{
     const [row]=await subscribers(o,[p.sessionId]);
     const code=invalidated(row,p,o.now());
-    if(code)closeSocket(ws,code);
+    if(!code)return ws.readyState===1;
+    closeSocket(ws,code);
   }catch{closeSocket(ws,1011);}
+  return false;
 }
-export async function broadcast(o,peers,space,update){
+export async function revalidatePeers(o,peers,space,message){
   const entries=sockets(peers,space);
   if(!entries.length)return;
   const ids=[...new Set(entries.map(([,p])=>p.sessionId))];
   let rows;
   try{rows=await subscribers(o,ids);}
-  catch{
+  catch(e){
     for(const [ws] of entries)closeSocket(ws,1011);
-    return;
+    throw e;
   }
-  const message=JSON.stringify({type:'plan_updated',rev:update.rev,updatedAt:update.updatedAt});
   for(const [ws,p] of entries){
     try{
       const row=rows.find(r=>r.session_id===p.sessionId);
       const code=invalidated(row,p,o.now());
       if(code)closeSocket(ws,code);
-      else if(ws.readyState===1)ws.send(message);
+      else if(message&&ws.readyState===1)ws.send(message);
     }catch{closeSocket(ws,1011);}
   }
+}
+export function broadcast(o,peers,space,update){
+  const message=JSON.stringify({type:'plan_updated',rev:update.rev,updatedAt:update.updatedAt});
+  return revalidatePeers(o,peers,space,message);
 }
