@@ -408,23 +408,37 @@ async function accountScenarios(browser,mobile,engine,screenshots){
     await tap('#cloudReview');await tap('#cloudUseRemote');
     await seen('另一设备的修改');await ready();
     const copy=await read(aKey);
+    const checkRevoked=async()=>{
+      await disconnected();
+      await status('error');
+      assert.equal(JSON.parse(await read(aKey+'.cloud')).needsLogin,true);
+      assert.deepEqual(await sessions(),[]);
+      const requests=calls.length;
+      assert.equal(await page.evaluate(()=>Mobile.sync.request('me').catch(e=>e.code)),'missing_token');
+      await page.evaluate(()=>dispatchEvent(new Event('pageshow')));
+      await page.waitForTimeout(1200);
+      assert.equal(calls.length,requests);
+      await page.reload();await settings();
+      await status('error');
+      assert.equal((await active()).profileKey,aID);
+      assert.equal(await read(aKey),copy);
+      assert.equal(await page.evaluate(()=>Mobile.sync.settings.needsLogin),true);
+      assert.equal(await $('#cloudEnabled').isEnabled(),false);
+      assert.deepEqual(await sessions(),[]);
+      await page.waitForTimeout(1200);
+      assert.equal(calls.length,requests);
+    };
     // Server invalidates the connected session, not just a mocked ticket request.
     await createAuthClient({baseUrl:origin,token:a.token}).logoutAll();
-    await disconnected();
     await page.waitForFunction(()=>Mobile.sync.settings.needsLogin);
-    await status('error');
     assert.ok(await page.evaluate(()=>closes.includes(4401)));
-    const requests=calls.length;
-    await page.evaluate(()=>dispatchEvent(new Event('pageshow')));
-    await page.waitForTimeout(1200);
-    assert.equal(calls.length,requests);
-    assert.equal(await read(aKey),copy);
-    assert.equal((await active()).profileKey,aID);
+    await checkRevoked();
     await login(email,password);
     assert.equal(await $('#copyOffline').count(),0);
     await activate(username);
     assert.equal(await read(aKey),copy);
     assert.notEqual((await active()).profileEpoch,initial.profileEpoch);
+    assert.equal((await sessions())[0]?.id,aID);
     await page.evaluate(()=>{
       const original=window.fetch;
       window.fetch=(url,options)=>url.endsWith('/api/plan')?
@@ -432,13 +446,8 @@ async function accountScenarios(browser,mobile,engine,screenshots){
     });
     await $('#cloudEnabled').check();
     await page.waitForFunction(()=>Mobile.sync.settings.needsLogin);
-    assert.equal(JSON.parse(await read(aKey+'.cloud')).needsLogin,true);
-    await disconnected();
-    await page.reload();await settings();
-    await status('error');
-    assert.equal(await read(aKey),copy);
-    assert.equal(await $('#cloudEnabled').isEnabled(),false);
-    console.log('PASS account pause/resume, 429 fallback and recovery, conflict, server revocation and persistent HTTP 401');
+    await checkRevoked();
+    console.log('PASS account pause/resume, 429 recovery, conflict, WS 4401 and HTTP 401 clear IDB and stay offline after reload');
     await logout();
     assert.deepEqual(await sessions(),[]);
     assert.equal((await active()).profileKey,null);
@@ -681,7 +690,7 @@ async function verificationScenarios(browser,mobile){
       await tap('#logout');await tap('#confirmOK');
       await page.locator('#confirmBody').filter({hasText:/冲突副本.*原账号/}).waitFor();
       await tap('#confirmCancel');
-      assert.equal((await sessionRows(page)).length,1);
+      assert.deepEqual(await sessionRows(page),[]);
       assert.equal(await page.evaluate(()=>MobileProfiles.current()),true);
       await tap('#logout');await tap('#confirmOK');await tap('#confirmOK');
       await page.locator('#cloudToken').waitFor();
@@ -842,7 +851,10 @@ async function accountRaces(browser,mobile){
     await createAuthClient({baseUrl:origin,token:session.token}).logoutAll();
     await listener.waitForFunction(()=>Mobile.sync.settings.needsLogin);
     await page.waitForFunction(()=>Mobile.sync.settings.needsLogin);
+    assert.deepEqual(await sessionRows(page),[]);
+    const beforeConfirm=revocations.length;
     await tap('#confirmOK');await $('#cloudToken').waitFor();
+    assert.equal(revocations.length,beforeConfirm);
     await detached();
     assert.deepEqual(await page.evaluate(()=>Mobile.data),offline);
     console.log('PASS two-window sign-out commits before the response and handles a peer publishing 4401 first');
@@ -861,6 +873,7 @@ async function accountRaces(browser,mobile){
     for(const [status,error] of [[403,'invalid_credentials'],[401,'unavailable']]){
       await until(()=>server.meridian.socketCount()===1,'missing socket before password probe');
       assert.deepEqual(await change({status,error}),[status,'invalid_response',true]);
+      assert.deepEqual(await sessionRows(page),[]);
       await until(()=>server.meridian.socketCount()===0,'authorization rejection left a socket open');
       const stopped=requests.length;
       await page.reload();

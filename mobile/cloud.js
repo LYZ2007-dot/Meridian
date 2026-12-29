@@ -64,10 +64,11 @@
       if(!settingsChanged&&M.currentOnDisk()){
         const raw=localStorage.getItem(key);
         if(raw===stored)return true;
-        // Another tab may process the same 4401/4403 first. Accept only that
-        // exact transition on this plan and epoch. locked() still checks IDB.
+        // Another tab may have already removed this session. Accept only
+        // the exact revocation transition on this plan and epoch.
         if(id&&raw===JSON.stringify({...state,...revoked})){
           stored=raw;state={...state,...revoked};
+          credential=null;
           authFailed=true;
           reset();
           return true;
@@ -211,10 +212,19 @@
     if(id){
       pause();pending=null;refreshQueued=false;
       if(dialog.open)dialog.close();
-      // Publish needsLogin with the durable flag. The UI may reload the
-      // moment it sees this state, while the IDB lock is still being acquired.
-      if(!await save(revoked)){
-        state.enabled=false;state.needsLogin=true;
+      try{
+        await locked(ctx=>{
+          if(!credential)return; // Another tab already handled this rejection.
+          ctx.store.delete(id);
+          credential=null;
+          putState(ctx,revoked);
+        });
+      }catch{
+        // If IDB aborts, still drop the bearer and try to persist the pause.
+        credential=null;
+        if(!await save(revoked)){
+          state.enabled=false;state.needsLogin=true;
+        }
       }
       M.toast(expired);
     }
@@ -486,7 +496,7 @@
         if(localStorage.getItem(profiles.key)===null)throw fail('invalid_state');
         let session;
         try{session=await locked(ctx=>ctx.session,true);}catch{}
-        if(session?.profileKey===id&&session.serverUrl===location.origin&&session.username===state.username&&
+        if(!state.needsLogin&&session?.profileKey===id&&session.serverUrl===location.origin&&session.username===state.username&&
            /^ms_[\w-]{42}[AEIMQUYcgkosw048]$/.test(session.token)&&state.sessionEpoch===profiles.version&&
            await profiles.identity(session.userId)===id){
           credential=session;
@@ -748,7 +758,7 @@
     }
     if(!currentOnDisk())throw fail('stale');
     if(result.user){
-      if(result.user.id!==credential.userId)throw fail('invalid_state');
+      if(result.user.id!==credential?.userId)throw fail('invalid_state');
       await save({emailVerified:result.user.emailVerified});
       return {emailVerified:result.user.emailVerified};
     }

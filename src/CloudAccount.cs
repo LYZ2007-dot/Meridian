@@ -99,6 +99,19 @@ namespace Shiyu {
         using(var result=await accountHttp.SendAsync(req,HttpCompletionOption.ResponseHeadersRead,session.Token)){}
       }catch{/* Cancellation and expiry are best effort. */}
     }
+    // Reload disposes the old host's clients and cancels its session. Keep
+    // this one request independent and never wait for it on the UI thread.
+    static void RevokePrevious(string url,string secret){
+      Task.Run(async ()=>{
+        try{
+          using(var client=Client())
+          using(var req=Api(url,"auth/logout",secret,new Map())){
+            client.Timeout=TimeSpan.FromSeconds(4);
+            using(var result=await client.SendAsync(req,HttpCompletionOption.ResponseHeadersRead)){}
+          }
+        }catch{/* The new profile is already active. */}
+      });
+    }
     async void Expire(string id){
       try{await Task.Delay(TimeSpan.FromMinutes(5),session.Token);}
       catch(OperationCanceledException){return;}
@@ -160,6 +173,16 @@ namespace Shiyu {
       switching=true;
       StopEvents();
       session.Cancel();
+      string oldUrl=null,oldSecret=null;
+      if(item!=null&&files.Account){
+        try{
+          var state=files.State();
+          if(!state.needsLogin){
+            oldUrl=state.serverUrl;
+            oldSecret=state.Secret();
+          }
+        }catch{/* Unreadable credentials must not prevent re-login. */}
+      }
       try{
         if(item==null)files.Leave(target);
         else files.Enter(item.url,item.userId,item.username,item.token,hash,target);
@@ -168,6 +191,7 @@ namespace Shiyu {
         Start();
         throw;
       }
+      if(oldSecret!=null&&(oldUrl!=item.url||oldSecret!=item.token))RevokePrevious(oldUrl,oldSecret);
       candidate=null;
       post(new {cloudChanging=true});
       // Deliver the command reply before retiring this page and its COM object.

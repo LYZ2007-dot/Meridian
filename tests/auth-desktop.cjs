@@ -27,6 +27,7 @@ async function run(){
   trap.listen(0,'127.0.0.1');
   await once(trap,'listening');
   let output='',app,requests=0,tickets=0,upgrades=0,puts=0,gets=0,held,hold=false;
+  let oldSession,releaseLogout,loggedOut=false;
   let failTickets=false,denyTicket=false,checkedStatus=false;
   const failures=[];
   const {client,call,raw}=await connect(id,{},bytes=>output+=bytes);
@@ -67,7 +68,18 @@ async function run(){
         res.writeHead(401,{'Content-Length':2*1024*1024+1}).flushHeaders();
         return;
       }
-      for(const handle of requestHandlers)handle.call(server,req,res);
+      const serve=()=>{for(const handle of requestHandlers)handle.call(server,req,res);};
+      if(oldSession&&req.url==='/api/auth/logout'&&!releaseLogout){
+        // Keep the old session live until the new WebView has loaded.
+        res.once('finish',()=>{loggedOut=true;});
+        releaseLogout=()=>{
+          assert.equal(req.method,'POST');
+          assert.ok(!res.destroyed,'profile reload cancelled the logout request');
+          serve();
+        };
+        return;
+      }
+      serve();
     });
     server.prependListener('request',(req,res)=>{
       requests++;
@@ -83,6 +95,8 @@ async function run(){
       else{
         gets++;
         if(hold&&!held){
+          // This is the desktop's renewed session, distinct from the test client's.
+          oldSession=auth(req.headers.authorization.slice('Bearer '.length));
           delete req.headers['if-none-match'];
           const end=res.end.bind(res);
           res.end=(...args)=>{held=()=>end(...args);return res;};
@@ -186,8 +200,14 @@ async function run(){
     hold=true;
     signal('startRead');
     await wait('delayed GET',()=>held);
+    assert.ok((await oldSession.me()).user.id===first.user.id);
     signal('switch');
     await wait('copied');
+    await wait('old session logout',()=>releaseLogout);
+    releaseLogout();
+    await wait('old session revoked',()=>loggedOut);
+    await assert.rejects(oldSession.me(),e=>e.httpStatus===401);
+    console.log('PASS account switch completes before logout responds and the old desktop session returns 401');
     hold=false;
     held();
     await delay(300);
