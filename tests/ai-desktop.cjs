@@ -1,5 +1,5 @@
 'use strict';
-const {profile,cache}=require('./mcp-client.cjs');
+const {profile,cache,connect}=require('./mcp-client.cjs');
 const {spawn}=require('node:child_process');
 const {setTimeout:delay}=require('node:timers/promises');
 const {once}=require('node:events');
@@ -17,7 +17,7 @@ async function run(){
   const file=name=>path.join(dir,name),report=path.join(cache,'verify.txt');
   fs.mkdirSync(dir,{recursive:true});
   fs.writeFileSync(file('plan.json'),serialize(mixed()));
-  let child;
+  let child,mcp;
   async function wait(name,ms=20000){
     const deadline=Date.now()+ms;
     while(!fs.existsSync(file(name))){
@@ -40,10 +40,19 @@ async function run(){
         await wait('offline');
         assert.equal(mock.counts().post,0);
         assert.equal(mock.counts().options,0);
+        mcp=await connect(id);
         for(const scenario of scenarios){
-          mock.setScenario(scenario);
+          mock.setScenario(scenario==='ok'?'late':scenario);
           const start=Date.now();
           fs.writeFileSync(file('go-'+scenario),'ok');
+          if(scenario==='ok'){
+            while(!mock.counts().post&&Date.now()-start<5000)await delay(10);
+            assert.equal(mock.counts().post,1);
+            const added=await mcp.call('create_task',{title:'洞察期间的无关日程'});
+            await wait('answer-kept');
+            await mcp.call('undo_last_change',{revision:added.revision});
+            console.log('PASS live MCP write during generation preserves the native reply');
+          }
           const slow=scenario.startsWith('slow-');
           await wait('done-'+scenario,slow?54000:10000);
           const elapsed=Date.now()-start;
@@ -73,6 +82,7 @@ async function run(){
     console.log('PASS native isolation, protected settings, zero automatic POST, two view restarts');
   }finally{
     if(child&&child.exitCode===null)child.kill();
+    if(mcp)await mcp.client.close();
     await mock.close();
   }
 }

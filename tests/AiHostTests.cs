@@ -12,7 +12,7 @@ namespace Shiyu {
     internal static bool Enabled {get{return Environment.GetCommandLineArgs()[2]=="ai";}}
     internal static bool Foreground=true;
     static string key,copy;
-    static bool outbound;
+    static bool outbound,approveCopy;
     internal static void Prepare(){
       var files=new PlanFiles(Program.Folder);
       if(!files.Account)files.Enter("http://127.0.0.1:1",Guid.NewGuid().ToString("D"),"MockAccount",
@@ -44,6 +44,17 @@ namespace Shiyu {
       Assert(Enabled,"No system clipboard in tests");
       copy=text;
     }
+    internal static void CopyPrompt(Form box,Button ok,Button cancel){
+      Assert(Enabled,"Unexpected copy prompt");
+      box.Opacity=0;
+      box.Shown+=delegate{
+        Assert(box.Modal&&box.Owner!=null&&box.ActiveControl==cancel&&
+          box.Controls.OfType<TextBox>().Single().ReadOnly,"Copy confirmation missing");
+        var choice=approveCopy?ok:cancel;
+        approveCopy=false;
+        choice.PerformClick();
+      };
+    }
     internal static void CheckLocal(){
       Assert(AiHost.Normalize(" HTTPS://Api.Example.com:443/v1/ ",null)=="https://api.example.com/v1","Normalized URL mismatch");
       Assert(AiHost.Normalize("http://[::1]:65535/v1/",null)=="http://[::1]:65535/v1","Loopback URL mismatch");
@@ -65,6 +76,19 @@ namespace Shiyu {
         "Equivalent plan rotated local backup");
       result.generation=files.State().generation;
       Assert(files.Finish(result,true)&&files.ReadLocked()==before,"304 rotated local backup");
+      var history=new PlanFiles(PathOf("large-legacy"));
+      string spaced=before+new string(' ',PlanFiles.MaxSyncBytes),previous="{\"version\":1}";
+      Assert(history.Commit("",previous,null,out logged)&&history.Commit(previous,spaced,null,out logged),"Large plan setup");
+      var enabled=history.Configure(true,"http://127.0.0.1:1","test-only",false);
+      var same=new PlanFiles.SyncResult{generation=enabled.generation,revision=PlanFiles.Revision(spaced),plan=compact,rev="\"1\""};
+      foreach(bool mcp in new[]{false,true}){
+        Assert(history.Finish(same,mcp)&&same.revision==PlanFiles.Revision(spaced)&&history.ReadLocked()==spaced&&
+          File.ReadAllText(Path.Combine(history.Folder,"plan.previous.json"))==previous&&
+          File.ReadAllText(Path.Combine(history.Folder,"sync-base.json"))==compact&&
+          history.State().baseHash==PlanFiles.Revision(compact)&&history.State().generation!=same.generation,
+          "Oversize whitespace rotated local backup or changed CAS text");
+        same.generation=history.State().generation;
+      }
       var exact="{\"n\":\"字"+new string('a',PlanFiles.MaxSyncBytes-11)+"\"}";
       Assert(PlanFiles.Utf8.GetByteCount(exact)==PlanFiles.MaxSyncBytes&&files.Commit(before,exact,null,out logged),"Boundary refused");
       foreach(var action in new string[]{null,"create_memo"}){
@@ -90,6 +114,41 @@ namespace Shiyu {
     }
     static void NoSecret(string s,string cipher){
       Assert(!s.Contains(key)&&!s.Contains(cipher)&&!s.Contains("private-fixture-secret"),"Private material in output");
+    }
+    static void CheckSyncOrigin(Form owner,string url){
+      var files=new PlanFiles(PathOf("colliding-origin"));
+      Map reply=null;
+      using(var probe=new AiHost(files,owner,r=>reply=PlanFiles.Json().Deserialize<Map>(PlanFiles.Json().Serialize(r)))){
+        Action<int,string,object> send=(id,action,payload)=>{
+          reply=null;
+          probe.Receive(PlanFiles.Json().Serialize(new {id,action,payload}),false);
+          Assert(reply!=null,"Unexpected network operation on conflicting origin");
+        };
+        send(1,"getConfig",new {});
+        send(2,"saveConfig",new {v=reply["configVersion"],keyAction="remove",
+          config=new {baseUrl=url,model="mock",customPerspectives=new object[0]}});
+        var v=(string)reply["configVersion"];
+        var saved=files.LocalSnapshot().Raw;
+        files.Configure(true,new Uri(url).GetLeftPart(UriPartial.Authority),"test-only",false);
+        send(3,"getConfig",new {});
+        Assert((bool)reply["ok"]&&(string)reply["configVersion"]==v&&
+          (string)((Map)reply["value"])["baseUrl"]==url,"Sync origin misclassified as corrupt");
+        send(4,"test",new {v});
+        Assert((string)reply["error"]=="invalid_config","Test sent to sync origin");
+        send(5,"analyze",new {v,system="x",user="x"});
+        Assert((string)reply["error"]=="invalid_config"&&files.LocalSnapshot().Raw==saved,"Analyze sent to sync origin");
+        send(6,"saveConfig",new {v,keyAction="keep",
+          config=new {baseUrl=url,model="changed",customPerspectives=new object[0]}});
+        Assert((bool)reply["ok"],"Cannot edit saved model after sync origin change");
+        v=(string)reply["configVersion"];
+        send(7,"test",new {v});
+        Assert((string)reply["error"]=="invalid_config","Edited configuration can contact sync origin");
+        send(8,"saveConfig",new {v,keyAction="remove",
+          config=new {baseUrl="http://localhost/v1",model="changed",customPerspectives=new object[0]}});
+        Assert((bool)reply["ok"],"Cannot edit conflicting origin");
+        send(9,"clearConfig",new {v=reply["configVersion"]});
+        Assert((bool)reply["ok"],"Cannot clear AI config");
+      }
     }
     internal static async Task Run(WebView2 web,PlanFiles files){
       int port=Int32.Parse(Environment.GetCommandLineArgs()[3]);
@@ -134,12 +193,21 @@ namespace Shiyu {
       await RunCall(web,"putKey('keep')","stale");
       await web.ExecuteScriptAsync("versionNow();window.keyed=v;setMainView('memos');DesktopMemos.openInsight('current')");
       await Expect(web,"!!$('#aiGenerate')&&!$('#aiGenerate').hidden","No optional model button");
+      await web.ExecuteScriptAsync("document.dispatchEvent(new MouseEvent('mousemove'));$('#aiCopy').click()");
+      await RunCall(web,"DesktopAI.ui('copyInsight',{text:promptFixture.clipboardText})","cancelled");
+      Assert(copy==null,"Script copied without a native gesture");
+      approveCopy=true;
       await RunCall(web,"DesktopAI.ui('copyInsight',{text:promptFixture.clipboardText})","ok");
       Assert(copy!=null&&copy.Contains("焊好了一根线"),"Copy missing");
+      copy=null;
+      await RunCall(web,"DesktopAI.ui('copyInsight',{text:promptFixture.clipboardText})","cancelled");
+      Assert(copy==null,"Copy approval was reused");
+      approveCopy=true;
       await RunCall(web,@"DesktopAI.ui('copyInsight',{text:AiPrompts.build(data,{memoId:'current',perspective:'review',
         includeWorkload:true,goalIds:AiPrompts.suggest(data,'current').goals,
         periodMemoIds:AiPrompts.suggest(data,'current').periodMemos}).clipboardText})","ok");
       Assert(copy.Contains("workload")&&copy.Contains("goals"),"Review material missing");
+      CheckSyncOrigin(web.FindForm(),url);
       await RunCall(web,@"aiCall('analyze',{v,system:promptFixture.system,
         user:promptFixture.user.replace('[{','[{""headers"":{},')})","invalid_request");
       await web.ExecuteScriptAsync("$('.ai-panel').close()");
@@ -192,7 +260,10 @@ namespace Shiyu {
           await web.ExecuteScriptAsync("DesktopMemos.openInsight('current')");
           await Expect(web,"!!$('#aiGenerate')&&!$('#aiGenerate').hidden","Configured generation hidden");
           await web.ExecuteScriptAsync("$('#aiGenerate').click()");
+          await Expect(web,"nativeStore.Read().includes('洞察期间的无关日程') && !$('#aiReply').value","Missing concurrent MCP edit");
           await Expect(web,"$('#aiReply').value.includes('那根线已经焊好了')","UI generation missing");
+          Signal("answer-kept");
+          await Expect(web,"!nativeStore.Read().includes('洞察期间的无关日程')","Missing MCP undo");
           await web.ExecuteScriptAsync("$('.ai-panel').close()");
         }else if(name=="cancel"||name=="late"){
           await web.ExecuteScriptAsync("window.slow='';window.runningId=last.aiReply+1;runModel().then(()=>slow='ok',e=>slow=e.code)");

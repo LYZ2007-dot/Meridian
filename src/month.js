@@ -102,16 +102,16 @@ const DesktopMonth=(()=>{
       return (id?P.updateMonthlyGoal(data,id,patch):P.createMonthlyGoal(data,patch)).plan;
     }
     watchCapacity(form,project);
-    form.onsubmit=e=>{
+    form.onsubmit=async e=>{
       e.preventDefault();
-      if(mvSave(project,'月计划已保存')){
+      if(await mvSave(project,'月计划已保存')){
         box.close();
         month=fields.month.value;
         render();
       }
     };
   }
-  function schedule(goalId,day=columnDate().startsWith(month)?columnDate():month+'-01',timed=false){
+  function schedule(goalId,day=columnDate().startsWith(month)?columnDate():month+'-01',timed=false,sourceRevision=lastSaved){
     const box=dialog=mvDialog('排入某天',`<form class="mv-form">
       <select aria-label="安排方式" name="mode"><option value="date">只定日期</option><option value="time">指定时段</option></select>
       <label>日期<input type="date" name="day" value="${day}"></label>
@@ -126,14 +126,14 @@ const DesktopMonth=(()=>{
     };
     f.mode.onchange();
     watchCapacity(form,()=>P.makeTask(data,{goalId},range()).plan)();
-    form.onsubmit=e=>{e.preventDefault();if(convertRecord({goalId},range()))box.close();};
+    form.onsubmit=async e=>{e.preventDefault();if(await convertRecord({goalId},range(),null,sourceRevision))box.close();};
   }
-  root.onchange=e=>{
+  root.onchange=async e=>{
     if(e.target.matches('[data-month-metric]')){
       monthMetric=e.target.value;persistView();render();return;
     }
     const id=e.target.closest('[data-month-goal]')?.dataset.monthGoal;
-    if(id&&!mvSave(()=>P.updateMonthlyGoal(data,id,{done:e.target.checked}).plan,'月计划已更新'))e.target.checked=!e.target.checked;
+    if(id&&!await mvSave(()=>P.updateMonthlyGoal(data,id,{done:e.target.checked}).plan,'月计划已更新'))e.target.checked=!e.target.checked;
   };
   root.onclick=e=>{
     const btn=e.target.closest('button');
@@ -183,8 +183,8 @@ const DesktopMonth=(()=>{
     if(!d.active)return;
     suppressUntil=performance.now()+150;
     if(!day||!viewCurrent(d.sourceRevision)||!data.monthlyGoals.some(g=>g.id===d.goalId))return;
-    if(e.shiftKey)schedule(d.goalId,day,true);
-    else convertRecord({goalId:d.goalId},{day});
+    if(e.shiftKey)schedule(d.goalId,day,true,d.sourceRevision);
+    else convertRecord({goalId:d.goalId},{day},null,d.sourceRevision);
   };
   root.onpointercancel=root.onlostpointercapture=clear;
   function cancel(){if(carry){suppressUntil=performance.now()+200;clear();}}

@@ -1,14 +1,19 @@
 'use strict';
-function download(text){
+function download(text,kind='备份'){
   const blob=new Blob([typeof text==='string'?text:Planner.serialize(data)],{type:'application/json'});
   const a=document.createElement('a');
   a.href=URL.createObjectURL(blob);
-  a.download='Meridian备份-'+dateKey()+'.json';
+  a.download='Meridian'+kind+'-'+dateKey()+'.json';
   a.click();setTimeout(()=>URL.revokeObjectURL(a.href),15000);
 }
 const cloudSection=`<section class="data-box" id="cloudSection">
   <div class="pref"><b>账号与云同步</b><output id="cloudStatus" aria-live="polite"></output></div>
   <p id="cloudNotice" role="status"></p>
+  <div id="cloudCopies" hidden>
+    <p>合并后超过 2 MiB，双方原有日程都已保留。可分别导出本次合并前的副本，精简后再同步。</p>
+    <div class="backup"><button class="secondary" id="exportLocalCopy">导出本机副本</button>
+      <button class="secondary" id="exportRemoteCopy">导出云端副本</button></div>
+  </div>
   <div id="accountSummary">
     <div><strong id="accountName"></strong><p id="accountOrigin"></p></div>
     <button class="secondary" id="accountUse">使用账号</button>
@@ -39,7 +44,8 @@ function showCloudStatus(status,reset=false){
   out.textContent=!cloudRealtime&&enabled&&!needsLogin&&!cloudConflict?'实时连接不可用 · 定时检查':
     status==='已同步'&&at?status+' · '+(Date.now()-Date.parse(at)<60000?'刚刚':
     new Date(at).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})):status;
-  out.classList.toggle('danger',!!cloudConflict||!!needsLogin);
+  out.classList.toggle('danger',!!cloudConflict||!!needsLogin||!!cloudCopies);
+  $('#cloudCopies').hidden=!cloudCopies;
   if(!reset)return;
   const legacy=$('#legacyCloud');
   legacy.hidden=account;
@@ -69,6 +75,8 @@ function showCloudStatus(status,reset=false){
 const draftWarning='请先保存编辑、处理冲突或完成快捷输入，再切换档案。';
 function bindCloud(){
   showCloudStatus(cloudStatus,true);
+  $('#exportLocalCopy').onclick=()=>{if(cloudCopies)download(cloudCopies.local,'本机副本');};
+  $('#exportRemoteCopy').onclick=()=>{if(cloudCopies)download(cloudCopies.remote,'云端副本');};
   const enabled=$('#cloudEnabled'),url=$('#cloudUrl'),token=$('#cloudToken'),hint=$('#cloudHint');
   async function apply(action){
     const account=cloudState.authMode==='account';
@@ -423,7 +431,7 @@ function openSettings(options){
       <div data-ai-settings></div></details>
     <div id="planCapacity"></div>
     <div class="data-box"><b>本机数据</b><p>${nativeStore?'数据存放在 %LOCALAPPDATA%\\ShiyuPlanner，自动保留上一版。':'数据仅存在当前浏览器中。移动网页文件、更换浏览器或清理浏览数据前请导出备份。不会自动同步到其他设备。'}</p>
-    ${saveFailure?'<p class="danger">'+esc(saveFailure)+'</p>':''}
+    <p data-mv-error role="alert" class="danger">${esc(saveFailure)}</p>
     <div class="backup"><button class="secondary" id="export">${icon('Download',16)}导出备份</button>
     <button class="secondary" id="import">${icon('Upload',16)}导入备份</button></div></div>
     <div class="actions"><button class="primary" data-close>完成</button></div>
@@ -466,33 +474,33 @@ function bindAcademicSettings(el,editorOpen){
     $('#academicPanel',el).hidden=!editorOpen;
     $('#toggleAcademicEditor',el).setAttribute('aria-expanded',editorOpen);
   };
-  $('#academicEnabled',el).onchange=e=>{
+  $('#academicEnabled',el).onchange=async e=>{
     const next=AcademicWeeks.resolveCalendar(data);
     next.enabled=e.target.checked;
-    if(!change({...data,academicCalendar:next},''))e.target.checked=AcademicWeeks.resolveCalendar(data).enabled;
+    if(!await change({...data,academicCalendar:next},''))e.target.checked=AcademicWeeks.resolveCalendar(data).enabled;
     renderAcademic();
   };
-  $('#loadShtech',el).onclick=()=>{
+  $('#loadShtech',el).onclick=async()=>{
     const next=AcademicWeeks.resolveCalendar(data);
     next.terms=AcademicWeeks.presetShanghaitech();
-    if(change({...data,academicCalendar:next},'已载入上海科技大学 2025–2027 校历'))renderAcademic();
+    if(await change({...data,academicCalendar:next},'已载入上海科技大学 2025–2027 校历'))renderAcademic();
   };
-  $('#clearAcademic',el).onclick=()=>{
+  $('#clearAcademic',el).onclick=async()=>{
     const next=AcademicWeeks.resolveCalendar(data);
     next.terms=[];
-    if(change({...data,academicCalendar:next},'已清空校历区间'))renderAcademic();
+    if(await change({...data,academicCalendar:next},'已清空校历区间'))renderAcademic();
   };
-  $('#addTerm',el).onclick=()=>{
+  $('#addTerm',el).onclick=async()=>{
     const next=AcademicWeeks.resolveCalendar(data);
     const startDate=AcademicWeeks.nextTermStartDate(next.terms,weekDay);
     next.terms.push({name:'新学期',startDate,weeks:16,type:'term'});
-    if(change({...data,academicCalendar:next},'')){
+    if(await change({...data,academicCalendar:next},'')){
       renderAcademic();
       const input=$$('.academic-row input[data-field="name"]',el).at(-1);
       if(input){input.scrollIntoView({block:'nearest'});input.focus();input.select();}
     }
   };
-  $('#academicList',el).onchange=e=>{
+  $('#academicList',el).onchange=async e=>{
     const row=e.target.closest('.academic-row');
     if(!row)return;
     const index=Number(row.dataset.index);
@@ -509,7 +517,7 @@ function bindAcademicSettings(el,editorOpen){
     }
     const aligned=AcademicWeeks.monday(startDate);
     current.terms[index]={name,type,startDate:aligned,weeks};
-    if(!change({...data,academicCalendar:current},aligned!==startDate?'已自动对齐到周一 '+aligned:'')){
+    if(!await change({...data,academicCalendar:current},aligned!==startDate?'已自动对齐到周一 '+aligned:'')){
       nameEl.value=prev.name;typeEl.value=prev.type;startEl.value=prev.startDate;weeksEl.value=prev.weeks;
       return;
     }
@@ -519,31 +527,31 @@ function bindAcademicSettings(el,editorOpen){
     $('.academic-range',row).textContent=aligned+' 至 '+AcademicWeeks.termEndDate(aligned,weeks);
     $('[data-remove-term]',row).setAttribute('aria-label','删除 '+name);
   };
-  $('#academicList',el).onclick=e=>{
+  $('#academicList',el).onclick=async e=>{
     const btn=e.target.closest('[data-remove-term]');
     if(!btn)return;
     const index=Number(btn.dataset.removeTerm);
     const next=AcademicWeeks.resolveCalendar(data);
     next.terms.splice(index,1);
-    if(change({...data,academicCalendar:next},''))renderAcademic();
+    if(await change({...data,academicCalendar:next},''))renderAcademic();
   };
 }
 
 function bindAppearanceSettings(el){
-  for(const btn of $$('[data-appearance]',el))btn.onclick=()=>{
+  for(const btn of $$('[data-appearance]',el))btn.onclick=async()=>{
     if(btn.dataset.appearance===data.theme)return;
-    if(!change({...data,theme:btn.dataset.appearance},''))return;
+    if(!await change({...data,theme:btn.dataset.appearance},''))return;
     for(const other of $$('[data-appearance]',el))other.setAttribute('aria-pressed',other===btn);
   };
-  for(const btn of $$('[data-done-choice]',el))btn.onclick=()=>{
+  for(const btn of $$('[data-done-choice]',el))btn.onclick=async()=>{
     if(btn.dataset.doneChoice===doneStyle(data))return;
-    if(!change({...data,doneStyle:btn.dataset.doneChoice},''))return;
+    if(!await change({...data,doneStyle:btn.dataset.doneChoice},''))return;
     for(const other of $$('[data-done-choice]',el))other.setAttribute('aria-pressed',other===btn);
   };
-  for(const select of $$('.pref select:is(#zoom,#titleSize,#step,#startHour)',el))select.onchange=()=>{
+  for(const select of $$('.pref select:is(#zoom,#titleSize,#step,#startHour)',el))select.onchange=async()=>{
     const at=(scrollArea.scrollTop+14)/data.zoom;
     const val=Number(select.value);
-    if(!change({...data,[select.id]:val},'')){select.value=data[select.id];return;}
+    if(!await change({...data,[select.id]:val},'')){select.value=data[select.id];return;}
     if(select.id==='zoom')scrollArea.scrollTop=at*data.zoom-14;
     if(select.id==='startHour')scrollStart();
   };
@@ -553,6 +561,10 @@ $('#academicWeek').onclick=()=>openSettings({expandAcademic:true});
 $('#importFile').onchange=async e=>{
   const file=e.target.files[0]; if(!file)return;
   e.target.value='';
+  if(incompatibleDisk){
+    confirmAction('无法导入',incompatibleNotice,'知道了',()=>{});
+    return;
+  }
   try {
     if(file.size>20*1024*1024)throw Error();
     const text=await file.text();
@@ -562,8 +574,9 @@ $('#importFile').onchange=async e=>{
       return;
     }
     const extra=incoming.markers?.length?'和 '+incoming.markers.length+' 个时间点':'';
-    confirmAction('恢复备份？','备份中有 '+planCounts(incoming)+extra+'，共 '+Planner.planBytes(incoming)+' 字节'+'，将替换当前的 '+data.tasks.length+' 条记录。需要时可点击撤销。','恢复',()=>{
-      if(change(incoming,'已恢复备份',true,true)){
+    confirmAction('恢复备份？','备份中有 '+planCounts(incoming)+extra+'，共 '+Planner.planBytes(incoming)+' 字节'+'，将替换当前的 '+data.tasks.length+' 条记录。需要时可点击撤销。','恢复',async()=>{
+      if(DesktopAI.hasDraft()&&!confirm('恢复备份会关闭设置。放弃尚未保存的接口设置和自定义视角？'))return;
+      if(await change(incoming,'已恢复备份',true,true)){
         $('#settings').close();
         scrollStart();
       }

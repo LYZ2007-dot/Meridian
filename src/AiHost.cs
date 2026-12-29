@@ -205,9 +205,9 @@ namespace Shiyu {
         }
       }
     }
-    static Config Draft(Map row,string sync){
+    static Config Draft(Map row){
       string url=Field(row,"baseUrl"),model=Field(row,"model");
-      if(url!="")url=Normalize(url,sync);
+      if(url!="")url=Normalize(url,null);
       Require(url==""?model=="":Regex.IsMatch(model,@"\A[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}\z"),"invalid_config");
       var custom=row["customPerspectives"] as object[];
       Require(custom!=null&&custom.Length<=10,"invalid_config");
@@ -229,7 +229,9 @@ namespace Shiyu {
     static Config Decode(PlanFiles.LocalConfig file){
       if(file.Raw=="")return new Config();
       var row=Fields(Reader.Parse(file.Raw),"schema","configVersion","baseUrl","model","customPerspectives","encryptedKey");
-      var c=Draft(row,file.SyncOrigin);
+      // The sync endpoint can change independently of this profile's AI file.
+      // Check it at request time, never as part of decoding the stored key.
+      var c=Draft(row);
       c.Version=Field(row,"configVersion");
       Require(Number(row["schema"])==1&&Regex.IsMatch(c.Version,@"\A[0-9a-f]{32}\z")&&c.Version!=EmptyVersion);
       if(row["encryptedKey"]!=null){
@@ -244,17 +246,11 @@ namespace Shiyu {
       return c;
     }
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
-    [StructLayout(LayoutKind.Sequential)] struct InputTime {public uint Size,Time;}
-    [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref InputTime info);
     bool Foreground(){
 #if VERIFY
       if(AiHostTests.Enabled)return AiHostTests.Foreground;
 #endif
       return post!=null&&!owner.IsDisposed&&owner.Visible&&owner.WindowState!=FormWindowState.Minimized&&GetForegroundWindow()==owner.Handle;
-    }
-    bool RecentInput(){
-      var info=new InputTime{Size=8};
-      return GetLastInputInfo(ref info)&&unchecked((uint)Environment.TickCount-info.Time)<2500;
     }
     string Password(string url){
       using(var box=new Form{Text="Meridian · 输入接口密钥",StartPosition=FormStartPosition.CenterParent,
@@ -290,7 +286,10 @@ namespace Shiyu {
     }
     Config Save(Map payload,Config old,PlanFiles.LocalConfig file){
       var row=Fields(payload["config"],"baseUrl","model","customPerspectives");
-      var next=Draft(row,file.SyncOrigin);
+      var next=Draft(row);
+      // Continue to reject a new conflicting endpoint. A later sync change
+      // must not prevent local edits to existing perspectives or the model.
+      if(next.Url!=""&&next.Url!=old.Url)Normalize(next.Url,file.SyncOrigin);
       string action=Field(payload,"keyAction");
       next.CheckFields(old.Key,old.Cipher);
       if(action=="keep"){
@@ -362,15 +361,40 @@ namespace Shiyu {
       try{return View(Reader.Parse(files.ViewPreference()));}
       catch{return "null";}
     }
+    // A web message (even a well-formed prompt) is not proof of a copy
+    // gesture. Authorize this exact immutable string in an owned dialog.
+    bool ConfirmCopy(string text){
+      using(var box=new Form{Text="Meridian · 复制洞察提示词",StartPosition=FormStartPosition.CenterParent,
+        ShowInTaskbar=false,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false,
+        ClientSize=new Size(520,304),Font=owner.Font}){
+        var ok=new Button{Text="确认复制",DialogResult=DialogResult.OK,Left=404,Top=258,Width=98,Height=30};
+        var cancel=new Button{Text="取消",DialogResult=DialogResult.Cancel,Left=298,Top=258,Width=94,Height=30,TabIndex=0};
+        box.Controls.AddRange(new Control[]{cancel,ok,
+          new Label{Left=16,Top=16,Width=488,Height=24,Text="将以下内容复制到系统剪贴板？剪贴板可能跨设备共享。"},
+          new TextBox{Left=16,Top=46,Width=488,Height=196,Multiline=true,ReadOnly=true,TabStop=false,
+            ScrollBars=ScrollBars.Vertical,Text=text.Replace("\n","\r\n")}});
+        box.CancelButton=cancel;
+        box.ActiveControl=cancel;
+#if VERIFY
+        AiHostTests.CopyPrompt(box,ok,cancel);
+#endif
+        modal=true;
+        try{return box.ShowDialog(owner)==DialogResult.OK;}
+        finally{modal=false;}
+      }
+    }
     void Copy(string text){
       int boundary=text.IndexOf("\n\n"+Prefix,StringComparison.Ordinal);
       Require(boundary>0);
       CheckPrompt(text.Substring(0,boundary),text.Substring(boundary+2));
+      Require(!modal&&Foreground(),"stale");
+      files.CheckLocalView();
+      Require(ConfirmCopy(text),"cancelled");
+      Require(Foreground(),"stale");
       files.CheckLocalView();
 #if VERIFY
       AiHostTests.Copy(text);
 #else
-      Require(Foreground()&&RecentInput());
       Clipboard.SetText(text,TextDataFormat.UnicodeText);
 #endif
     }
@@ -437,6 +461,7 @@ namespace Shiyu {
         }else if(action=="test"||action=="analyze"){
           Require(active==null,"busy");
           Require(config.Url!="","not_configured");
+          Normalize(config.Url,file.SyncOrigin);
           bool test=action=="test";
           string system=test?"只回复 OK。":Field(p,"system");
           string user=test?"连接测试":Field(p,"user");
@@ -459,7 +484,7 @@ namespace Shiyu {
       }catch(Failure ex){error=ex.Code;}
       catch{ /* Never forward exception text, response bodies or secrets. */ }
       if(id==0)return;
-      if(ui)Reply(new {uiReply=id,ok=false});
+      if(ui)Reply(new {uiReply=id,ok=false,error});
       else if(corrupt)Reply(new {aiReply=id,ok=false,error="storage",configVersion="corrupt"});
       else Reply(new {aiReply=id,ok=false,error});
     }

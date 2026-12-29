@@ -65,6 +65,7 @@ const DesktopMemos=(()=>{
         e.preventDefault();$('#memoComposer').requestSubmit();return;
       }
       if(!choices.length)return;
+      if(!candidate())return hideSuggestions();
       if(e.key==='Escape')hideSuggestions();
       if(e.key==='Enter'){e.preventDefault();acceptTag(cursor);}
       if(['ArrowDown','ArrowUp'].includes(e.key)){
@@ -75,9 +76,10 @@ const DesktopMemos=(()=>{
     $('#memoSuggestions').onpointerdown=e=>{if(e.target.closest('button'))e.preventDefault();};
     const create=()=>P.createMemo(data,{body:composer.value}).plan;
     const update=watchCapacity($('#memoComposer'),create);
-    $('#memoComposer').onsubmit=e=>{
+    $('#memoComposer').onsubmit=async e=>{
       e.preventDefault();
-      if(composing||!mvSave(create,'已记录'))return;
+      const submitted=composer.value;
+      if(composing||!await mvSave(create,'已记录')||composer.value!==submitted)return;
       composer.value='';composer.oninput();update();composer.focus();
       if(mode!=='active'||tag||query||day||walk){
         toast('新记录在全部未归档中',true);
@@ -90,7 +92,11 @@ const DesktopMemos=(()=>{
   }
   function hideSuggestions(){choices=[];$('#memoSuggestions').hidden=true;}
   function candidate(){
-    return /(?:^|[\s，。！？、；：,;!?(（\[【「『“‘])#([\p{L}\p{N}_/-]*)$/u.exec(composer.value.slice(0,composer.selectionStart));
+    const prefix=composer.value.slice(0,composer.selectionStart);
+    const match=/(?:^|[\s，。！？、；：,;!?(（\[【「『“‘])#([\p{L}\p{N}_/-]*)$/u.exec(prefix);
+    // Same link boundaries as MemoUtils.parseTags, limited to the token at the caret.
+    if(!match||/(?<![\w.+-])(?:[a-z][a-z0-9+.-]*:\/\/|www\.|[\w.+-]+@)[^\s，。！？、；：]+$/i.test(prefix))return null;
+    return match;
   }
   function suggestTags(){
     const match=candidate();
@@ -243,9 +249,9 @@ const DesktopMemos=(()=>{
     if(!note)input.value=m.body;
     const project=()=>note?P.addMemoAnnotation(data,m.id,{text:input.value,source:'user'}).plan:P.updateMemo(data,m.id,{body:input.value}).plan;
     watchCapacity(box,project);
-    $('form',box).onsubmit=e=>{
+    $('form',box).onsubmit=async e=>{
       e.preventDefault();
-      if(!mvSave(project,note?'已追加手写批注':'已保存'))return;
+      if(!await mvSave(project,note?'已追加手写批注':'已保存'))return;
       box.close();
       const el=$('[data-memo-id="'+m.id+'"]');
       if(note&&el)$('[data-memo-notes]',el).click();
@@ -253,7 +259,7 @@ const DesktopMemos=(()=>{
     };
   }
   function openInsight(id,month){return DesktopAI.open(id,month);}
-  root.onclick=e=>{
+  root.onclick=async e=>{
     const b=e.target.closest('button');
     if(!b||b.disabled||e.detail>1)return;
     const d=b.dataset,article=b.closest('[data-memo-id]'),id=article?.dataset.memoId,m=memo(id);
@@ -283,7 +289,7 @@ const DesktopMemos=(()=>{
     else if(d.memoInsight!=null)openInsight(id);
     else if(d.memoDetail)detail(d.memoDetail);
     else if(d.memoRef||d.memoUnref){
-      if(update({refs:d.memoRef?[...m.refs,d.memoRef]:m.refs.filter(r=>r!==d.memoUnref)}))
+      if(await update({refs:d.memoRef?[...m.refs,d.memoRef]:m.refs.filter(r=>r!==d.memoUnref)}))
         $('[data-memo-id="'+id+'"] [data-memo-related]')?.click();
     }else if(d.memoDelete!=null){
       const count=data.memos.filter(o=>o.refs.includes(id)).length,base=lastSaved;

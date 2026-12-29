@@ -382,12 +382,12 @@ document.addEventListener('click',e=>{
   else if(d.quick!=null) toggleQuick(+d.quick);
   else if(d.fold!=null){
     const k=+d.fold;
-    if(openGroup===k){
-      if(!finishQuick())return;
-      openGroup=-1;
-    }
-    if(folded.has(k))folded.delete(k);else folded.add(k);
-    renderSide();
+    const fold=()=>{
+      if(openGroup===k)openGroup=-1;
+      if(folded.has(k))folded.delete(k);else folded.add(k);
+      renderSide();
+    };
+    if(openGroup===k)finishQuick(fold);else fold();
   }else if(d.count)jump(weekDay,+d.count);
   else if(d.jump)jump(d.jump,dayCount===1?7:1);
   else if(d.locate){
@@ -493,9 +493,25 @@ window.addEventListener('storage',e=>{
   if(hasViewDraft()||editor.open||manager.open)viewError('其他窗口已更新。保存时会尝试合并，冲突时请复制草稿。');
   syncDesktop();
 });
+// Session submission reads the committed session immediately to decide which
+// members to carry forward. Run its whole synchronous handler under the lock.
+if(!nativeStore){
+  function submitSession(e){
+    if(insideWrite||releaseWrite)return;
+    const target=e.type==='submit'?e.target.closest('#sessionForm'):e.target.closest('#continueSession');
+    if(!target)return;
+    e.preventDefault();e.stopPropagation();
+    withPlanWrite(()=>{
+      if(!editor.open||!target.isConnected)return;
+      if(e.type==='submit')target.requestSubmit();else target.click();
+    });
+  }
+  editor.addEventListener('submit',submitSession,true);
+  editor.addEventListener('click',submitSession,true);
+}
 window.addEventListener('beforeunload',e=>{
-  if($('#quickForm input')?.value.trim())$('#quickForm').requestSubmit();
-  if(saveFailure||hasViewDraft()||editor.open||manager.open){e.preventDefault();e.returnValue='';}
+  if(!pendingWrite&&$('#quickForm input')?.value.trim())$('#quickForm').requestSubmit();
+  if(pendingWrite||saveFailure||hasViewDraft()||editor.open||manager.open){e.preventDefault();e.returnValue='';}
 });
 window.addEventListener('pagehide',()=>DesktopAI.dispose());
 for(const b of $$('#mainViews button'))b.onclick=()=>setMainView(b.dataset.mainView);
@@ -511,8 +527,14 @@ function needsMigration(){
   return canonical(Planner.wire(old))!==canonical(Planner.wire(data));
 }
 lastSaved=raw;
-if(!readFailed&&needsMigration())data=save()?.next||data;
+if(!readFailed&&needsMigration())withPlanWrite(()=>{
+  const saved=save();
+  if(!saved)return;
+  data=saved.next;
+  if(saved.disk)render();
+});
 else saveState();
+prepareWrite();
 restoreView();
 render();
 if(mainView==='week')scrollStart();

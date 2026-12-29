@@ -535,7 +535,9 @@ namespace Shiyu {
             dlg.Filter="Meridian 备份 (*.json)|*.json";
             dlg.Title="导出 Meridian 备份";
             dlg.DefaultExt="json";
-            dlg.FileName="Meridian备份-"+DateTime.Now.ToString("yyyyMMdd-HHmm")+".json";
+            var name=Path.GetFileName(e.ResultFilePath)??"";
+            var kind=name.StartsWith("Meridian本机副本-")?"本机副本":name.StartsWith("Meridian云端副本-")?"云端副本":"备份";
+            dlg.FileName="Meridian"+kind+"-"+DateTime.Now.ToString("yyyyMMdd-HHmm")+".json";
             if(dlg.ShowDialog(this)==DialogResult.OK)e.ResultFilePath=dlg.FileName;
             else e.Cancel=true;
           }

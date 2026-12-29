@@ -542,7 +542,7 @@ namespace Shiyu {
             if(!Regex.IsMatch(result.rev,"\\A\"[\\x21\\x23-\\x7e]+\"\\z")||
               String.IsNullOrEmpty(result.plan)||Utf8.GetByteCount(result.plan)>MaxSyncBytes)throw new InvalidDataException();
             string hash=Revision(result.plan);
-            if(before!=result.plan&&(before.Length==0||Utf8.GetByteCount(before)>MaxSyncBytes||
+            if(before!=result.plan&&(before.Length==0||
                !SameValue(Comparable(before),Comparable(result.plan)))){
               Replace(file,result.plan,Path.Combine(folder,"plan.previous.json"));
               result.revision=hash;

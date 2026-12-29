@@ -31,7 +31,7 @@ const DesktopAI=(()=>{
       if(network&&request)return reject(failure('busy'));
       const id=++sequence;
       if(request)network=id;
-      const timer=['saveConfig','clearConfig'].includes(action)?null:setTimeout(()=>{
+      const timer=['saveConfig','clearConfig','copyInsight'].includes(action)?null:setTimeout(()=>{
         settle(id,{...(ui?{uiReply:id}:{}),error:'timeout'});
         if(request)call('cancel',{targetId:id}).catch(()=>{});
       },request?50000:5000);
@@ -161,9 +161,9 @@ const DesktopAI=(()=>{
       const id=e.target.dataset.aiAnchor;
       if(id){box.close();open(id,month);}
     };
-    $('[data-ai-create]',box).onclick=()=>{
+    $('[data-ai-create]',box).onclick=async()=>{
       let id;
-      if(mvSave(()=>{
+      if(await mvSave(()=>{
         const result=Planner.createMemo(data,{body:month.replace('-','年')+'月复盘'});
         id=result.memo.id;return result.plan;
       },'已新建复盘卡')){box.close();open(id,month);}
@@ -178,7 +178,7 @@ const DesktopAI=(()=>{
     if(!box.open||disposed)return;
     const card=id=>plan.memos.find(m=>m.id===id);
     const suggestions=AiPrompts.suggest(plan,memoId,{index,month});
-    let revision=base,request=0,config,version,result,bound,changed=false;
+    let request=0,config,version,result,bound,changed=false;
     const q=s=>$(s,box),values=s=>$$(s+':checked',box).map(el=>el.value);
     box.innerHTML=titleBar('AI 洞察')+`<p class="ai-source mv-body">${esc(source.body.slice(0,220))}</p>
       <div class="mv-form">
@@ -201,7 +201,7 @@ const DesktopAI=(()=>{
       <small data-ai-used></small>
       <details id="aiPreview"><summary>查看完整提示词</summary><textarea readonly rows="6" aria-label="完整提示词"></textarea></details>
       <small>只复制你选中的材料，粘给外部 AI 前请检查隐私。剪贴板可能跨设备共享，自动隐藏无法识别所有敏感文字。</small>
-      <div class="mv-actions"><button class="mv-accent" id="aiCopy">一键复制洞察提示词</button>
+      <div class="mv-actions"><button class="mv-accent" id="aiCopy">${nativeStore?'复制洞察提示词…':'一键复制洞察提示词'}</button>
         <button id="aiGenerate" hidden>在此生成</button><button id="aiStop" hidden>取消生成</button>
         <small data-ai-provider></small></div>
       <div role="status" data-ai-feedback></div>
@@ -227,16 +227,20 @@ const DesktopAI=(()=>{
         <b>目标进度</b>${selected.goals.map(id=>row(id,'goal',plan.monthlyGoals.find(g=>g.id===id).title)).join('')||'暂无'}
         <label><input type="checkbox" data-ai-density ${workload?'checked':''}> 日程密度（仅汇总）</label>`;
     }
-    function build(){
+    function scope(){
       const relatedIds=values('[data-ai-related]');
-      q('[data-ai-count]').textContent='本卡 + '+relatedIds.length+' 条相关旧记';
+      return {memoId,perspective:angle.value,month:ym.value,
+        ...(angle.value==='custom'?{customPrompt:q('#aiCustom').value}:{}),
+        ...(relatedIds.length?{related:'selected',relatedIds}:{related:'none'}),
+        includeWorkload:!!q('[data-ai-density]')?.checked,periodMemoIds:values('[data-ai-memo]'),goalIds:values('[data-ai-goal]')};
+    }
+    function build(){
+      const selection=scope();
+      q('[data-ai-count]').textContent='本卡 + '+(selection.relatedIds?.length||0)+' 条相关旧记';
       q('#aiCustom').hidden=angle.value!=='custom';
       q('#aiSavedAngle').hidden=angle.value!=='custom'||!config?.customPerspectives.length;
       try{
-        result=AiPrompts.build(plan,{memoId,perspective:angle.value,month:ym.value,
-          ...(angle.value==='custom'?{customPrompt:q('#aiCustom').value}:{}),
-          ...(relatedIds.length?{related:'selected',relatedIds}:{related:'none'}),
-          includeWorkload:!!q('[data-ai-density]')?.checked,periodMemoIds:values('[data-ai-memo]'),goalIds:values('[data-ai-goal]')},{index});
+        result=AiPrompts.build(plan,selection,{index});
         preview.value=result.clipboardText;
         const u=result.used;
         q('[data-ai-used]').textContent=`实际选入 ${u.relatedIds.length} 条旧记、${u.periodMemoIds.length} 条月记、${u.goalIds.length} 个目标${u.includeWorkload?'和日程汇总':''}。${result.truncated.length?'部分材料已缩短或省略。':''}${preview.value.includes('[已隐藏]')?'检测到敏感片段，已隐藏。':''}`;
@@ -277,7 +281,8 @@ const DesktopAI=(()=>{
           await ui('copyInsight',{text:preview.value});
         }else await navigator.clipboard.writeText(preview.value);
         feedback('已复制');
-      }catch{
+      }catch(e){
+        if(e.code==='cancelled')return feedback('已取消复制。');
         q('#aiPreview').open=true;preview.focus();preview.select();
         feedback('请按 Ctrl+C 手动复制上方全文。');
       }
@@ -287,16 +292,35 @@ const DesktopAI=(()=>{
       q('#aiStop').hidden=!active;q('#aiGenerate').disabled=active;
       q('#aiCopy').disabled=active;q('#aiAppend').disabled=active;
     }
+    function currentMaterials(prompt){
+      if(changingProfile||disposed||!box.open)return false;
+      try{
+        // The native Read checks the active profile epoch under plan.lock.
+        const text=nativeStore.Read();
+        if(text===base)return true;
+        const fresh=DesktopSync.parse(text),used=prompt.used;
+        const memos=new Map(fresh.memos.map(m=>[m.id,m]));
+        for(const id of [memoId,...used.relatedIds,...used.periodMemoIds]){
+          const m=card(id),now=memos.get(id);
+          if(!now||m.createdAt!==now.createdAt||m.body!==now.body||m.archived!==now.archived)return false;
+        }
+        if(!used.includeWorkload&&!used.goalIds.length)return true;
+        // Keep the original, explicitly selected history. Only the requested
+        // goals and workload aggregate can make a schedule edit relevant.
+        return AiPrompts.build({...fresh,memos:plan.memos},scope(),{index}).clipboardText===prompt.clipboardText;
+      }catch{return false;}
+    }
     q('#aiGenerate').onclick=async()=>{
       const prompt=build(),old=reply.value;
-      if(!prompt||request||!config?.configured||!viewCurrent(revision))return;
+      if(!prompt||request||!config?.configured)return;
       if(old&&!confirm('使用生成结果替换现有回复？'))return;
+      if(!currentMaterials(prompt))return feedback('选中的材料已更新，请重新打开面板核对。');
       const token=request=Planner.id();
       busy(true);feedback('正在生成。取消无法收回服务商已收到的材料。');
       try{
         const response=await call('analyze',{v:version,system:prompt.system,user:prompt.user});
         if(!box.open||token!==request||disposed)return;
-        if(response.configVersion!==version||reply.value!==old||!viewCurrent(revision)||build()?.clipboardText!==prompt.clipboardText)
+        if(response.configVersion!==version||reply.value!==old||!currentMaterials(prompt)||build()?.clipboardText!==prompt.clipboardText)
           return feedback(errors.stale);
         reply.value=response.value.text;
         bound=prompt.clipboardText;changed=false;updateSize();
@@ -322,18 +346,24 @@ const DesktopAI=(()=>{
         bound=result.clipboardText;changed=false;q('[data-ai-review]').hidden=true;feedback('已复核。');
       }
     };
-    q('#aiAppend').onclick=()=>{
+    q('#aiAppend').onclick=async()=>{
       if(request||!build()||changed)return;
+      let approvedBody=source.body;
       try{
         const text=(nativeStore||browserStore).Read();
-        if(text!==revision){
+        if(text!==base){
           const fresh=DesktopSync.parse(text),current=fresh.memos.find(m=>m.id===memoId);
           if(!current)return feedback('原记录已删除，请复制回复草稿。');
           if(current.body!==source.body&&!confirm('原记录已更改，请复核新正文后确认追加批注。\n'+current.body))return;
-          revision=text;
+          approvedBody=current.body;
         }
       }catch{return feedback('无法核对原记录，请先复制回复草稿。');}
-      if(mvSave(project,'已存为洞察批注'))box.close();
+      const check=text=>{
+        const current=text&&DesktopSync.parse(text).memos.find(m=>m.id===memoId);
+        if(!current||current.body!==approvedBody)
+          throw new DesktopSync.Conflict('原记录正文已变化，请重新复核。回复草稿已保留。');
+      };
+      if(await mvSave(project,'已存为洞察批注',check))box.close();
     };
   }
   return {receive,call,ui,open,settings,review,dispose,hasDraft:()=>dirty||!!network};
