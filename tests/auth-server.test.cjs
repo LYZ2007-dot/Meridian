@@ -590,7 +590,8 @@ test('Resend adapter uses fixed HTTPS endpoint, safe template, idempotency and n
     const {url,options}=calls.at(-1);
     assert.equal(url,'https://api.resend.com/emails');
     assert.equal(options.method,'POST');
-    assert.equal(options.redirect,'error');
+    assert.equal(options.redirect,'manual');
+    assert.equal(options.headers['User-Agent'],'Meridian/2.0');
     assert.ok(options.headers.Authorization==='Bearer '+apiKey);
     assert.equal(options.headers['Idempotency-Key'],challengeId);
     assert.ok(options.signal instanceof AbortSignal);
@@ -598,6 +599,29 @@ test('Resend adapter uses fixed HTTPS endpoint, safe template, idempotency and n
     assert.deepEqual(Object.keys(body).sort(),['from','subject','text','to']);
     assert.deepEqual(body.to,[email]);
     assert.ok(body.text.includes('012345')&&body.text.includes('10 分钟')&&!body.text.includes(challengeId));
+  }
+});
+
+test('Resend redirects and exceptions fail delivery with only sanitized diagnostics',async t=>{
+  const f=await setup(t,{mailer:null,resendApiKey:key(),mailFrom:'Meridian <no-reply@example.test>'});
+  const a=f.auth(),inviteCode=await f.invite();
+  const calls=[],logs=[];
+  t.mock.method(console,'error',(...args)=>logs.push(args));
+  t.mock.method(globalThis,'fetch',async(url,options)=>{
+    calls.push([url,options.redirect]);
+    if(calls.length===1)return new Response('private response',{status:302,headers:{Location:'https://redirect.invalid/'}});
+    if(calls.length===2)throw new TypeError(options.body);
+    if(calls.length===3)throw new DOMException(options.body,'TimeoutError');
+    throw Object.assign(new Error(options.body),{name:options.headers.Authorization});
+  });
+  for(const [i,code] of ['http_302','TypeError','TimeoutError','Error'].entries()){
+    assert.deepEqual(await a.sendRegisterCode({email,inviteCode}),accepted);
+    await f.drain();
+    assert.equal(f.one('SELECT status FROM email_codes').status,'failed');
+    assert.equal(calls.length,i+1);
+    assert.deepEqual(calls[i],['https://api.resend.com/emails','manual']);
+    assert.deepEqual(logs.splice(0),[['meridian_mail_failed','register',code]]);
+    f.advance(60000);
   }
 });
 

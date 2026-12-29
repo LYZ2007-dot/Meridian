@@ -8,6 +8,7 @@ const path=require('node:path');
 const {spawnSync}=require('node:child_process');
 const {randomBytes,randomUUID,pbkdf2Sync}=require('node:crypto');
 const {once}=require('node:events');
+const {createServer}=require('node:http');
 const assert=require('node:assert/strict');
 const {setTimeout:delay}=require('node:timers/promises');
 const Cloud=require('../src/cloud-sync');
@@ -16,7 +17,7 @@ let stage='setup';
 
 async function verify(){
   const temp=process.cwd();
-  let worker,ws;
+  let worker,ws,provider;
   const idle=[];
   try{
     for(const name of Object.keys(process.env)){
@@ -26,6 +27,7 @@ async function verify(){
       XDG_CONFIG_HOME:temp,WRANGLER_HOME:temp,WRANGLER_LOG:'none'});
     const config=path.join(temp,'local.toml'),persistTo=path.join(temp,'state');
     const source=await fs.readFile(path.join(__dirname,'wrangler.toml.example'),'utf8');
+    assert.match(source,/^compatibility_date = "2025-04-07"$/m);
     await fs.writeFile(config,source.replace(/^routes =.*$/m,'').replace('meridian-sync','meridian-verify')
       .replace('https://plan.example.com','http://127.0.0.1').replace('<站长实际 ID>',randomUUID()));
     for(const dir of ['src','migrations'])await fs.cp(path.join(__dirname,dir),dir,{recursive:true});
@@ -42,6 +44,22 @@ async function verify(){
     cli('deploy','--dry-run','--outdir','bundle');
     console.log('Local D1 migrations and dry-run passed');
 
+    // Keep workerd's real fetch and redirect handling, but send only to loopback.
+    const deliveries=[];
+    provider=createServer((req,res)=>{
+      deliveries.push([req.method,req.url,req.headers['user-agent']]);
+      req.resume();
+      if(deliveries.length===2)res.writeHead(302,{Location:'/must-not-follow'});
+      res.end();
+    });
+    provider.listen(0,'127.0.0.1');
+    await once(provider,'listening');
+    const mail=path.join(temp,'src','mail.js');
+    const adapter=await fs.readFile(mail,'utf8');
+    const endpoint='https://api.resend.com/emails';
+    assert.ok(adapter.includes(endpoint));
+    await fs.writeFile(mail,adapter.replaceAll(endpoint,'http://127.0.0.1:'+provider.address().port+'/emails'));
+
     // Test-only instrumentation on the disposable source copy. A constructor
     // nonce distinguishes genuine wake-up from a warm socket. Check D1 CHECK
     // rollback after an earlier successful write in the same batch.
@@ -53,6 +71,8 @@ async function verify(){
         response.headers.set('X-Test-Instance',this.instance);
         return response;`)
       .replace('const o=options(env);',`const o=options(env);
+      if(url.pathname==='/api/auth/send-register-code')
+        o.mailer=resend('local-test-only','Meridian <no-reply@example.test>');
       if(url.pathname==='/api/health'){
         if(request.headers.get('X-Test-Expire')==='idle')
           await o.db.all('UPDATE sessions SET expires_at=created_at+1 WHERE revoked_at IS NULL');
@@ -76,6 +96,24 @@ async function verify(){
       body:JSON.stringify({bootstrap:false,note:'',maxUses:1,expiresAt:new Date(Date.now()+300000).toISOString()})});
     assert.equal(response.status,201);
     const {inviteCode}=await response.json();
+    stage='workerd Resend delivery and redirect refusal';
+    const {DatabaseSync}=require('node:sqlite');
+    const dir=path.join(persistTo,'v3/d1/miniflare-D1DatabaseObject');
+    const file=(await fs.readdir(dir)).find(file=>/^[a-f0-9]+\.sqlite$/.test(file));
+    const dbPath=path.join(dir,file);
+    const mailDb=new DatabaseSync(dbPath,{readOnly:true});
+    try{
+      const readStatus=mailDb.prepare("SELECT status FROM email_codes WHERE purpose='register' AND email=?");
+      for(const [i,status] of ['sent','failed'].entries()){
+        const email='delivery'+i+'@example.test';
+        await client.sendRegisterCode({email,inviteCode});
+        for(let j=0;j<100&&readStatus.get(email)?.status==='pending';j++)await delay(50);
+        assert.equal(readStatus.get(email)?.status,status);
+        assert.equal(deliveries.length,i+1);
+        assert.deepEqual(deliveries[i],['POST','/emails','Meridian/2.0']);
+      }
+    }finally{mailDb.close();}
+    console.log('workerd 2025-04-07 Resend: 200 sent, 302 failed without following redirect');
     stage='AuthKdf and concurrent redeem';
     const password=key();
     const results=await Promise.allSettled(['Alice','Carol'].map(username=>client.register({
@@ -161,10 +199,7 @@ async function verify(){
     assert.equal(await checked,'pong');
     console.log('PlanSync reclaimed 32 expired sockets for a fresh login');
     stage='independent PBKDF2 verification';
-    const {DatabaseSync}=require('node:sqlite');
-    const dir=path.join(persistTo,'v3/d1/miniflare-D1DatabaseObject');
-    const file=(await fs.readdir(dir)).find(file=>/^[a-f0-9]+\.sqlite$/.test(file));
-    const local=new DatabaseSync(path.join(dir,file),{readOnly:true});
+    const local=new DatabaseSync(dbPath,{readOnly:true});
     try{
       const row=local.prepare('SELECT password_hash,password_salt,iterations FROM users WHERE id=?').get(user.id);
       assert.equal(row.iterations,100000);
@@ -174,6 +209,7 @@ async function verify(){
     }finally{local.close();}
     console.log('Independent 100000-iteration PBKDF2 comparison passed');
   }finally{
+    provider?.close();
     for(const socket of idle)if(socket.readyState===1)socket.close();
     if(ws?.readyState===1)ws.close();
     await worker?.stop();

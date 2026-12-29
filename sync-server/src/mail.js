@@ -1,7 +1,19 @@
-import {unauthorized,check,day,encode,email,fail,hmac,hour,minute,random,requireBootstrap,utf8} from './common.js';
+import {Failure,unauthorized,check,day,encode,email,fail,hmac,hour,minute,random,requireBootstrap,utf8} from './common.js';
 import {activeSession,recheck,bucket,claimSlot,first,guarded,limited,rate,rejected} from './database.js';
 
 const subjects={register:'Meridian 注册验证码',reset:'Meridian 重置密码验证码',verify:'Meridian 邮箱验证码'};
+class ResendFailure extends Failure {
+  constructor(status){
+    super(503,'unavailable');
+    this.providerStatus=status;
+  }
+}
+function failureCode(error){
+  if(error instanceof ResendFailure)return 'http_'+error.providerStatus;
+  // Never log arbitrary provider messages, exception names or response bodies.
+  const name=error?.name;
+  return ['TypeError','TimeoutError','AbortError'].includes(name)?name:'Error';
+}
 export function resend(apiKey,from){
   if(!apiKey)return null;
   const address=/^(?:[^<>\r\n]*<([^<>]+)>|([^<>]+))$/.exec(from||'');
@@ -10,12 +22,12 @@ export function resend(apiKey,from){
     check(Object.hasOwn(subjects,purpose));
     const subject=subjects[purpose];
     const response=await fetch('https://api.resend.com/emails',{
-      method:'POST',redirect:'error',signal:AbortSignal.timeout(8000),
-      headers:{Authorization:'Bearer '+apiKey,'Content-Type':'application/json','Idempotency-Key':challengeId},
+      method:'POST',redirect:'manual',signal:AbortSignal.timeout(8000),
+      headers:{Authorization:'Bearer '+apiKey,'User-Agent':'Meridian/2.0','Content-Type':'application/json','Idempotency-Key':challengeId},
       body:JSON.stringify({from,to:[to],subject,text:`${subject}为 ${code}，10 分钟内有效。如非本人操作，请忽略此邮件。`})
     });
     await response.body?.cancel();
-    if(!response.ok)fail(503,'unavailable');
+    if(!response.ok)throw new ResendFailure(response.status);
   }};
 }
 
@@ -128,7 +140,9 @@ async function reserve(o,purpose,address,{key,invite,user,p,resetAt}){
       try{
         await o.mailer.send({to:address,purpose,code,challengeId:row.id,expiresIn:600});
         status='sent';
-      }catch{/* Never persist or forward provider errors. */}
+      }catch(error){
+        console.error('meridian_mail_failed',purpose,failureCode(error));
+      }
     }
     await o.db.all("UPDATE email_codes SET status=? WHERE id=? AND status='pending' RETURNING id",status,row.id);
   };
