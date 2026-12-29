@@ -47,12 +47,15 @@ async function call(name,args) {
   if (!validate(args)) throw Error('参数有误。'+ajv.errorsText(validate.errors,{dataVar:'arguments'}));
   const {revision,confirmTitle,...input} = args;
   if(name==='get_sync_status')return store.status();
+  // Only a preview already present at entry may be consumed. Matching the
+  // object also rejects previews replaced or spent while the read was pending.
+  const preview = name === 'delete_task' ? deletePreview : deleteMarkerPreview;
   const base = await store.read();
   if (revision && revision !== base.revision) throw Error('日程版本已变化，请重新查询后核对修改。');
   if (name === 'delete_task') {
     const target = base.plan.tasks.find(t=>t.id === input.taskId);
     if (!target) throw Error('找不到待删除的事项。');
-    if (confirmTitle === undefined || deletePreview?.id !== target.id ||
+    if (confirmTitle === undefined || preview !== deletePreview || deletePreview?.id !== target.id ||
         deletePreview.revision !== revision || Date.now() >= deletePreview.expires) {
       deletePreview = {id:target.id,revision,expires:Date.now()+10*60*1000};
       const times = Number(!!target.start)+(base.plan.sessions||[]).filter(s=>s.items.some(i=>i.taskId===target.id)).length;
@@ -66,7 +69,7 @@ async function call(name,args) {
   if (name === 'delete_marker') {
     const target = (base.plan.markers || []).find(m=>m.id === input.markerId);
     if (!target) throw Error('找不到待删除的时间点。');
-    if (confirmTitle === undefined || deleteMarkerPreview?.id !== target.id ||
+    if (confirmTitle === undefined || preview !== deleteMarkerPreview || deleteMarkerPreview?.id !== target.id ||
         deleteMarkerPreview.revision !== revision || Date.now() >= deleteMarkerPreview.expires) {
       deleteMarkerPreview = {id:target.id,revision,expires:Date.now()+10*60*1000};
       return {changed:false,revision:base.revision,requiresConfirmation:true,
@@ -77,7 +80,7 @@ async function call(name,args) {
     deleteMarkerPreview = undefined;
   }
   const {result,plan} = name === 'undo_last_change' ? store.previous(revision) : execute(name,input,base.plan);
-  const state = plan ? await store.commit(name,base,plan) : {revision:base.revision};
+  const state = plan ? await store.commit(name,base,plan) : {revision:base.revision,syncStatus:base.syncStatus};
   return {...result,...state};
 }
 

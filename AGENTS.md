@@ -12,6 +12,7 @@ Meridian（原名「朝暮」）帮助用户随手记下容易忘的事，再自
 - 独立「时间点」标记存于顶层 `markers`（`{id, title, at, color}`，无时间点时省略，默认紫色 `#7d4ec2`，支持 6 个手账预设色与自定义 `#rrggbb`）。时间点在桌面与手机时间轴上以半透明横线直接覆盖在日程上方（`pointer-events: none` 不拦截底层卡片操作），绝不参与日程布局或冲突并列，不进待办清单也无完成状态。桌面可通过顶栏书签按钮、`M` 快捷键、时间表右键或新建弹层切到「时间点」创建，点线上标签编辑或删除；手机端在新建弹层切到「时间点」或日程页直接添加、点标签编辑删除。`desktop-sync.js` 与 `mcp/storage.cjs` 需同步识别并保留 `markers`。
 - 默认「纸质手帐」重视标题清晰和分组色。重点用半透明蓝框，手动「没完成」用红叉，完成默认用半透明绿色对勾，可在设置中切换为向右下的平行绿色斜线（`doneStyle` 仅非默认 `'slash'` 时落盘，旧数据缺省即对勾）；时间轴上的截止红线与时间点横线与对勾/红叉/蓝框保持一致的半透明圆角笔宽质感（桌面 8px、手机 6px，垂直居中于目标时刻）。并列卡片共用一条渐变竖线；对勾模式下各完成行独立显示对勾，斜线模式下相邻完成项的斜线连贯、靠近未完成项时淡出，见[完成效果](外观预览/并列事项-完成渐变.png)。
 - 桌面端与手机端顶栏均支持「校历周数」徽标（共用 `src/academic-weeks.js` 计算，内置上海科技大学 2025–2027 学年校历，按周一至周日计，非周一的起始日自动对齐至该周周一）。设置中可一键开关、增删改任意学校学期/假期、清空或一键恢复上科大预设；`academicCalendar` 仅在非默认配置时落盘，旧计划、桌面同步和 Muse MCP 均规范兼容并保护未知字段。
+- Muse 的 `update_academic_calendar` 按整表替换 `terms`。当前校历非默认时，清空、减少条目或用 `resetPreset: true` 恢复预设前须向用户确认，再传 `confirmReplace: true`。单独切换显示、增补和等量编辑无需确认。删除事项或时间点只可确认请求开始前已返回的同版本预览。
 
 ## 从哪里改，如何验证
 
@@ -25,5 +26,6 @@ Meridian（原名「朝暮」）帮助用户随手记下容易忘的事，再自
 - **MCP 同步演进约束**：后续每次修复 Bug 或新增涉及日程、状态、时间点、校历或新数据类型的功能，必须同步评估并更新 `mcp/` 工具接口（`mcp/tools.cjs`、`mcp/server.cjs`、`mcp/storage.cjs`）、对应自动化测试（`tests/mcp-tools.test.cjs`、`tests/mcp-server.test.cjs`、`tests/mcp-desktop.cjs`）与 `mcp/README.md`，确保 Muse 始终可通过正式 MCP 工具直接操控，无需绕路手动修改 `plan.json`。
 
 - Windows 云同步默认关闭。不要放松 WebView CSP。桌面通过 C# HttpClient 和票据 SSE 联网，复用 `src/cloud-sync.js` 处理条件请求和三方合并。MCP 共 19 个工具，`get_sync_status` 只读本机状态。桌面运行时由桌面负责联网，关闭时 MCP 才由 Node 调用 PlanWriter 的固定日程请求同步。保持 `sync-state.json`（DPAPI 加密密钥）和 `sync-base.json` 与计划和备份隔离，禁止输出凭据和管道内容。写回时检查计划摘要及配置版本，冲突保留草稿。运行 `.\build.ps1 -Verify` 后用 `node tests/cloud-sync-desktop.cjs`、`node tests/mcp-desktop.cjs` 和 `node --test tests/*.test.*` 验证，测试仅使用隔离目录及回环服务。
+- 桌面与 MCP 读取计划统一用 `PlanFiles.ReadLocked()`，已持有 `plan.lock` 的提交和同步代码只调用内部 `Read()`，避免重入。开启云同步后，MCP 保存前和 PlanWriter 上传前均按整份 UTF-8 JSON 检查 2 MiB 上限。离线且未启用同步时沿用本地容量限制。
 
 若用户改变长期使用规则，随改动更新相关说明和测试。保留与本次请求无关的已有修改。

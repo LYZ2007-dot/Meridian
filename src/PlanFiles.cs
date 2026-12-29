@@ -11,6 +11,8 @@ namespace Shiyu {
   // Nothing about the lock, revision or audit trail is part of the v1 backup.
   internal sealed class PlanFiles {
     internal const int MaxChars=20*1024*1024;
+    internal const int MaxSyncBytes=2*1024*1024;
+    internal sealed class SyncLimitExceeded : Exception {}
     internal static readonly Encoding Utf8=new UTF8Encoding(false,true);
     internal static string ProductionFolder {
       get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"ShiyuPlanner"); }
@@ -23,13 +25,20 @@ namespace Shiyu {
       folder=root;
       file=Path.Combine(root,"plan.json");
     }
-    internal string Read() {return ReadShared(file,true);}
+    internal string ReadLocked() {
+      Directory.CreateDirectory(folder);
+      using(Lock())return Read();
+    }
+    // Callers already hold plan.lock (including Snapshot, Finish and Commit).
+    string Read() {return ReadShared(file,true);}
     static string ReadShared(string path,bool optional=false) {
       try {
         using(var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
-        using(var reader=new StreamReader(stream,Utf8)) {
+        using(var reader=new StreamReader(stream,Utf8,false)) {
           if(stream.Length>MaxChars*4L)throw new InvalidDataException();
           string value=reader.ReadToEnd();
+          // Match TextDecoder's strict UTF-8 handling, including a single optional BOM.
+          if(value.Length>0&&value[0]=='\uFEFF')value=value.Substring(1);
           if(value.Length==0||value.Length>MaxChars)throw new InvalidDataException();
           return value;
         }
@@ -196,6 +205,9 @@ namespace Shiyu {
         string before=Read();
         if((operation==null?before:Revision(before))!=expected)return false;
         if(before==text)return true;
+        // Recheck the MCP preflight under the lock in case Configure raced it.
+        if(operation!=null&&text.Length>MaxSyncBytes/3&&Utf8.GetByteCount(text)>MaxSyncBytes&&ReadState().enabled)
+          throw new SyncLimitExceeded();
         Replace(file,text,Path.Combine(folder,"plan.previous.json"));
         if(operation!=null) {
           // Record only committed actions, never titles or notes. A failed log

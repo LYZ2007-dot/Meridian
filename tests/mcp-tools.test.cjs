@@ -417,7 +417,7 @@ test('校历周数查询、按学期与第 N 周换算日期范围、读写配�
   assert.equal(disabledSched.academicWeek,null);
   assert.deepEqual(disabledSched.academicWeeks,[]);
   // 一键恢复默认预设，plan.academicCalendar 自动省略
-  const restored = run('update_academic_calendar',{resetPreset:true});
+  const restored = run('update_academic_calendar',{resetPreset:true,confirmReplace:true});
   assert.equal(restored.enabled,true);
   assert.equal(restored.isDefault,true);
   assert.equal(Object.hasOwn(f.plan,'academicCalendar'),false);
@@ -425,6 +425,28 @@ test('校历周数查询、按学期与第 N 周换算日期范围、读写配�
   assert.throws(()=>run('update_academic_calendar',{}),/校历选项/);
   assert.throws(()=>run('update_academic_calendar',{resetPreset:true,terms:[]}),/同时/);
   assert.throws(()=>run('get_academic_calendar',{date:'2026-02-29'}),/日期/);
+});
+
+test('自定义校历清空、缩减或恢复预设须明确确认，开关、增补、等量编辑直接生效',()=>{
+  const {run} = fixture();
+  const update = args=>run('update_academic_calendar',args);
+  assert.ok(update({resetPreset:true}).isDefault);
+  const term = {name:'自定义',startDate:'2026-09-07',weeks:16,type:'term'};
+  const terms = [term,{...term,name:'假期',startDate:'2027-01-04',type:'break'}];
+  assert.equal(update({terms:[term]}).terms.length,1);
+  assert.equal(update({terms}).terms.length,2);
+  assert.equal(update({enabled:false}).enabled,false);
+  const edited = update({terms:[{...term,weeks:17},terms[1]]});
+  for(const change of [{terms:[]},{terms:[term]},{resetPreset:true}]){
+    for(const confirmReplace of [undefined,false,'true']){
+      assert.throws(()=>update({...change,confirmReplace}),/向用户确认.*confirmReplace/);
+      assert.deepEqual(run('get_academic_calendar'),edited);
+    }
+  }
+  assert.equal(update({terms:[term],confirmReplace:true}).terms.length,1);
+  assert.deepEqual(update({terms:[],confirmReplace:true}).terms,[]);
+  assert.ok(update({resetPreset:true,confirmReplace:true}).isDefault);
+  assert.deepEqual(update({terms:[]}).terms,[]);
 });
 
 test('对齐单次安排级红叉：普通红叉开启可延长迁至单次、省略 placementId 行为一致、切回普通同步回顶层',()=>{

@@ -107,7 +107,8 @@ const tools = [
   tool('update_academic_calendar','修改校历周数设置：可开关显示、替换自定义学期/假期列表，或恢复上海科技大学 2025–2027 默认校历。非周一的起始日自动对齐至该周周一。',{
     enabled:flag('是否启用校历周数显示'),
     terms:{type:'array', maxItems:200, description:'完整学期/假期列表（传空数组 [] 可清空）。不能与 resetPreset 同时传入。', items:academicTermSchema},
-    resetPreset:flag('传 true 一键恢复上海科技大学 2025–2027 默认校历（除非显式传 enabled:false，否则同时启用）')
+    resetPreset:flag('传 true 一键恢复上海科技大学 2025–2027 默认校历（除非显式传 enabled:false，否则同时启用）'),
+    confirmReplace:flag('清空或减少自定义校历条目、恢复预设覆盖自定义校历时，仅在用户明确确认后传 true。')
   },[],'edit')
 ];
 
@@ -416,6 +417,9 @@ function writeAcademicCalendar(plan, a) {
     terms:a.resetPreset ? AW.presetShanghaitech() : (a.terms !== undefined ? a.terms : current.terms)
   };
   const normalized = AW.validateCalendar(candidate);
+  if (!AW.isDefault(current) && (a.resetPreset || candidate.terms.length < current.terms.length) &&
+      a.confirmReplace !== true)
+    throw Error('此操作会减少或重置自定义校历条目。请先向用户确认，再传 confirmReplace: true。');
   const next = {...plan};
   if (normalized) next.academicCalendar = normalized;
   else delete next.academicCalendar;

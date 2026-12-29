@@ -78,7 +78,7 @@ namespace Shiyu {
   [ComVisible(true), ClassInterface(ClassInterfaceType.None), ComDefaultInterface(typeof(IPlanStore))]
   public sealed class PlanStore:IPlanStore {
     readonly PlanFiles files=new PlanFiles(Program.Folder);
-    public string Read(){return files.Read();}
+    public string Read(){return files.ReadLocked();}
     public bool CompareWrite(string expectedRaw,string nextText){
       bool logged;
       return files.Commit(expectedRaw,nextText,null,out logged);

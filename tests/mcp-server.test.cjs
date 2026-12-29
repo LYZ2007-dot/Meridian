@@ -5,18 +5,168 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {profile,connect} = require('./mcp-client.cjs');
 const P = require('../src/model.js');
+const {execFile,spawnSync} = require('node:child_process');
+const {once} = require('node:events');
+const {revisionOf} = require('../mcp/storage.cjs');
+const writer = path.resolve(__dirname,'../mcp/PlanWriter.exe');
 
-async function fixture(t,env) {
+async function fixture(t,env,onStderr) {
   const {id,dir} = profile();
-  const peer = await connect(id,env);
+  const peer = await connect(id,env,onStderr);
   t.after(async()=>{await peer.client.close();fs.rmSync(dir,{recursive:true,force:true});});
   return {...peer,id,dir,file:path.join(dir,'plan.json')};
 }
+async function loopback(t,handler){
+  const server=require('node:http').createServer(handler);
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  t.after(()=>{server.close();server.closeAllConnections();});
+  return 'http://127.0.0.1:'+server.address().port;
+}
+function enableSync(id,origin){
+  const result=spawnSync(writer,['--verify',id,'--sync-test-setup'],
+    {input:origin+'\nprivate-fixture-secret\n',windowsHide:true});
+  assert.equal(result.status,0);
+}
+
+test('locked MCP reads never observe the Windows replacement gap during repeated PlanWriter commits',async t=>{
+  const {id,dir,file,call}=await fixture(t);
+  const day={start:'2026-12-25',end:'2026-12-26'};
+  const {revision}=await call('create_task',{title:'保留',day:day.start});
+  // Force the missing-target window under an incompatible Windows file handle.
+  const lock=fs.openSync(path.join(dir,'plan.lock'),'r');
+  const held=file+'.held';
+  fs.renameSync(file,held);
+  const blocked=call('list_tasks');
+  try{await new Promise(resolve=>setTimeout(resolve,250));}
+  finally{fs.renameSync(held,file);fs.closeSync(lock);}
+  assert.equal((await blocked).total,1);
+  const plan=JSON.parse(fs.readFileSync(file));
+  async function writeLoop(){
+    let expected=revision;
+    for(let n=0;n<24;n++){
+      plan.tasks[0].location='房间'+n;
+      const text=JSON.stringify(plan);
+      await new Promise((resolve,reject)=>{
+        const proc=execFile(writer,['--verify',id],{windowsHide:true,timeout:5000},
+          error=>error?reject(Error('PlanWriter commit failed')):resolve());
+        proc.stdin.on('error',reject);
+        proc.stdin.end('update_task\n'+expected+'\n'+text);
+      });
+      expected=revisionOf(text);
+    }
+    return expected;
+  }
+  async function readLoop(name,args){
+    for(let n=0;n<24;n++)assert.equal((await call(name,args)).total,1);
+  }
+  const [last]=await Promise.all([writeLoop(),readLoop('list_tasks'),readLoop('get_schedule',day)]);
+  assert.equal((await call('list_tasks')).revision,last);
+});
+
+test('UTF-8 sync limit blocks oversized commits and historical PUTs but allows exactly 2 MiB',async t=>{
+  const {id,dir,file,call,raw}=await fixture(t);
+  const limit=2*1024*1024;
+  const plan=P.validate({...P.initial(),tasks:Array.from({length:14},(_,i)=>({
+    ...P.blank(),title:'中文'+i,notes:i<13?'文'.repeat(50000):''
+  }))});
+  const remaining=limit-Buffer.byteLength(JSON.stringify(plan));
+  plan.tasks[13].notes='字'.repeat(Math.floor(remaining/3))+'x'.repeat(remaining%3);
+  const exact=JSON.stringify(plan);
+  assert.equal(Buffer.byteLength(exact),limit);
+  fs.mkdirSync(dir,{recursive:true});
+  fs.writeFileSync(file,exact);
+  const taskId=plan.tasks[0].id;
+  const offline=await call('update_task',{taskId,revision:revisionOf(exact),location:'x'});
+  assert.equal(fs.statSync(file).size,limit+1);
+  const puts=[];
+  const origin=await loopback(t,(req,res)=>{
+    if(req.method==='GET')return res.writeHead(404).end();
+    let bytes=0;
+    req.on('data',chunk=>bytes+=chunk.length).on('end',()=>{
+      puts.push(bytes);
+      if(bytes<=limit)res.writeHead(200,{ETag:'"ok"'}).end();
+      // An oversized PUT would stall and be misreported as Offline.
+    });
+  });
+  enableSync(id,origin);
+  const historical=await call('list_tasks');
+  assert.equal(historical.revision,offline.revision);
+  assert.equal(historical.syncStatus,'too_large');
+  const status=await call('get_sync_status');
+  assert.equal(status.lastError,'TooLarge');
+  assert.equal(status.pendingOffline,false);
+  assert.deepEqual(puts,[]);
+  const fixed=await call('update_task',{taskId,revision:offline.revision,location:''});
+  assert.equal(fixed.syncStatus,'synced');
+  assert.equal(fixed.revision,revisionOf(exact));
+  assert.deepEqual(puts,[limit]);
+  const denied=await raw('update_task',{taskId,revision:fixed.revision,location:'x'});
+  assert.ok(denied.isError);
+  assert.match(denied.content[0].text,/已开启云同步.*2 MiB.*UTF-8/);
+  assert.equal(revisionOf(fs.readFileSync(file)),fixed.revision);
+  assert.deepEqual(puts,[limit]);
+});
+
+test('concurrent task and marker confirmations cannot arm each other, survive a revision change or outlive ten minutes',async t=>{
+  // Advance only the stdio child's clock, with no production test hooks.
+  const {id,dir}=profile();
+  fs.mkdirSync(dir,{recursive:true});
+  const clock=path.join(dir,'clock.cjs');
+  fs.writeFileSync(clock,"const now=Date.now; Date.now=()=>now()+(require('fs').existsSync(__filename+'.expired')?601000:0);");
+  const {client,call,raw}=await connect(id,{NODE_OPTIONS:'--require="'+clock.replaceAll('\\','/')+'"'});
+  t.after(async()=>{await client.close();fs.rmSync(dir,{recursive:true,force:true});});
+  const {task}=await call('create_task',{title:'测试事项'});
+  const {marker,revision}=await call('create_marker',{title:'测试时间点',at:'2026-12-25T10:00'});
+  const targets=[
+    ['delete_task',{taskId:task.id,confirmTitle:task.title}],
+    ['delete_marker',{markerId:marker.id,confirmTitle:marker.title}]
+  ];
+  for(const [name,args] of targets){
+    const both=await Promise.all([call(name,{...args,revision}),call(name,{...args,revision})]);
+    for(const reply of both)assert.ok(reply.requiresConfirmation&&!reply.changed);
+  }
+  const next=await call('update_task',{taskId:task.id,revision,location:'新地点'});
+  for(const [name,args] of targets){
+    assert.ok((await raw(name,{...args,revision})).isError);
+    assert.ok((await call(name,{...args,revision:next.revision})).requiresConfirmation);
+  }
+  fs.writeFileSync(clock+'.expired','');
+  for(const [name,args] of targets)
+    assert.ok((await call(name,{...args,revision:next.revision})).requiresConfirmation);
+  assert.equal((await call('list_tasks')).total,1);
+  assert.equal((await call('list_markers')).total,1);
+});
+
+test('DPAPI rejects a substituted loopback origin and corrupted ciphertext without sending or logging secrets',async t=>{
+  let stderr='',hitsA=0,hitsB=0;
+  const {raw,call,id,dir}=await fixture(t,{},chunk=>stderr+=chunk);
+  await call('create_task',{title:'本地保留'});
+  const a=await loopback(t,(_,res)=>{hitsA++;res.writeHead(404).end();});
+  const b=await loopback(t,(_,res)=>{hitsB++;res.writeHead(404).end();});
+  enableSync(id,a);
+  const file=path.join(dir,'sync-state.json');
+  const original=JSON.parse(fs.readFileSync(file));
+  const damaged=Buffer.from(original.encryptedToken,'base64');
+  damaged[damaged.length-1]^=1;
+  for(const change of [{serverUrl:b},{encryptedToken:damaged.toString('base64')}]){
+    const state={...original,...change};
+    fs.writeFileSync(file,JSON.stringify(state));
+    const list=await raw('list_tasks');
+    const status=await raw('get_sync_status');
+    assert.equal(list.structuredContent?.total,1);
+    assert.ok(status.structuredContent?.lastError);
+    assert.equal(hitsA,0);
+    assert.equal(hitsB,0);
+    const output=JSON.stringify([list,status])+stderr+fs.readFileSync(path.join(dir,'mcp-history.log'),'utf8');
+    for(const secret of [original.encryptedToken,state.encryptedToken,'private-fixture-secret'])
+      assert.ok(!output.includes(secret),'sensitive value in MCP output or logs');
+    assert.ok(!/encryptedToken|Bearer|Exception|stack|\\n\s+at\s|\n\s+at\s/i.test(output));
+  }
+});
 test('MCP syncs when desktop is closed, preserves offline writes and never returns credentials',async t=>{
   const {call,raw,id,dir,file}=await fixture(t);
   const {createServer}=require('../sync-server/node-server.cjs');
-  const {once}=require('node:events');
-  const {spawnSync}=require('node:child_process');
   const assetsDir=path.join(dir,'public'),dataDir=path.join(dir,'remote');
   const token='private-fixture-secret';
   fs.mkdirSync(assetsDir,{recursive:true});
@@ -25,9 +175,7 @@ test('MCP syncs when desktop is closed, preserves offline writes and never retur
   await once(server,'listening');
   t.after(()=>{server.close();server.closeAllConnections();});
   const origin='http://127.0.0.1:'+server.address().port;
-  const setup=spawnSync(path.resolve(__dirname,'../mcp/PlanWriter.exe'),['--verify',id,'--sync-test-setup'],
-    {input:origin+'\n'+token+'\n',encoding:'utf8',windowsHide:true});
-  assert.equal(setup.status,0);
+  enableSync(id,origin);
   const headers={Authorization:'Bearer '+token,'Content-Type':'application/json'};
   const phone={...P.initial(),tasks:[{...P.blank(),title:'手机录入'}]};
   const url=origin+'/api/plan';
@@ -75,8 +223,6 @@ test('MCP syncs when desktop is closed, preserves offline writes and never retur
   assert.deepEqual(await (await fetch(url,{headers})).json(),next);
 });
 test('MCP honors proxy settings, allows a slow CAS merge, and bounds stalled requests',async t=>{
-  const {once}=require('node:events');
-  const {spawnSync}=require('node:child_process');
   const methods=[];
   const base={...P.initial(),tasks:[{...P.blank(),title:'base'}]};
   const remote={...base,tasks:[{...base.tasks[0],title:'remote edit'}]};
@@ -132,6 +278,10 @@ test('stdio discovery, offline persistence, preview, delete, exact undo and rest
   const {client,call,raw,id,dir,file} = await fixture(t);
   const {tools} = await client.listTools();
   assert.equal(tools.length,19);
+  const calendar=tools.find(t=>t.name==='update_academic_calendar').inputSchema;
+  assert.equal(calendar.properties.confirmReplace.type,'boolean');
+  assert.deepEqual(calendar.required,['revision']);
+  assert.equal(calendar.additionalProperties,false);
   assert.equal(tools.filter(t=>t.annotations.readOnlyHint).length,8);
   assert.equal((await call('list_tasks')).total,0);
   assert.equal(fs.existsSync(file),false);
@@ -189,6 +339,14 @@ test('invalid arguments, newer schema and corrupted files are never overwritten'
   assert.ok((await raw('create_task',{title:'测试',start:'2026-02-30T09:00',end:'2026-02-30T10:00'})).isError);
   assert.ok((await raw('not_a_tool')).isError);
   fs.mkdirSync(dir,{recursive:true});
+  const legacy=JSON.stringify(P.initial());
+  fs.writeFileSync(file,'\uFEFF'+legacy);
+  assert.equal((await raw('list_tasks')).structuredContent.revision,revisionOf(legacy));
+  for(const bytes of [Buffer.from('\uFEFF'+legacy,'utf16le'),Buffer.from('\uFEFF'),Buffer.from([0xff])]){
+    fs.writeFileSync(file,bytes);
+    assert.ok((await raw('list_tasks')).isError);
+    assert.deepEqual(fs.readFileSync(file),bytes);
+  }
   for (const body of ['', '{"tasks":', JSON.stringify({...P.initial(),version:2}),JSON.stringify({...P.initial(),newField:'未来数据'}),JSON.stringify({...P.initial(),doneStyle:'future'})]) {
     fs.writeFileSync(file,body);
     assert.ok((await raw('create_task',{title:'禁止'})).isError);
@@ -343,6 +501,11 @@ test('MCP academic calendar query, week lookup, write and undo over stdio', asyn
   const sched = await call('get_schedule',{start:'2026-12-28',end:'2027-01-04'});
   assert.equal(sched.academicWeek.name,'测试学期');
   assert.equal(sched.academicWeek.week,16);
+  for(const confirmReplace of [undefined,false,'true']){
+    const denied=await raw('update_academic_calendar',{revision:custom.revision,terms:[],confirmReplace});
+    assert.ok(denied.isError);
+    assert.match(denied.content[0].text,/confirmReplace/);
+  }
   // Undo restores default ShanghaiTech calendar
   const undone = await call('undo_last_change',{revision:custom.revision});
   assert.equal(undone.undone,'update_academic_calendar');

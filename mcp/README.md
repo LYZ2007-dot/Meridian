@@ -13,7 +13,7 @@
 - 「在周五中午 12:00 加一个玫粉色的『演唱会开抢』时间点。」
 - 「查一下第 16 周有哪些安排，顺便在第 16 周周三下午 3 点加组会。」
 
-**先区分取消一次和删除整项。** 整项删除会一并移除所有日期的进度；删除整项（`delete_task`）和删除时间点（`delete_marker`）均需二次确认：服务先返回标题和摘要预览，要求 Muse 向你确认，再用同一个会话、同一版本和完整标题（`confirmTitle`）提交。预览在 10 分钟后失效。此复核由客户端与工具参数配合完成，Windows 不会另弹授权框。保留 Muse 的工具审批设置，只在可信工作区启用。
+**先区分取消一次和删除整项。** 整项删除会一并移除所有日期的进度。删除整项（`delete_task`）和删除时间点（`delete_marker`）均需二次确认。服务先返回标题和摘要预览，Muse 向你确认后，再用同一个会话、同一版本和完整标题（`confirmTitle`）提交。并发发起的请求不能互相确认。日程版本变化或预览超过 10 分钟后须重新预览。此复核由客户端与工具参数配合完成，Windows 不会另弹授权框。保留 Muse 的工具审批设置，只在可信工作区启用。
 
 本地连接使用标准输入输出。Muse 调用工具后，返回的日程内容可能进入所选模型的上下文。操作日志本身只保存时间、操作名和版本摘要，不存标题和备注。
 
@@ -22,7 +22,7 @@
 - Windows 数据位于 `%LOCALAPPDATA%\ShiyuPlanner`。`plan.json` 是当前计划，`plan.previous.json` 是上一次保存的内容。手动导出的备份仍然是 v1 JSON。
 - 窗口关闭时 MCP 直接通过同一个 Windows 写入模块提交。窗口打开时自动刷新。正在编辑或拖动时先保留草稿。两边修改独立字段时自动合并，同一字段发生冲突时会提示，放弃草稿前请复制需要的内容。
 - Ctrl + Z 可以撤销窗口中的修改。撤销外部更新会先提示，一次可能包含连续同步的多笔变化。关闭窗口后，Muse 仍可依据 `mcp-history.log` 撤销最近一笔 MCP 写入，前提是当前版本和备份均吻合。无法连续撤销，也不会用旧备份覆盖后续手动修改。
-- `plan.lock` 是锁文件，正常关闭后仍会存在。无需删除。旧版 Meridian（或朝暮）运行时 MCP 会拒绝写入。
+- 桌面和 MCP 读写日程时共用 `plan.lock`，即使只查询也可能创建锁文件。正常关闭后仍会存在，无需删除。旧版 Meridian（或朝暮）运行时 MCP 会拒绝写入。
 - 备用 HTML 独立保存。手动导入会替换原内容，已开启同步的设备也会同步这次变更，请先备份目标端。
 
 ## 可选云同步
@@ -34,7 +34,8 @@ Muse 可以用 `set_outcome` 指定 `placementId` 来标记可延长或多次安
 - 关闭开关后停用自动联网，保留配置。清除密钥会同时解除绑定，保留两端日程。同步配置位于 `sync-state.json`，密钥用当前 Windows 用户的 DPAPI 加密。上次同步的日程快照位于 `sync-base.json`。不要分享这两个文件。计划与导出备份不含同步配置。
 - 桌面打开时由宿主监听文件变化并处理上传，使用短期票据订阅 SSE。关闭时，Muse 查询日程前会尝试同步，成功后冷却 3 秒。写入先保存至本机，再尝试同步。单次请求限时 4 秒，含冲突合并重试的一轮联网最多 8 秒。离线时保留本机读写，后续调用或重开桌面会重试。
 - 桌面关闭时，PlanWriter 默认沿用 Windows 系统代理（例如 `127.0.0.1:7890`），未配置代理时直连。Muse 传入的 `HTTPS_PROXY` 优先，其次使用 `HTTP_PROXY`，支持 HTTP 代理（例如 `http://127.0.0.1:7890`）为 HTTPS 建立 CONNECT 隧道。可用 `NO_PROXY` 指定逗号分隔的直连主机或域名，例如 `localhost,127.0.0.1`。
-- 云同步已开启时，写入结果中的 `syncStatus` 可为 `desktop`（由桌面接手）、`synced`、`pending_offline`、`pending_retry`、`conflict`、`incompatible`、`unauthorized`、`too_large` 或 `invalid_state`。若 `changed` 为真，本机写入已完成，请勿重复创建。出现错误请检查连接、密钥、2 MiB 容量限制或版本。
+- 启用云同步后，MCP 保存前会检查整份日程 JSON 的 UTF-8 大小。超过 2 MiB 时拒绝写入，原文件保留。此限制在断网或桌面打开时也有效。未启用云同步时仍按本地 20 × 1024 × 1024 字符上限保存。已有超限日程可继续查询，PlanWriter 会在发出 PUT 前返回 `too_large`。请先备份，再将日程精简至上限以内。
+- 云同步已开启时，触发同步的查询和写入结果中的 `syncStatus` 可为 `desktop`（由桌面接手）、`synced`、`pending_offline`、`pending_retry`、`conflict`、`incompatible`、`unauthorized`、`too_large` 或 `invalid_state`。若 `changed` 为真，本机写入已完成，请勿重复创建。出现错误请检查连接、密钥、2 MiB 容量限制或版本。
 - 首次绑定两份不同的计划，或同一字段无法自动合并时，打开桌面处理冲突。建议先导出本机备份，再选择保留本机或采用云端。若暂缓处理，可在设置中点「立即同步」重新查看。遇到不支持的版本请先升级。
 
 ## 工具与时间（共 19 个工具）
@@ -65,6 +66,7 @@ Muse 可以用 `set_outcome` 指定 `placementId` 来标记可延长或多次安
 - **校历周次**：
   - 查第 16 周日期范围：`get_academic_calendar({week: 16})` 或 `get_academic_calendar({term: "2026 秋学期", week: 16})` -> 返回 `resolvedWeek.weekStart`、`resolvedWeek.scheduleEnd` 及周一至周日 `days` 数组，可直接用于 `get_schedule` 或 `create_task`
   - 修改/关闭校历：`update_academic_calendar({revision, enabled: false})` 或传入自定义 `terms` / `resetPreset: true`
+  - `terms` 会替换完整列表。请先查询并保留未修改的学期和假期。当前校历非默认时，清空、减少条目或恢复预设前必须向用户确认，再传 `confirmReplace: true`。单独开关、新增、等量修改或从默认校历开始编辑无需额外确认。
 - **只定日期（普通 vs 可延长）**：
   - 普通当天事项：`create_task({title: "买牛奶", day: "2026-12-25"})` -> 默认 `extendable: false`，显示在「当天」栏且不占空档/不引发冲突；`update_task({taskId, revision, start: "2026-12-25T18:00", end: "2026-12-25T18:30"})` 可直接转为普通指定时段；`set_outcome({taskId, revision, outcome: "incomplete"})` 标红叉并退出待办
   - 可延长当天事项：`create_task({title: "复习模电", day: "2026-12-25", extendable: true})`（或传 `progress`）-> 保留单次红叉与 `continue_task` 续排能力

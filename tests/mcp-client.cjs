@@ -12,13 +12,16 @@ function profile() {
   const id = randomUUID().replaceAll('-','');
   return {id,dir:path.join(cache,'verify-'+id)};
 }
-async function connect(id,extraEnv={}) {
+async function connect(id,extraEnv={},onStderr) {
   assert.match(id,/^[a-f0-9]{32}$/);
   const client = new Client({name:'zhaomu-tests',version:'1.0'});
-  await client.connect(new StdioClientTransport({
+  const transport = new StdioClientTransport({
+    stderr:onStderr?'pipe':'inherit',
     command:process.execPath,args:[path.resolve(__dirname,'../mcp/server.cjs'),'--verify',id],
     env:{...getDefaultEnvironment(),...(process.env.NODE_PATH?{NODE_PATH:process.env.NODE_PATH}:{}),...extraEnv}
-  }));
+  });
+  if(onStderr)transport.stderr.on('data',onStderr);
+  await client.connect(transport);
   const raw = (name,args={})=>client.callTool({name,arguments:args});
   async function call(name,args) {
     const response = await raw(name,args);

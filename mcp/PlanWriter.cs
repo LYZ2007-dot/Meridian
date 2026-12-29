@@ -44,6 +44,8 @@ namespace Shiyu {
     static object Request(PlanFiles files,PlanRequest input) {
       var state=files.State();
       if(files.DesktopRunning()||!state.enabled||state.generation!=input.generation)throw new InvalidOperationException();
+      if(input.body!=null&&PlanFiles.Utf8.GetByteCount(input.body)>PlanFiles.MaxSyncBytes)
+        return new {status=413,rev=(string)null,text=""};
       var uri=new Uri(state.serverUrl+"/api/plan");
       var proxy=uri.Scheme=="https"?Environment.GetEnvironmentVariable("HTTPS_PROXY"):null;
       if(String.IsNullOrWhiteSpace(proxy))proxy=Environment.GetEnvironmentVariable("HTTP_PROXY");
@@ -53,7 +55,7 @@ namespace Shiyu {
       // Otherwise HttpClientHandler uses the Windows system proxy.
       try{ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12|(SecurityProtocolType)12288;}
       catch(NotSupportedException){ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;}
-      using(var client=new HttpClient(handler){Timeout=TimeSpan.FromSeconds(4),MaxResponseContentBufferSize=2*1024*1024})
+      using(var client=new HttpClient(handler){Timeout=TimeSpan.FromSeconds(4),MaxResponseContentBufferSize=PlanFiles.MaxSyncBytes})
       using(var req=new HttpRequestMessage(input.body==null?HttpMethod.Get:HttpMethod.Put,uri)){
         req.Headers.Add("Authorization","Bearer "+state.Secret());
         if(input.body!=null)req.Content=new StringContent(input.body,PlanFiles.Utf8,"application/json");
@@ -77,6 +79,10 @@ namespace Shiyu {
           var files=new PlanFiles(folder);
           string cmd=args[index];
           object result;
+          if(cmd=="--read-plan"&&GetFileType(GetStdHandle(-11))==Pipe){
+            using(var output=new StreamWriter(Console.OpenStandardOutput(),PlanFiles.Utf8))output.Write(files.ReadLocked());
+            return 0;
+          }
           if(cmd=="--desktop")result=files.DesktopRunning();
           else if(cmd=="--sync-info"){
             var state=Directory.Exists(folder)?files.State():new PlanFiles.SyncState();
@@ -111,7 +117,8 @@ namespace Shiyu {
           if(!new PlanFiles(folder).Commit(expected,next,action,out logged))return 3;
           return logged?0:5;
         }
-      }catch(Exception ex) {
+      }catch(PlanFiles.SyncLimitExceeded){return 6;}
+      catch(Exception ex) {
         Console.Error.WriteLine(ex.GetType().Name);
         return 1;
       }

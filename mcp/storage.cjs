@@ -9,6 +9,8 @@ const CloudSync = require('../src/cloud-sync.js');
 const revisionOf = text => createHash('sha256').update(text).digest('hex');
 const writer = path.join(__dirname, 'PlanWriter.exe');
 const maxChars = 20 * 1024 * 1024;
+const maxSyncBytes = 2 * 1024 * 1024;
+const syncLimitMessage = '已开启云同步，单份日程不能超过 2 MiB（UTF-8）。请精简内容后重试，原文件未修改。';
 
 function parse(text) {
   let original;
@@ -31,15 +33,14 @@ function storage(args) {
   const root = run(['--folder']);
   if (root.status !== 0 || !path.isAbsolute(root.stdout)) throw Error('请在 Windows 上运行 build.ps1，重新生成 PlanWriter.exe。');
   const folder = root.stdout;
-  function readFile(name,optional=false) {
+  function readFile(name) {
     try {
       const target = path.join(folder,name);
       if (fs.statSync(target).size > 4 * maxChars) throw Error();
       const text = new TextDecoder('utf-8',{fatal:true}).decode(fs.readFileSync(target));
       if (!text || text.length > maxChars) throw Error();
       return text;
-    } catch(e) {
-      if (optional && e.code === 'ENOENT') return '';
+    } catch {
       throw Error('无法安全读取 Meridian 的 '+name+'，已停止操作。');
     }
   }
@@ -116,8 +117,14 @@ function storage(args) {
     }
   }
   async function read(){
-    await synchronize(false);
-    return parse(readFile('plan.json',true));
+    const {syncStatus}=await synchronize(false);
+    // Keep stdio responsive during lock contention. Only a missing plan yields ''.
+    const text=await new Promise((resolve,reject)=>{
+      execFile(writer,[...args,'--read-plan'],{
+        windowsHide:true,encoding:'utf8',timeout:15000,maxBuffer:64*1024*1024
+      },(error,stdout)=>error?reject(Error('无法安全读取 Meridian 的 plan.json，已停止操作。')):resolve(stdout));
+    });
+    return {...parse(text),syncStatus};
   }
   async function commit(action,base,plan) {
     if (!base.writable) throw Error('文件包含其他版本的字段。请先核对 Meridian 与 MCP 版本，以免丢失数据。');
@@ -125,12 +132,15 @@ function storage(args) {
     if (text.length > maxChars) throw Error('日程超过桌面版容量限制。');
     const revision = revisionOf(text);
     if (base.revision === revision) return {revision,changed:false};
+    if (Buffer.byteLength(text,'utf8') > maxSyncBytes && ipc('--sync-info').state.enabled)
+      throw Error(syncLimitMessage);
     const res = run([],action+'\n'+base.revision+'\n'+text);
     switch (res.status) {
       case 0: return {revision,changed:true,...await synchronize(true)};
       case 5: return {revision,changed:true,warning:'日程已保存，但操作日志未写入。请勿重复操作。',...await synchronize(true)};
       case 3: throw Error('保存期间日程已变化。请重新查询后再操作。');
       case 4: throw Error('请先退出不支持同步的旧版 Meridian（或朝暮）。');
+      case 6: throw Error(syncLimitMessage);
       default: throw Error('无法确认写入结果。请先重新查询，检查存储目录和权限。');
     }
   }

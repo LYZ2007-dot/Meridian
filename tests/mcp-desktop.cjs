@@ -9,7 +9,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 async function run() {
   const {id,dir} = profile();
-  const {client,call} = await connect(id);
+  const {client,call,raw} = await connect(id);
   let app;
   async function waitFor(name) {
     for(let i=0;i<240;i++){
@@ -25,6 +25,12 @@ async function run() {
     app = spawn(path.join(cache,'verify.exe'),[id,'sync'],{windowsHide:true,stdio:'ignore'});
     await waitFor('ready');
     assert.equal((await call('get_sync_status')).desktopRunning,true);
+    const calendar=await call('get_academic_calendar');
+    const custom=await call('update_academic_calendar',{revision:calendar.revision,
+      terms:[{name:'自定义',startDate:'2026-09-07',weeks:16,type:'term'}]});
+    const reset={revision:custom.revision,resetPreset:true};
+    assert.ok((await raw('update_academic_calendar',reset)).isError);
+    assert.ok((await call('update_academic_calendar',{...reset,confirmReplace:true})).isDefault);
     const start = Date.now();
     await call('create_task',{title:'实时新增'});
     await waitFor('editing');
