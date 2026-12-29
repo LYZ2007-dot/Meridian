@@ -36,6 +36,7 @@ async function open(browser,kind,origin,errors){
     window.__ZHAOMU_IOS__=true;
     window.webkit={messageHandlers:{planner:{postMessage:async({action,value})=>{
       if(action==='read')return sessionStorage.plan||'';
+      if(action==='readPrevious')return sessionStorage.previous||'';
       if(action==='write'){window.writes++;sessionStorage.plan=value;return 'ok';}
       if(action==='import')return window.incoming;
       if(action==='export'){window.outgoing=value;return 'ok';}
@@ -51,6 +52,36 @@ async function open(browser,kind,origin,errors){
     native?pathToFileURL(path.join(assetsDir,'index.html')).href:origin);
   await ready();
   if(kind==='pwa')await page.waitForFunction(()=>navigator.serviceWorker.controller);
+  if(!desktop){
+    const future=JSON.stringify({...old,futureField:{keep:'保留原文'}},null,2)+'\n';
+    await page.evaluate(({key,native,future,previous})=>{
+      if(native){sessionStorage.plan=future;sessionStorage.previous=previous;}
+      else {localStorage.setItem(key,future);localStorage.setItem(key+'.previous',previous);}
+    },{key,native,future,previous:samples.legacy});
+    const overwrite=()=>page.evaluate(()=>Mobile.change(Planner.initial(),'',{restore:true}));
+    assert.equal(await overwrite(),false,kind+' changed on disk before restore');
+    assert.equal(await read(),future);
+    await page.reload();await ready();
+    assert.ok(await page.evaluate(()=>Mobile.locked&&Mobile.incompatible));
+    await click('#readError');
+    assert.match(await $('#sheetBody').innerText(),/先升级 Meridian/);
+    for(const action of ['import','previous'])assert.ok(await $('[data-action='+action+']').isDisabled());
+    // Bypass disabled buttons to exercise late file selections and the restore path itself.
+    if(native)await page.evaluate(async text=>{
+      window.incoming=text;
+      await document.querySelector('[data-action=import]').onclick();
+    },samples.legacy);
+    else await $('#importFile').setInputFiles({name:'old.json',mimeType:'application/json',buffer:Buffer.from(samples.legacy)});
+    await $('#toast').filter({hasText:/先升级 Meridian/}).waitFor();
+    await page.evaluate(()=>document.querySelector('[data-action=previous]').onclick());
+    assert.ok(await $('#prompt').isHidden());
+    assert.equal(await overwrite(),false);
+    if(!native)assert.equal(await page.evaluate(text=>Mobile.sync.writePlan(text,{backup:true,track(){}}),samples.legacy),false);
+    assert.equal(await read(),future);
+    assert.equal(await page.evaluate(()=>Mobile.previous()),samples.legacy);
+    assert.equal(await page.evaluate(()=>window.writes),0);
+    console.log('PASS '+kind+' protects future plan and previous bytes from import, restore and direct writes');
+  }
   async function restart(raw,plan){
     await page.reload();await ready();
     const stored=await read(),actual=await state();

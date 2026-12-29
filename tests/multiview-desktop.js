@@ -180,6 +180,10 @@ async function run(){
     await $('#aiReply').fill('回应'.repeat(5001));await click('#aiAppend');
     assert.equal((await $('#aiReply').inputValue()).length,10002);
     await shot('long-reply');
+    await $('#aiCustom').fill('换个角度聊聊。');
+    assert.ok(await $('[data-ai-review]').isVisible());
+    await $('#aiReply').fill('');
+    assert.ok(await $('[data-ai-review]').isHidden());
     await $('#aiReply').fill('我在听。');await click('#aiAppend');
     assert.equal((await plan()).memos.find(m=>m.id==='current').annotations.at(-1).perspective,'custom');
     await click('[data-memo-id=old] [data-memo-menu]');

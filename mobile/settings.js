@@ -144,10 +144,10 @@
       <p id="settingsPlanCount" class="menu-label">${localCount()}</p>
       <div class="menu">
         ${row('export','导出 JSON 备份','Download',M.locked)}
-        ${row('import','导入备份','Upload')}
-        ${row('previous','恢复上一次保存','History')}
+        ${row('import','导入备份','Upload',M.incompatible)}
+        ${row('previous','恢复上一次保存','History',M.incompatible)}
       </div>
-      <p class="menu-note">${M.locked?'读取失败，已停止自动保存。请恢复上一版或导入备份。':
+      <p class="menu-note">${M.incompatible?M.incompatibleMessage:M.locked?'读取失败，已停止自动保存。请恢复上一版或导入备份。':
         '日程会自动保存到'+(native?'这台 iPhone 的应用中':M.webApp?.standalone?'当前主屏幕 App':'当前浏览器')+'。可通过 JSON 备份和电脑版互相转移，导入将替换现有数据。'}</p>
       <p class="menu-note">每天从 06:00 开始，到次日 06:00 结束。时间到了，未标记的事项仍会保留。</p>
       <p class="settings-version">Meridian${version?' v'+esc(version):''}</p>`});
@@ -214,6 +214,7 @@
     }catch(e){if(e.name!=='AbortError')toast('无法导出备份，请重试');}
   }
   async function readText(reader,previous=false){
+    if(M.incompatible){toast(M.incompatibleMessage);return;}
     let raw,plan;
     try{raw=await reader();}
     catch{toast('读取备份失败，请检查文件');return;}

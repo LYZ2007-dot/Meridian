@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
@@ -495,7 +496,11 @@ namespace Shiyu {
         var first=(Map)((object[])obj["choices"])[0];
         var msg=(Map)first["message"];
         string content=Field(msg,"content");
-        Require(Valid(content,10000)&&!msg.ContainsKey("tool_calls")&&!msg.ContainsKey("function_call")&&
+        object tools,function;
+        msg.TryGetValue("tool_calls",out tools);
+        msg.TryGetValue("function_call",out function);
+        Require(Valid(content,10000)&&function==null&&
+          (tools==null||tools is IList&&((IList)tools).Count==0)&&
           (!first.ContainsKey("finish_reason")||!new[]{"tool_calls","function_call"}.Contains(first["finish_reason"] as string))&&
           (c.Key==null||!content.Contains(c.Key)&&!content.Contains(c.Cipher)));
         return content;

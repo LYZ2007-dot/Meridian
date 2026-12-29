@@ -62,6 +62,17 @@ test('Bearer 先于键值整段脱敏，复制与模型消息均不含令牌',()
   assert.match(materials(result).current.body,/^token: \[已隐藏\]\n\[已隐藏\]\n/);
   assert.equal(plan.memos[2].body,body);
 });
+test('1200 字符自定义视角在短令牌脱敏后仍符合 AiHost 上限，截断不拆分码点',()=>{
+  for(const tail of ['甲甲甲','😀乙']){
+    const customPrompt='sk-1'+'甲'.repeat(1193)+tail;
+    assert.equal(customPrompt.length,1200);
+    const result=build({perspective:'custom',customPrompt}),{angle}=materials(result);
+    assert.ok(angle.length<=1200&&angle.trim());
+    assert.match(angle,/^\[已隐藏\]甲+…$/u);
+    assert.doesNotMatch(result.clipboardText,/sk-1|[\0\p{Cs}]/u);
+    assert.deepEqual(result.truncated,['angle']);
+  }
+});
 test('复用同 ID、同时间戳、等长旧索引时重新计算建议与自动材料，并拒绝过期选择',()=>{
   for(const stepped of [false,true]){
     const plan=F.mixed(),old=plan.memos[0],current=plan.memos[2];

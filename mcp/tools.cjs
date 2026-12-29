@@ -103,7 +103,7 @@ const tools = [
     recentIds:ids('最近 ID，旧到新',20),memoId,k:integer('相关条数，默认 5',1,10),...page
   }),
   tool('build_insight_prompt','只在本机生成提示词，不发模型请求。历史默认 none，用户授权后才可增加材料或保存 AI 批注。',{
-    memoId,perspective,customPrompt:str('仅 custom 视角必填，其他视角禁止传入',1200,1),
+    memoId,perspective,customPrompt:str('仅 custom 视角必填，其他视角禁止传入。脱敏后若需截短，truncated 会包含 angle。',1200,1),
     related:enumeration('历史选取方式',['none','auto','selected']),relatedIds:ids('仅 selected 时必传前十条相关旧记中的 ID',3,1),
     month,includeWorkload:flag('仅包含月度日程汇总'),goalIds:ids('同月目标',8),periodMemoIds:ids('同月未归档随心记，不含主卡和已选旧记',8)
   },['memoId','perspective']),

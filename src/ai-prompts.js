@@ -148,7 +148,7 @@ const AiPrompts = ((P,Month,M)=>{
     }
     const card=(m,n,path)=>({date:date(m),body:excerpt(m.body,n,path+'.body')});
     const data={
-      ...(customPrompt?{angle:redact(customPrompt.replace(/\r\n?/g,'\n'))}:{}),
+      ...(customPrompt?{angle:excerpt(customPrompt.replace(/\r\n?/g,'\n'),1200,'angle')}:{}),
       current:card(current,6000,'current'),
       history:relatedIds.map((id,i)=>card(byId.get(id),600,'history['+i+']'))
     };

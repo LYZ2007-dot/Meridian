@@ -2738,7 +2738,7 @@ const AiPrompts = ((P,Month,M)=>{
     }
     const card=(m,n,path)=>({date:date(m),body:excerpt(m.body,n,path+'.body')});
     const data={
-      ...(customPrompt?{angle:redact(customPrompt.replace(/\r\n?/g,'\n'))}:{}),
+      ...(customPrompt?{angle:excerpt(customPrompt.replace(/\r\n?/g,'\n'),1200,'angle')}:{}),
       current:card(current,6000,'current'),
       history:relatedIds.map((id,i)=>card(byId.get(id),600,'history['+i+']'))
     };
@@ -3523,7 +3523,8 @@ window.Mobile = (() => {
   const state={tab:'agenda',day:P.columnDate(),grid:false,query:'',filter:'any',folded:new Set(),showOld:false};
   const tasks=new Map(),groups=new Map(),history=new Map();
   const undoLog=[];
-  let data=P.initial(), protectedRead=false, writing=false, saved=null;
+  const incompatibleMessage='本机日程含有当前版本不支持的数据。请先升级 Meridian。';
+  let data=P.initial(), protectedRead=false, incompatibleRead=false, writing=false, saved=null;
 
   function index(){
     tasks.clear();groups.clear();
@@ -3548,7 +3549,10 @@ window.Mobile = (() => {
       if(saved!==null&&!(native&&saved===''))data=DesktopSync.parse(saved);
     }catch(error){
       protectedRead=true;
-      if(error instanceof DesktopSync.Incompatible)$('#readError').textContent=error.message;
+      if(error instanceof DesktopSync.Incompatible){
+        incompatibleRead=true;
+        $('#readError').textContent=error.message;
+      }
     }
     index();
   }
@@ -3581,10 +3585,23 @@ window.Mobile = (() => {
     }catch{/* A conflicting inverse must never overwrite another device's edit. */}
     undoLog.length=0;
   }
+  function canOverwrite(raw){
+    // Only the exact bytes of a successfully loaded or saved plan are already known to be compatible.
+    if(raw&&(protectedRead||raw!==saved)){
+      try{DesktopSync.parse(raw);}
+      catch(error){
+        if(error instanceof DesktopSync.Incompatible){toast(incompatibleMessage);return false;}
+        // An explicit restore may still replace the original damaged JSON.
+      }
+    }
+    if(raw!==saved){toast('另一窗口已改动数据，请刷新后再编辑');return false;}
+    return true;
+  }
   async function change(plan,message,{restore=false,undo=false,fromCloud=false,commit,guard,verify}={}){
     if(MobileProfiles.invalid){toast('本机档案指针损坏，已暂停写入。');return false;}
     if(writing){toast('正在保存，请稍后再试');return false;}
     if(missingBridge){toast('无法连接本机存储，请重新载入');return false;}
+    if(incompatibleRead){toast(incompatibleMessage);return false;}
     if(protectedRead&&!restore){toast('无法读取原数据，请先在设置中恢复备份');return false;}
     let next;
     try{next=P.validate(plan);}catch(e){toast(e.message);return false;}
@@ -3595,6 +3612,7 @@ window.Mobile = (() => {
       writing=false;toast(limitMessage(bytes));return false;
     }
     try{
+      if(native&&!canOverwrite(await native.postMessage({action:'read'})))return false;
       if(guard&&!guard())return false;
       if(native)await native.postMessage({action:'write',value});
       else if(Mobile.sync){
@@ -3608,7 +3626,7 @@ window.Mobile = (() => {
         if(!await Mobile.sync.writePlan(value,{backup:!protectedRead,commit,track,guard,verify}))return false;
       }else{
         const old=localStorage.getItem(key);
-        if(old!==saved){toast('另一窗口已改动数据，请刷新后再编辑');return false;}
+        if(!canOverwrite(old))return false;
         const prior=localStorage.getItem(prevKey);
         if(old&&!protectedRead)localStorage.setItem(prevKey,old);
         try{localStorage.setItem(key,value);}
@@ -3772,7 +3790,8 @@ window.Mobile = (() => {
   });
   return {$,esc,icon,pretty,short,rangeText,native,missingBridge,state,tasks,groups,history,
     get data(){return data;},get canUndo(){return !!undoLog.length;},
-    get locked(){return protectedRead;},get busy(){return writing;},
+    get locked(){return protectedRead;},get incompatible(){return incompatibleRead;},get busy(){return writing;},
+    incompatibleMessage,canOverwrite,
     get blocksSyncUpdate(){return writing||Mobile.hasViewDraft?.()||!prompt.hidden||(activeSheet&&!activeSheet.allowSync);},
     get editing(){return !!Mobile.hasViewDraft?.()||!prompt.hidden||!!(activeSheet&&!activeSheet.allowSync);},
     currentOnDisk:()=>MobileProfiles.current()&&localStorage.getItem(key)===saved,
@@ -3905,6 +3924,7 @@ window.Mobile = (() => {
         if(guard&&(profileKey!==profiles.id||profileEpoch!==profiles.version||!profiles.current()||
             generation!==configGeneration||configuring||broken||!guard()))return false;
         const old=localStorage.getItem(profiles.key);
+        if(!M.canOverwrite(old))return false;
         if(state.enabled){
           const bytes=new TextEncoder().encode(value).byteLength;
           if(bytes>P.MAX_SYNC_BYTES){M.toast(M.limitMessage(bytes));return false;}
@@ -4656,7 +4676,7 @@ window.Mobile = (() => {
       if(id&&state.needsLogin)return {kind:'error',text:expired};
       if(legacyCheck&&!state.enabled)return {kind:'off',text:'旧密钥需要验证服务器模式。请手动启用同步。'};
       if(!state.enabled)return {kind:'off',text:'云同步未启用'};
-      if(M.locked)return {kind:'error',text:'手机日程读取失败，请恢复备份后再同步。'};
+      if(M.locked)return {kind:'error',text:M.incompatible?M.incompatibleMessage:'手机日程读取失败，请恢复备份后再同步。'};
       if(state.conflict)return {kind:'conflict',text:'冲突待处理'};
       if(navigator.onLine===false)return {kind:'offline',text:state.dirty?'离线待同步':'当前离线'};
       if(authFailed)return {kind:'error',text:id?expired:'同步密钥未通过验证，请检查后重试。'};
@@ -5503,8 +5523,9 @@ window.Mobile = (() => {
     try{data=JSON.parse(text+decoder.decode());}catch{fail('invalid_response');}
     const choice=data?.choices?.[0],result=choice?.message,content=result?.content;
     if(!Array.isArray(data?.choices)||typeof content!=='string'||!content.trim()||content.length>10000||
-       /[\0\p{Cs}]/u.test(content)||secret&&content.includes(secret)||'tool_calls' in result||'function_call' in result||
-       ['tool_calls','function_call','length'].includes(choice.finish_reason))fail('invalid_response');
+       /[\0\p{Cs}]/u.test(content)||secret&&content.includes(secret)||
+       (result.tool_calls!=null&&!(Array.isArray(result.tool_calls)&&result.tool_calls.length===0))||result.function_call!=null||
+       ['tool_calls','function_call'].includes(choice.finish_reason))fail('invalid_response');
     return content;
   }
   async function request({v,system,user},external,test){
@@ -6051,10 +6072,10 @@ window.Mobile = (() => {
       <p id="settingsPlanCount" class="menu-label">${localCount()}</p>
       <div class="menu">
         ${row('export','导出 JSON 备份','Download',M.locked)}
-        ${row('import','导入备份','Upload')}
-        ${row('previous','恢复上一次保存','History')}
+        ${row('import','导入备份','Upload',M.incompatible)}
+        ${row('previous','恢复上一次保存','History',M.incompatible)}
       </div>
-      <p class="menu-note">${M.locked?'读取失败，已停止自动保存。请恢复上一版或导入备份。':
+      <p class="menu-note">${M.incompatible?M.incompatibleMessage:M.locked?'读取失败，已停止自动保存。请恢复上一版或导入备份。':
         '日程会自动保存到'+(native?'这台 iPhone 的应用中':M.webApp?.standalone?'当前主屏幕 App':'当前浏览器')+'。可通过 JSON 备份和电脑版互相转移，导入将替换现有数据。'}</p>
       <p class="menu-note">每天从 06:00 开始，到次日 06:00 结束。时间到了，未标记的事项仍会保留。</p>
       <p class="settings-version">Meridian${version?' v'+esc(version):''}</p>`});
@@ -6121,6 +6142,7 @@ window.Mobile = (() => {
     }catch(e){if(e.name!=='AbortError')toast('无法导出备份，请重试');}
   }
   async function readText(reader,previous=false){
+    if(M.incompatible){toast(M.incompatibleMessage);return;}
     let raw,plan;
     try{raw=await reader();}
     catch{toast('读取备份失败，请检查文件');return;}

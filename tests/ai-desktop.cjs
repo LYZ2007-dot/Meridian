@@ -10,6 +10,7 @@ const {openMock}=require('./helpers/mock-openai.cjs');
 const {mixed}=require('./helpers/v21-fixtures.cjs');
 const {serialize}=require('../src/model');
 const scenarios=['ok','test','redirect302','redirect307','redirect308','redirect-path','auth401','forbidden403','limit429','fail500',
+  'null-tools','empty-tools','null-function','length','invalid-tools','function','finish-tools','finish-function',
   'at-limit','overflow','chunked-overflow','bad-json','bad-utf8','html','echo-key','tools','long-answer','empty','literal-html',
   'cancel','late','slow-header','slow-body','no-key'];
 async function run(){

@@ -124,6 +124,7 @@
         if(guard&&(profileKey!==profiles.id||profileEpoch!==profiles.version||!profiles.current()||
             generation!==configGeneration||configuring||broken||!guard()))return false;
         const old=localStorage.getItem(profiles.key);
+        if(!M.canOverwrite(old))return false;
         if(state.enabled){
           const bytes=new TextEncoder().encode(value).byteLength;
           if(bytes>P.MAX_SYNC_BYTES){M.toast(M.limitMessage(bytes));return false;}
@@ -875,7 +876,7 @@
       if(id&&state.needsLogin)return {kind:'error',text:expired};
       if(legacyCheck&&!state.enabled)return {kind:'off',text:'旧密钥需要验证服务器模式。请手动启用同步。'};
       if(!state.enabled)return {kind:'off',text:'云同步未启用'};
-      if(M.locked)return {kind:'error',text:'手机日程读取失败，请恢复备份后再同步。'};
+      if(M.locked)return {kind:'error',text:M.incompatible?M.incompatibleMessage:'手机日程读取失败，请恢复备份后再同步。'};
       if(state.conflict)return {kind:'conflict',text:'冲突待处理'};
       if(navigator.onLine===false)return {kind:'offline',text:state.dirty?'离线待同步':'当前离线'};
       if(authFailed)return {kind:'error',text:id?expired:'同步密钥未通过验证，请检查后重试。'};

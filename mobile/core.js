@@ -13,7 +13,8 @@ window.Mobile = (() => {
   const state={tab:'agenda',day:P.columnDate(),grid:false,query:'',filter:'any',folded:new Set(),showOld:false};
   const tasks=new Map(),groups=new Map(),history=new Map();
   const undoLog=[];
-  let data=P.initial(), protectedRead=false, writing=false, saved=null;
+  const incompatibleMessage='本机日程含有当前版本不支持的数据。请先升级 Meridian。';
+  let data=P.initial(), protectedRead=false, incompatibleRead=false, writing=false, saved=null;
 
   function index(){
     tasks.clear();groups.clear();
@@ -38,7 +39,10 @@ window.Mobile = (() => {
       if(saved!==null&&!(native&&saved===''))data=DesktopSync.parse(saved);
     }catch(error){
       protectedRead=true;
-      if(error instanceof DesktopSync.Incompatible)$('#readError').textContent=error.message;
+      if(error instanceof DesktopSync.Incompatible){
+        incompatibleRead=true;
+        $('#readError').textContent=error.message;
+      }
     }
     index();
   }
@@ -71,10 +75,23 @@ window.Mobile = (() => {
     }catch{/* A conflicting inverse must never overwrite another device's edit. */}
     undoLog.length=0;
   }
+  function canOverwrite(raw){
+    // Only the exact bytes of a successfully loaded or saved plan are already known to be compatible.
+    if(raw&&(protectedRead||raw!==saved)){
+      try{DesktopSync.parse(raw);}
+      catch(error){
+        if(error instanceof DesktopSync.Incompatible){toast(incompatibleMessage);return false;}
+        // An explicit restore may still replace the original damaged JSON.
+      }
+    }
+    if(raw!==saved){toast('另一窗口已改动数据，请刷新后再编辑');return false;}
+    return true;
+  }
   async function change(plan,message,{restore=false,undo=false,fromCloud=false,commit,guard,verify}={}){
     if(MobileProfiles.invalid){toast('本机档案指针损坏，已暂停写入。');return false;}
     if(writing){toast('正在保存，请稍后再试');return false;}
     if(missingBridge){toast('无法连接本机存储，请重新载入');return false;}
+    if(incompatibleRead){toast(incompatibleMessage);return false;}
     if(protectedRead&&!restore){toast('无法读取原数据，请先在设置中恢复备份');return false;}
     let next;
     try{next=P.validate(plan);}catch(e){toast(e.message);return false;}
@@ -85,6 +102,7 @@ window.Mobile = (() => {
       writing=false;toast(limitMessage(bytes));return false;
     }
     try{
+      if(native&&!canOverwrite(await native.postMessage({action:'read'})))return false;
       if(guard&&!guard())return false;
       if(native)await native.postMessage({action:'write',value});
       else if(Mobile.sync){
@@ -98,7 +116,7 @@ window.Mobile = (() => {
         if(!await Mobile.sync.writePlan(value,{backup:!protectedRead,commit,track,guard,verify}))return false;
       }else{
         const old=localStorage.getItem(key);
-        if(old!==saved){toast('另一窗口已改动数据，请刷新后再编辑');return false;}
+        if(!canOverwrite(old))return false;
         const prior=localStorage.getItem(prevKey);
         if(old&&!protectedRead)localStorage.setItem(prevKey,old);
         try{localStorage.setItem(key,value);}
@@ -262,7 +280,8 @@ window.Mobile = (() => {
   });
   return {$,esc,icon,pretty,short,rangeText,native,missingBridge,state,tasks,groups,history,
     get data(){return data;},get canUndo(){return !!undoLog.length;},
-    get locked(){return protectedRead;},get busy(){return writing;},
+    get locked(){return protectedRead;},get incompatible(){return incompatibleRead;},get busy(){return writing;},
+    incompatibleMessage,canOverwrite,
     get blocksSyncUpdate(){return writing||Mobile.hasViewDraft?.()||!prompt.hidden||(activeSheet&&!activeSheet.allowSync);},
     get editing(){return !!Mobile.hasViewDraft?.()||!prompt.hidden||!!(activeSheet&&!activeSheet.allowSync);},
     currentOnDisk:()=>MobileProfiles.current()&&localStorage.getItem(key)===saved,

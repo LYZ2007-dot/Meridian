@@ -396,7 +396,9 @@ async function exercise(browser,f,mock){
     redirect302:'network',redirect307:'network',redirect308:'network','redirect-path':'network',
     auth401:'unauthorized',forbidden403:'forbidden',limit429:'rate_limited',fail500:'http_error',
     'at-limit':'ok',overflow:'too_large','chunked-overflow':'too_large','literal-html':'literal',
-    ...Object.fromEntries(['bad-json','bad-utf8','html','echo-key','tools','long-answer','empty'].map(s=>[s,'invalid_response']))
+    'null-tools':'ok','empty-tools':'ok','null-function':'ok',length:'ok',
+    ...Object.fromEntries(['bad-json','bad-utf8','html','echo-key','tools','long-answer','empty',
+      'invalid-tools','function','finish-tools','finish-function'].map(s=>[s,'invalid_response']))
   };
   for(const [scenario,code] of Object.entries(scenarios)){
     mock.setScenario(scenario);

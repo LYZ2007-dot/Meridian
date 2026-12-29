@@ -904,6 +904,11 @@ test('v21 stdio catalogue, observed revisions, schema protections and read-only 
   const prompt=await call('build_insight_prompt',F.scopes()[4]);
   assert.equal(prompt.clipboardText,F.expected().prompts[4].clipboardText);
   assert.equal(prompt.revision,revision);
+  const custom=await call('build_insight_prompt',{memoId:'current',perspective:'custom',customPrompt:'sk-1'+'甲'.repeat(1196)});
+  assert.deepEqual(custom.truncated,['angle']);
+  assert.ok(custom.clipboardText.includes('[已隐藏]'+'甲'.repeat(1194)+'…'));
+  assert.doesNotMatch(custom.clipboardText,/sk-1/);
+  assert.equal(custom.revision,revision);
   for(const [name,args] of [
     ['create_memo',{body:'PRIVATE_NOTE'}],['create_monthly_goal',{month:'2026-12',title:'PRIVATE_NOTE'}],
     ['update_monthly_goal',{revision,goalId:'goal',toTask:{token:'PRIVATE_NOTE'}}],

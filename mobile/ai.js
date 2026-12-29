@@ -166,8 +166,9 @@
     try{data=JSON.parse(text+decoder.decode());}catch{fail('invalid_response');}
     const choice=data?.choices?.[0],result=choice?.message,content=result?.content;
     if(!Array.isArray(data?.choices)||typeof content!=='string'||!content.trim()||content.length>10000||
-       /[\0\p{Cs}]/u.test(content)||secret&&content.includes(secret)||'tool_calls' in result||'function_call' in result||
-       ['tool_calls','function_call','length'].includes(choice.finish_reason))fail('invalid_response');
+       /[\0\p{Cs}]/u.test(content)||secret&&content.includes(secret)||
+       (result.tool_calls!=null&&!(Array.isArray(result.tool_calls)&&result.tool_calls.length===0))||result.function_call!=null||
+       ['tool_calls','function_call'].includes(choice.finish_reason))fail('invalid_response');
     return content;
   }
   async function request({v,system,user},external,test){

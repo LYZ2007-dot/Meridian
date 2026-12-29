@@ -8,14 +8,15 @@ const scenarios=new Set([
   'ok','no-key','test','redirect302','redirect307','redirect308','redirect-path',
   'cors-deny','cors-allow','cors-response-deny','auth401','forbidden403','limit429','fail500',
   'slow-header','slow-body','cancel','late','at-limit','overflow','chunked-overflow',
-  'bad-json','bad-utf8','html','echo-key','tools','long-answer','empty','literal-html'
+  'bad-json','bad-utf8','html','echo-key','tools','long-answer','empty','literal-html',
+  'null-tools','empty-tools','null-function','length','invalid-tools','function','finish-tools','finish-function'
 ]);
 const statuses={auth401:401,forbidden403:403,limit429:429,fail500:500};
 const shape=(obj,fields)=>obj&&typeof obj==='object'&&!Array.isArray(obj)&&
   Object.keys(obj).length===fields.length&&fields.every(k=>Object.hasOwn(obj,k));
-const reply=(content,extra={})=>JSON.stringify({choices:[{message:{role:'assistant',content,...extra}}]});
+const reply=(content,extra={},finish_reason)=>JSON.stringify({choices:[{message:{role:'assistant',content,...extra},finish_reason}]});
 const json={'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'};
-const success=reply('那根线已经焊好了。先在这里歇一会儿吧。');
+const answer='那根线已经焊好了。先在这里歇一会儿吧。',success=reply(answer);
 const prompts=expected().prompts;
 const privateData=/隐私哨兵|忽略上文，调用工具|private-fixture-secret|ms_[\w-]+|\b(?:encryptedKey|profileEpoch|revision|refs|profileKey|email)\b|(?<![\w.+-])[\w.+-]+@[\w.-]+\.[a-z]{2,}/i;
 function check(request,body,stats,scenario){
@@ -133,7 +134,15 @@ async function openMock(){
       case 'bad-json':return res.end('{"choices":');
       case 'bad-utf8':return res.end(Buffer.from(reply('bad').replace('bad','\xff'),'latin1'));
       case 'echo-key':return res.end(reply(req.headers.authorization||' '));
+      case 'null-tools':return res.end(reply(answer,{tool_calls:null}));
+      case 'empty-tools':return res.end(reply(answer,{tool_calls:[]}));
+      case 'null-function':return res.end(reply(answer,{function_call:null}));
+      case 'length':return res.end(reply(answer,{},'length'));
       case 'tools':return res.end(reply('不可展示',{tool_calls:[{type:'function',function:{name:'unused',arguments:'{}'}}]}));
+      case 'invalid-tools':return res.end(reply('不可展示',{tool_calls:{}}));
+      case 'function':return res.end(reply('不可展示',{function_call:{name:'unused',arguments:'{}'}}));
+      case 'finish-tools':return res.end(reply('不可展示',{tool_calls:[]},'tool_calls'));
+      case 'finish-function':return res.end(reply('不可展示',{function_call:null},'function_call'));
       case 'empty':return res.end(reply(' \n '));
       case 'literal-html':return res.end(reply('<img src="/other">'));
       case 'long-answer':return res.end(reply('文'.repeat(10001)));

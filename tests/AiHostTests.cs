@@ -207,6 +207,10 @@ namespace Shiyu {
         includeWorkload:true,goalIds:AiPrompts.suggest(data,'current').goals,
         periodMemoIds:AiPrompts.suggest(data,'current').periodMemos}).clipboardText})","ok");
       Assert(copy.Contains("workload")&&copy.Contains("goals"),"Review material missing");
+      approveCopy=true;
+      await RunCall(web,@"DesktopAI.ui('copyInsight',{text:AiPrompts.build(data,{memoId:'current',perspective:'custom',
+        customPrompt:'sk-1'+'甲'.repeat(1196)}).clipboardText})","ok");
+      Assert(copy.Contains("[已隐藏]")&&copy.Contains("…")&&!copy.Contains("sk-1"),"Custom angle redaction");
       CheckSyncOrigin(web.FindForm(),url);
       await RunCall(web,@"aiCall('analyze',{v,system:promptFixture.system,
         user:promptFixture.user.replace('[{','[{""headers"":{},')})","invalid_request");
@@ -241,10 +245,13 @@ namespace Shiyu {
       await RunCall(web,"aiCall('saveConfig',{v,config:{...last.value},keyAction:'keep'})","invalid_request");
       await RunCall(web,"aiCall('saveConfig',{v,config:{baseUrl:'http://localhost/v1',model:'mock',customPerspectives:[]},keyAction:'keep'})","invalid_config");
       Signal("offline");
+      // Keep a successful RunCall immediately before cancel, which targets last.aiReply + 1.
       string[] names={"ok","test","redirect302","redirect307","redirect308","redirect-path","auth401","forbidden403","limit429","fail500",
+        "null-tools","empty-tools","null-function","length","invalid-tools","function","finish-tools","finish-function",
         "at-limit","overflow","chunked-overflow","bad-json","bad-utf8","html","echo-key","tools","long-answer","empty","literal-html",
         "cancel","late","slow-header","slow-body","no-key"};
       string[] expected={"ok","ok","redirect","redirect","redirect","redirect","unauthorized","forbidden","rate_limited","http_error",
+        "ok","ok","ok","ok","invalid_response","invalid_response","invalid_response","invalid_response",
         "ok","too_large","too_large","invalid_response","invalid_response","invalid_response","invalid_response","invalid_response",
         "invalid_response","invalid_response","ok","cancelled","cancelled","timeout","timeout","ok"};
       for(int i=0;i<names.Length;i++){
@@ -256,14 +263,24 @@ namespace Shiyu {
           await RunCall(web,"putKey('remove')","ok");
           await web.ExecuteScriptAsync("versionNow()");
         }
-        if(name=="ok"){
+        if(name=="ok"||name=="length"){
           await web.ExecuteScriptAsync("DesktopMemos.openInsight('current')");
           await Expect(web,"!!$('#aiGenerate')&&!$('#aiGenerate').hidden","Configured generation hidden");
+        }
+        if(name=="ok"){
           await web.ExecuteScriptAsync("$('#aiGenerate').click()");
           await Expect(web,"nativeStore.Read().includes('洞察期间的无关日程') && !$('#aiReply').value","Missing concurrent MCP edit");
           await Expect(web,"$('#aiReply').value.includes('那根线已经焊好了')","UI generation missing");
           Signal("answer-kept");
           await Expect(web,"!nativeStore.Read().includes('洞察期间的无关日程')","Missing MCP undo");
+          await web.ExecuteScriptAsync("$('.ai-panel').close()");
+        }else if(name=="length"){
+          await web.ExecuteScriptAsync(@"$('#aiReply').value='旧回复';$('#aiReply').dispatchEvent(new Event('input'));
+            $('#aiAngle').value='meaning';$('#aiAngle').dispatchEvent(new Event('input',{bubbles:true}))");
+          await Expect(web,"!$('[data-ai-review]').hidden","Review missing after angle change");
+          await web.ExecuteScriptAsync(@"{const ask=window.confirm;
+            try{window.confirm=()=>true;$('#aiGenerate').click();}finally{window.confirm=ask;}}");
+          await Expect(web,"$('#aiReply').value.includes('那根线已经焊好了')&&$('[data-ai-review]').hidden","Regeneration did not clear review");
           await web.ExecuteScriptAsync("$('.ai-panel').close()");
         }else if(name=="cancel"||name=="late"){
           await web.ExecuteScriptAsync("window.slow='';window.runningId=last.aiReply+1;runModel().then(()=>slow='ok',e=>slow=e.code)");

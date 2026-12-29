@@ -212,6 +212,9 @@ const DesktopAI=(()=>{
     const angle=q('#aiAngle'),reply=q('#aiReply'),preview=q('#aiPreview textarea'),period=q('#aiPeriod'),ym=q('input[type=month]');
     angle.value=month?'review':'comfort';period.open=!!month;
     const feedback=s=>{q('[data-ai-feedback]').textContent=s;};
+    function bindReply(text){
+      bound=text;changed=false;q('[data-ai-review]').hidden=true;
+    }
     function options(clear=false){
       const history=values('[data-ai-related]');
       const old=clear?[]:values('[data-ai-period]');
@@ -323,7 +326,7 @@ const DesktopAI=(()=>{
         if(response.configVersion!==version||reply.value!==old||!currentMaterials(prompt)||build()?.clipboardText!==prompt.clipboardText)
           return feedback(errors.stale);
         reply.value=response.value.text;
-        bound=prompt.clipboardText;changed=false;updateSize();
+        bindReply(prompt.clipboardText);updateSize();
         feedback('请核对回复，保存后才会写入计划。');
       }catch(e){if(token===request)feedback(errorText(e));}
       finally{if(token===request){request=0;busy(false);}}
@@ -340,10 +343,10 @@ const DesktopAI=(()=>{
     box.addEventListener('close',stop,{once:true});
     const project=()=>Planner.addMemoAnnotation(data,memoId,{source:'ai',text:reply.value,perspective:angle.value}).plan;
     const updateSize=watchCapacity(box,project);
-    reply.oninput=()=>{if(!changed||!reply.value){bound=result?.clipboardText;changed=false;}};
+    reply.oninput=()=>{if(!changed||!reply.value)bindReply(result?.clipboardText);};
     q('[data-ai-review]').onclick=()=>{
       if(build()&&confirm('确认这段回复对应当前所选材料和视角？')){
-        bound=result.clipboardText;changed=false;q('[data-ai-review]').hidden=true;feedback('已复核。');
+        bindReply(result.clipboardText);feedback('已复核。');
       }
     };
     q('#aiAppend').onclick=async()=>{
