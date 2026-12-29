@@ -80,9 +80,10 @@ function editGroup(current){
 }
 
 function askRemoveGroup(group){
-  const count=groupSize(group.id);
+  const tasks=groupSize(group.id),goals=data.monthlyGoals.filter(g=>g.groupId===group.id).length;
+  const count=tasks+goals;
   manager.innerHTML=`${titleBar('删除分组')}
-    <p>${count?`「${esc(group.name)}」中有 ${count} 条事项。请选择一个分组接收这些事项，时间、地点和完成情况都会保留。`:`确定删除空分组「${esc(group.name)}」吗？`}</p>
+    <p>${count?`「${esc(group.name)}」中有 ${tasks} 条事项、${goals} 条月计划（含已完成）。请选择接收分组，时间、地点和完成情况都会保留。`:`确定删除空分组「${esc(group.name)}」吗？`}</p>
     ${count?`<label class="pref transfer">移至<select id="transferTo"><option value="">选择分组</option>${data.groups.filter(g=>g.id!==group.id).map(g=>`<option value="${g.id}">${esc(g.name)}</option>`).join('')}</select></label>`:''}
     <div class="actions"><button class="secondary" data-back>取消</button>
     <button class="primary" id="removeGroup" ${count?'disabled':''}>${count?'转移并删除分组':'删除分组'}</button></div>`;

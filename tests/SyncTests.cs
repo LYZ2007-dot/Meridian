@@ -375,6 +375,18 @@ namespace Shiyu {
       await Expect(web,"(data.markers||[]).length===1 && data.markers[0].title==='MCP时间点已改' && data.markers[0].color==='#c24782' && (document.querySelector('.marker-caption')?.innerText||'').includes('MCP时间点已改')","Live marker update did not sync");
       Signal("marker_updated");
       await Expect(web,"!(data.markers&&data.markers.length) && !document.querySelector('.marker-line')","Live marker deletion did not sync");
+      await web.ExecuteScriptAsync("setMainView('month');DesktopMonth.openGoal();$('.mv-goal-editor [name=title]').value='窗口月计划';$('.mv-goal-editor form').requestSubmit()");
+      await Expect(web,"data.monthlyGoals.length===1 && !$('.mv-goal-editor[open]')","Goal not persisted");
+      await web.ExecuteScriptAsync("setMainView('memos');$('#memoBody').value='窗口随心记 #联动';$('#memoComposer').requestSubmit();$('[data-memo-notes]').click();$('[data-memo-write]').click();$('.mv-dialog[open] textarea').value='窗口批注'");
+      await Expect(web,"!canSwitchProfile()&&hasViewDraft()","Draft not protected");
+      Signal("memo_ready");
+      await Expect(web,"nativeStore.Read().includes('外部批注')","Missing remote annotation");
+      await web.ExecuteScriptAsync("$('.mv-dialog[open] form').requestSubmit()");
+      await Expect(web,"data.memos[0].annotations.length===2&&nativeStore.Read().includes('窗口批注')","Concurrent annotation lost");
+      await web.ExecuteScriptAsync("undo()");
+      await Expect(web,"data.memos[0].annotations.length===1&&data.memos[0].annotations[0].text==='外部批注'","Undo removed remote note");
+      Signal("memo_undo");
+      await Expect(web,"data.memos[0].pinned&&document.querySelector('.memo-card time').textContent.includes('置顶')","File watcher missed memo update");
       Signal("passed");
     }
   }

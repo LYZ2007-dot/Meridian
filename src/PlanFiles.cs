@@ -117,6 +117,59 @@ namespace Shiyu {
         return handle;
       }catch{handle.Dispose();throw;}
     }
+    // Private UI state never participates in the plan revision, journal or sync snapshot.
+    internal sealed class LocalConfig {
+      internal string Raw, Profile, SyncOrigin, DamagedBytes;
+      internal string Digest {get{return DamagedBytes??Revision(Raw);}}
+    }
+    static void NoLink(string path){
+      try{
+        if((File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0)throw new InvalidDataException();
+      }catch(FileNotFoundException){}
+    }
+    string PrivatePath(bool view){
+      NoLink(root); NoLink(Pointer);
+      string path=Path.Combine(folder,view?"view-state.json":"ai-config.json");
+      NoLink(path); NoLink(path+".writing");
+      return path;
+    }
+    LocalConfig ReadLocal(string path){
+      NoLink(StatePath);
+      var result=new LocalConfig{Profile=key??"offline",SyncOrigin=ReadState(true).serverUrl};
+      try{result.Raw=ReadShared(path,true);return result;}
+      catch(DecoderFallbackException){}
+      catch(InvalidDataException){}
+      // A truncated or non-UTF8 file is not an empty configuration. Bind a
+      // confirmed repair to the exact bytes. I/O and pointer errors still stop.
+      using(var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read))
+      using(var sha=SHA256.Create()){
+        if(stream.Length>MaxChars*4L)throw new InvalidDataException();
+        result.DamagedBytes=Convert.ToBase64String(sha.ComputeHash(stream));
+      }
+      return result;
+    }
+    internal LocalConfig LocalSnapshot(){
+      using(Lock())return ReadLocal(PrivatePath(false));
+    }
+    internal bool CheckLocal(LocalConfig expected,string replacement=null){
+      using(Lock()){
+        var path=PrivatePath(false);
+        var current=ReadLocal(path);
+        if(expected.Profile!=current.Profile||expected.Raw!=current.Raw||expected.DamagedBytes!=current.DamagedBytes||
+           expected.SyncOrigin!=current.SyncOrigin)return false;
+        if(replacement!=null)Replace(path,replacement,null);
+        return true;
+      }
+    }
+    internal void CheckLocalView(){using(Lock())PrivatePath(true);}
+    internal string ViewPreference(string replacement=null){
+      using(Lock()){
+        var path=PrivatePath(true);
+        if(replacement==null)return ReadShared(path,true);
+        Replace(path,replacement,null);
+        return replacement;
+      }
+    }
     internal string ReadLocked() {
       using(Lock())return Read();
     }
@@ -261,8 +314,9 @@ namespace Shiyu {
       state.generation=Guid.NewGuid().ToString("N");
       Replace(path??StatePath,Json().Serialize(state),null);
     }
-    internal SyncState Configure(bool enabled,string url,string token,bool clear) {
+    internal SyncState Configure(bool enabled,string url,string token,bool clear,bool desktop=false) {
       using(Lock()) {
+        if(desktop&&enabled&&Utf8.GetByteCount(Read())>MaxSyncBytes)throw new SyncLimitExceeded();
         if(clear&&Account)throw new InvalidDataException();
         var state=clear?new SyncState{authMode="none"}:ReadState();
         bool resetBase=clear;
@@ -450,6 +504,29 @@ namespace Shiyu {
       public string rev {get;set;}
       public string error {get;set;}
     }
+    // Property order, indentation and the two optional empty collections are
+    // not edits. Preserve the exact local CAS text and undo file in that case.
+    static bool SameValue(object a,object b){
+      var left=a as Dictionary<string,object>;
+      var right=b as Dictionary<string,object>;
+      if(left!=null&&right!=null)return left.Count==right.Count&&
+        left.All(p=>right.ContainsKey(p.Key)&&SameValue(p.Value,right[p.Key]));
+      var x=a as object[];
+      var y=b as object[];
+      if(x!=null&&y!=null)return x.Length==y.Length&&x.Zip(y,SameValue).All(equal=>equal);
+      return Object.Equals(a,b);
+    }
+    static object Comparable(string text){
+      // DeserializeObject interprets escaped /Date(...)/ as a CLR date. Decode
+      // escaped slashes literally first so user text remains an exact string.
+      var row=Json().DeserializeObject(Regex.Replace(text,@"\\(?:\\|/)",m=>m.Value==@"\/"?"/":m.Value)) as Dictionary<string,object>;
+      if(row==null)throw new InvalidDataException();
+      foreach(var name in new[]{"monthlyGoals","memos"}){
+        object value;
+        if(row.TryGetValue(name,out value)&&value is object[]&&((object[])value).Length==0)row.Remove(name);
+      }
+      return row;
+    }
     // Never hold plan.lock across a request. Compare both local revisions
     // before committing. A torn base/state pair fails closed via baseHash.
     internal bool Finish(SyncResult result,bool forMcp) {
@@ -465,7 +542,11 @@ namespace Shiyu {
             if(!Regex.IsMatch(result.rev,"\\A\"[\\x21\\x23-\\x7e]+\"\\z")||
               String.IsNullOrEmpty(result.plan)||Utf8.GetByteCount(result.plan)>MaxSyncBytes)throw new InvalidDataException();
             string hash=Revision(result.plan);
-            if(before!=result.plan)Replace(file,result.plan,Path.Combine(folder,"plan.previous.json"));
+            if(before!=result.plan&&(before.Length==0||Utf8.GetByteCount(before)>MaxSyncBytes||
+               !SameValue(Comparable(before),Comparable(result.plan)))){
+              Replace(file,result.plan,Path.Combine(folder,"plan.previous.json"));
+              result.revision=hash;
+            }
             if(hash!=state.baseHash)Replace(BasePath,result.plan,null);
             state.baseHash=hash;
             state.remoteRev=result.rev;
@@ -506,8 +587,8 @@ namespace Shiyu {
         if(operation!=null&&(epoch??InitialEpoch)!=Epoch)return false;
         if((operation==null?before:Revision(before))!=expected)return false;
         if(before==text)return true;
-        // Recheck the MCP preflight under the lock in case Configure raced it.
-        if(operation!=null&&text.Length>MaxSyncBytes/3&&Utf8.GetByteCount(text)>MaxSyncBytes&&ReadState().enabled)
+        // Recheck both desktop and MCP preflights under the lock in case Configure raced it.
+        if(text.Length>MaxSyncBytes/3&&Utf8.GetByteCount(text)>MaxSyncBytes&&ReadState().enabled)
           throw new SyncLimitExceeded();
         Replace(file,text,Path.Combine(folder,"plan.previous.json"));
         if(operation!=null) {

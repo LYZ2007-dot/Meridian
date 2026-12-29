@@ -75,7 +75,7 @@ const dir=process.env.SHIYU_TEST||require('node:os').tmpdir();
     assert.deepEqual(data.sessions[0],original.sessions[0]);
     assert.deepEqual(data.sessions[1],{...original.sessions[1],items:[{taskId:peer.id}]});
     assert.equal(await $('.event').count(),2);
-    await page.keyboard.press('Control+z');assert.deepEqual(await read(),original);
+    await page.keyboard.press('Control+z');assert.deepEqual(await read(),P.wire(original));
     await $('.day-list [data-member="'+t.id+'"]').click();
     assert.ok(await $('#extendable').isChecked());
     assert.ok(await $('[data-timed="day"].active').isVisible());

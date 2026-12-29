@@ -1,6 +1,6 @@
 'use strict';
 function download(text){
-  const blob=new Blob([typeof text==='string'?text:JSON.stringify(data,null,2)],{type:'application/json'});
+  const blob=new Blob([typeof text==='string'?text:Planner.serialize(data)],{type:'application/json'});
   const a=document.createElement('a');
   a.href=URL.createObjectURL(blob);
   a.download='Meridian备份-'+dateKey()+'.json';
@@ -72,6 +72,16 @@ function bindCloud(){
   const enabled=$('#cloudEnabled'),url=$('#cloudUrl'),token=$('#cloudToken'),hint=$('#cloudHint');
   async function apply(action){
     const account=cloudState.authMode==='account';
+    if(action==='configure'){
+      try{
+        const text=nativeStore.Read();
+        if(overSync(text)||Planner.planBytes(text?DesktopSync.parse(text):data)>Planner.MAX_SYNC_BYTES){
+          hint.textContent='日程超过 2 MiB，请先精简或继续离线使用。';
+          enabled.checked=cloudState.enabled;
+          return;
+        }
+      }catch{hint.textContent='无法核对本机副本。';enabled.checked=cloudState.enabled;return;}
+    }
     if(action==='configure'&&!enabled.checked){
       hint.textContent='请先开启云同步。';
       return;
@@ -335,7 +345,7 @@ let cloudPromptTimer;
 function promptCloudConflict(){
   clearTimeout(cloudPromptTimer);
   if(!cloudConflict||cloudState.needsLogin||$('#cloudConflict')?.open)return;
-  if(drag||editor.open||manager.open||$('#confirmBox').open||$('#quickForm input')?.value){
+  if(hasViewDraft()||drag||editor.open||manager.open||$('#confirmBox').open||$('#quickForm input')?.value){
     cloudPromptTimer=setTimeout(promptCloudConflict,300);
     return;
   }
@@ -356,7 +366,7 @@ function promptCloudConflict(){
   $('#cloudBackup').onclick=()=>{
     try{
       const current=nativeStore.Read();
-      download(JSON.stringify(current?DesktopSync.parse(current):data,null,2));
+      download(Planner.serialize(current?DesktopSync.parse(current):data));
     }catch{
       $('#cloudBackup').textContent='无法读取此版本，请先更新 Meridian';
     }
@@ -408,6 +418,10 @@ function openSettings(options){
       </div>
     </section>
     ${nativeStore?cloudSection:''}
+    <details id="aiSettings" class="data-box"><summary>AI 洞察接口（可选）</summary>
+      <p>不用填密钥，随心记里可以直接复制提示词、粘贴回复。保存的批注会随计划同步。</p>
+      <div data-ai-settings></div></details>
+    <div id="planCapacity"></div>
     <div class="data-box"><b>本机数据</b><p>${nativeStore?'数据存放在 %LOCALAPPDATA%\\ShiyuPlanner，自动保留上一版。':'数据仅存在当前浏览器中。移动网页文件、更换浏览器或清理浏览数据前请导出备份。不会自动同步到其他设备。'}</p>
     ${saveFailure?'<p class="danger">'+esc(saveFailure)+'</p>':''}
     <div class="backup"><button class="secondary" id="export">${icon('Download',16)}导出备份</button>
@@ -417,6 +431,8 @@ function openSettings(options){
   bindAcademicSettings(el,editorOpen);
   bindAppearanceSettings(el);
   if(nativeStore)bindCloud();
+  DesktopAI.settings($('#aiSettings'));
+  $('#planCapacity').innerHTML=capacity();
   $('#export').onclick=download; $('#import').onclick=()=>$('#importFile').click();
   el.showModal();
   if(editorOpen)$('#academicField',el)?.scrollIntoView({block:'nearest'});
@@ -524,7 +540,7 @@ function bindAppearanceSettings(el){
     if(!change({...data,doneStyle:btn.dataset.doneChoice},''))return;
     for(const other of $$('[data-done-choice]',el))other.setAttribute('aria-pressed',other===btn);
   };
-  for(const select of $$('.pref select',el))select.onchange=()=>{
+  for(const select of $$('.pref select:is(#zoom,#titleSize,#step,#startHour)',el))select.onchange=()=>{
     const at=(scrollArea.scrollTop+14)/data.zoom;
     const val=Number(select.value);
     if(!change({...data,[select.id]:val},'')){select.value=data[select.id];return;}
@@ -540,14 +556,20 @@ $('#importFile').onchange=async e=>{
   try {
     if(file.size>20*1024*1024)throw Error();
     const text=await file.text();
-    const incoming=nativeStore?DesktopSync.parse(text):validate(JSON.parse(text));
+    const incoming=DesktopSync.parse(text);
+    if(cloudState.enabled&&(overSync(text)||Planner.planBytes(incoming)>Planner.MAX_SYNC_BYTES)){
+      confirmAction('备份超过同步上限','请关闭同步后再导入，或先将备份精简至 2 MiB 以内。','知道了',()=>{});
+      return;
+    }
     const extra=incoming.markers?.length?'和 '+incoming.markers.length+' 个时间点':'';
-    confirmAction('恢复备份？','备份中有 '+incoming.tasks.length+' 条事项'+extra+'，将替换当前的 '+data.tasks.length+' 条记录。需要时可点击撤销。','恢复',()=>{
-      $('#settings').close();
-      if(change(incoming,'已恢复备份',true,true))scrollStart();
+    confirmAction('恢复备份？','备份中有 '+planCounts(incoming)+extra+'，共 '+Planner.planBytes(incoming)+' 字节'+'，将替换当前的 '+data.tasks.length+' 条记录。需要时可点击撤销。','恢复',()=>{
+      if(change(incoming,'已恢复备份',true,true)){
+        $('#settings').close();
+        scrollStart();
+      }
     });
   }catch(e){
-    const reason=nativeStore&&e instanceof DesktopSync.Incompatible?e.message:'请选择从 Meridian 导出的有效 JSON 备份文件。你的现有事项未受影响。';
+    const reason=e instanceof DesktopSync.Incompatible?e.message:'请选择从 Meridian 导出的有效 JSON 备份文件。你的现有事项未受影响。';
     confirmAction('无法导入',reason,'知道了',()=>{});
   }
 };

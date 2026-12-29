@@ -46,6 +46,7 @@ if(window.__SHIYU_DESKTOP__){
   for(const btn of $$('[data-window]'))btn.onclick=()=>window.chrome.webview.postMessage(btn.dataset.window);
   window.chrome.webview.addEventListener('message',({data:state})=>{
     if(state?.planChanged){syncDesktop();if(!state.cloudEcho)scheduleCloud(160);return;}
+    if(state?.aiReply||state?.uiReply){DesktopAI.receive(state);return;}
     if(cloudMessage(state))return;
     if(typeof state?.maximized!=='boolean')return;
     controls.classList.toggle('maximized',state.maximized);
@@ -56,10 +57,10 @@ if(window.__SHIYU_DESKTOP__){
 try {
   if(window.__SHIYU_DESKTOP__) nativeStore=window.chrome.webview.hostObjects.sync.planStore;
   raw=nativeStore?nativeStore.Read():localStorage.getItem(storeKey);
-  if(raw)data=nativeStore?DesktopSync.parse(raw):validate(JSON.parse(raw));
+  if(raw)data=DesktopSync.parse(raw);
 } catch(e) {
   readFailed=true;
-  saveFailure=nativeStore&&e instanceof DesktopSync.Incompatible?e.message:'读取失败，已保护原数据。可从备份恢复。';
+  saveFailure=e instanceof DesktopSync.Incompatible?e.message:'读取失败，已保护原数据。可从备份恢复。';
 }
 if(!data) data=initial();
 // The host owns credentials. Only forward CAS headers and the plan body
@@ -67,16 +68,16 @@ if(!data) data=initial();
 let cloudState={enabled:false,authMode:'none'},cloudStatus='未开启',cloudConflict=null;
 let changingProfile=false,cloudRealtime=true;
 function canSwitchProfile(){
-  return !changingProfile&&(!saveFailure||readFailed)&&!drag&&!editor.open&&!manager.open&&!$('#confirmBox').open&&
+  return !hasViewDraft()&&!changingProfile&&(!saveFailure||readFailed)&&!drag&&!editor.open&&!manager.open&&!$('#confirmBox').open&&
     !$('#quickForm input')?.value.trim()&&!cloudConflict&&!$('#cloudConflict')?.open;
 }
 function confirmOfflineCopy(text,username,digest){
-  if(!canSwitchProfile()||new TextEncoder().encode(text).length>2097152)return false;
+  if(!canSwitchProfile()||overSync(text))return false;
   try{
     const offline=DesktopSync.parse(text);
-    if(new TextEncoder().encode(JSON.stringify(offline)).length>2097152)return false;
+    if(Planner.planBytes(offline)>Planner.MAX_SYNC_BYTES)return false;
     return window.confirm('将这台设备的离线日程复制到「'+username+'」？\n\n'+
-      '离线日程包含 '+offline.tasks.length+' 条事项，摘要 '+digest+'。原文件会保留，开启同步后副本可能上传。');
+      '离线日程包含 '+planCounts(offline)+'，摘要 '+digest+'。原文件会保留，开启同步后副本可能上传。');
   }catch{return false;}
 }
 function profileReady(notice){
@@ -129,6 +130,7 @@ function cloudMessage(state){
     showCloudStatus(cloudStatus);
   }else if(state?.cloudChanging){
     changingProfile=true;
+    disposeViews();
     cloudEpoch++;
     clearTimeout(cloudTimer);
     clearTimeout(desktopTimer);
@@ -157,10 +159,12 @@ async function chooseCloud(snapshot,choice,conflict){
   if(snapshot.revision!==conflict.revision)return null;
   const mine=choice==='local';
   const local=mine?(snapshot.local===''?initial():DesktopSync.parse(snapshot.local)):null;
+  const tooLarge={code:'HTTP',httpStatus:413};
+  if(mine&&(overSync(snapshot.local)||Planner.planBytes(local)>Planner.MAX_SYNC_BYTES))return tooLarge;
   // An explicit overwrite applies to exactly the version the user saw.
   // A newer edit on either side must go through conflict detection again.
   const response=await cloudRequest(snapshot,mine?{
-    body:JSON.stringify(local),
+    body:Planner.serialize(local),
     headers:conflict.remoteRev?{'If-Match':conflict.remoteRev}:{'If-None-Match':'*'}
   }:{});
   if([409,404].includes(response.status))return null;
@@ -168,7 +172,10 @@ async function chooseCloud(snapshot,choice,conflict){
   const rev=response.headers.get('ETag');
   if(!/^"[\x21\x23-\x7e]+"$/.test(rev||''))return {code:'InvalidResponse'};
   if(!mine&&rev!==conflict.remoteRev)return null;
-  return {ok:true,rev,plan:mine?local:DesktopSync.parse(await response.text())};
+  const text=mine?'':await response.text();
+  if(overSync(text))return tooLarge;
+  const plan=mine?local:DesktopSync.parse(text);
+  return Planner.planBytes(plan)>Planner.MAX_SYNC_BYTES?tooLarge:{ok:true,rev,plan};
 }
 async function syncCloud(choice){
   if(changingProfile||cloudState.needsLogin||cloudState.authFailed||!cloudState.enabled)return;
@@ -188,7 +195,7 @@ async function syncCloud(choice){
     let result;
     try{
       result=choice?await chooseCloud(snapshot,choice,conflict):await client.sync({
-        base:baseline?JSON.parse(baseline):null,baseRev:remoteRev,local:local?JSON.parse(local):initial()
+        base:baseline?DesktopSync.parse(baseline):null,baseRev:remoteRev,local:local?DesktopSync.parse(local):initial()
       });
     }catch(e){
       if(!(e instanceof SyntaxError||e instanceof DesktopSync.Incompatible))throw e;
@@ -200,7 +207,7 @@ async function syncCloud(choice){
     const error=result.ok?null:['Conflict','Incompatible','InvalidState'].includes(result.code)?result.code:
       result.code==='InvalidResponse'?'InvalidState':result.httpStatus===413?'TooLarge':'Offline';
     const reply=await cloudCall('finish',{result:{generation,profileEpoch:snapshot.profileEpoch,revision,error,rev:result.rev,
-      plan:result.ok&&result.rev?JSON.stringify(result.plan):null}});
+      plan:result.ok&&result.rev?Planner.serialize(result.plan):null}});
     if(epoch!==cloudEpoch)return;
     if(!reply.saved){cloudPending=true;return;}
     if(!error){
@@ -230,6 +237,9 @@ function saveState() {
   el.classList.toggle('danger',!!saveFailure);
   el.innerHTML=icon(saveFailure?'TriangleAlert':'CircleCheck',15)+(readFailed?'读取失败 · 查看原因':saveFailure?'未保存 · 查看原因':'已保存在本机');
   el.title=saveFailure||'设置与数据备份';
+  $('#viewSave').innerHTML=el.innerHTML;
+  $('#viewSave').title=el.title;
+  $('#viewSave').classList.toggle('danger',!!saveFailure);
 }
 function remember(snapshot,external=false){
   undoLog.push({snapshot,external});
@@ -237,19 +247,20 @@ function remember(snapshot,external=false){
 }
 let desktopTimer;
 function syncDesktop(){
-  if(!nativeStore)return;
+  if(changingProfile)return;
   clearTimeout(desktopTimer);
   // Forms and a drag keep references to the plan they opened on. Commit
   // against that version if saved, or load the latest file after dismissal.
   const quick=$('#quickForm input');
-  if(drag||editor.open||manager.open||$('#settings').open||$('#confirmBox').open||(quick?.value&&quick===document.activeElement)){
+  if(hasViewDraft()||drag||editor.open||manager.open||$('#settings').open||$('#confirmBox').open||(quick?.value&&quick===document.activeElement)){
     desktopTimer=setTimeout(syncDesktop,250);
     return;
   }
   let text;
   try {
-    text=nativeStore.Read();
+    text=nativeStore?nativeStore.Read():localStorage.getItem(storeKey);
     if(text===lastSaved&&!readFailed)return;
+    if(!text)throw Error();
     const next=DesktopSync.parse(text);
     if(quick?.value&&!next.groups.some(g=>g.id===openGroup)){
       desktopTimer=setTimeout(syncDesktop,500);
@@ -271,34 +282,46 @@ function syncDesktop(){
   render();
   toast('已同步其他应用的更改',!!undoLog.length);
 }
+const browserStore={
+  Read:()=>localStorage.getItem(storeKey),
+  CompareWrite(expected,text){
+    if(this.Read()!==expected)return false;
+    localStorage.setItem(storeKey,text);
+    return true;
+  }
+};
 function save(next=data,replace=false) {
   try {
     if(readFailed&&!replace)throw Error();
-    const result=nativeStore?DesktopSync.commit(nativeStore,lastSaved,next,replace):{text:JSON.stringify(next),next};
-    if(!nativeStore)localStorage.setItem(storeKey,result.text);
+    const result=DesktopSync.commit(nativeStore||browserStore,lastSaved,next,replace,{syncEnabled:cloudState.enabled});
     lastSaved=result.text;
     readFailed=false;saveFailure='';saveState();
     return result;
   } catch(e) {
-    const conflict=nativeStore&&e instanceof DesktopSync.Conflict;
+    const conflict=e instanceof DesktopSync.Conflict;
     if(conflict)syncDesktop();
+    else if(e instanceof DesktopSync.TooLarge)saveFailure=e.bytes+' 字节。'+e.message;
     else if(e instanceof DesktopSync.Incompatible)saveFailure=e.message;
+    else if(nativeStore&&Planner.planBytes(next)>Planner.MAX_SYNC_BYTES){
+      saveFailure=Planner.planBytes(next)+' 字节，超过同步上限。请精简或关闭同步后重试。';
+      cloudCall('status').then(state=>{cloudState=state;showCloudStatus(cloudStatus,true);}).catch(()=>{});
+    }
     else if(!readFailed)saveFailure='本机保存失败，请检查磁盘空间或存储权限后重试。';
     saveState();
     const message=conflict?e.message:saveFailure;
-    if(nativeStore&&(editor.open||manager.open)){
+    if(editor.open||manager.open){
       const box=confirmAction('本次修改尚未保存',message+' 草稿仍在，可以返回编辑或复制内容。','放弃草稿并刷新',()=>{
         editor.close();manager.close();syncDesktop();
       });
       $('.secondary',box).textContent='返回编辑';
-    }else toast(message,false,7000);
+    }else viewError(message);
     return null;
   }
 }
 function change(newData, message, undoable=true, replace=false) {
   try { newData=validate(newData); } catch(e){ toast(e.message);return false; }
   const saved=save(newData,replace);
-  if(nativeStore&&!saved)return false;
+  if(!saved)return false;
   const disk=saved?.disk;
   if(undoable) {
     // Local undo must restore the external edits we merged, never the stale
@@ -309,7 +332,8 @@ function change(newData, message, undoable=true, replace=false) {
     if(disk&&!DesktopSync.same(newData,saved.next))undoLog.at(-1).external=true;
     else undoLog.pop();
   }
-  data=saved?.next||newData;
+  data=saved.next;
+  if($('#settings').open)$('#planCapacity').innerHTML=capacity();
   // Saving another preference can merge an external calendar even while
   // syncDesktop is deferred. Retire its old row indices without discarding drafts.
   if(disk&&$('#settings').open&&!DesktopSync.same(newData.academicCalendar,data.academicCalendar)){
@@ -535,11 +559,8 @@ const titleObserver=new ResizeObserver(entries=>{
 function timeGrid(){
   hidePeek();
   titleObserver.disconnect();
-  document.documentElement.dataset.theme=data.theme;
-  document.documentElement.dataset.doneStyle=doneStyle(data);
   const h=data.zoom;
   grid.style.setProperty('--hour',h+'px');
-  document.documentElement.style.setProperty('--title-size',data.titleSize+'px');
   grid.style.setProperty('--title-line',titleLine()+'px');
   const start=dayCount===7?monday(weekDay):weekDay;
   days=Array.from({length:dayCount},(_,i)=>shift(start,i));
@@ -784,11 +805,79 @@ function showNow(){
   const now=nowKey(),minutes=columnOffset(now);
   col.insertAdjacentHTML('beforeend',`<div id="now" style="top:${minutes*data.zoom/60}px" title="现在 ${clock(now)}"></div>`);
 }
+const viewKey='meridian.view.v21', viewNames=['week','month','memos'];
+let mainView='week',monthMetric='minutes',weekScroll=null;
+function restoreView(){
+  try{
+    const pref=nativeStore?window.__MERIDIAN_VIEW__:JSON.parse(localStorage.getItem(viewKey));
+    if(pref&&Object.keys(pref).length===2&&viewNames.includes(pref.view)&&['minutes','completion','off'].includes(pref.metric)){
+      mainView=pref.view;
+      monthMetric=pref.metric;
+    }
+  }catch{}
+}
+function persistView(){
+  const pref={view:mainView,metric:monthMetric};
+  if(nativeStore)DesktopAI.ui('saveView',pref).catch(()=>{});
+  else try{localStorage.setItem(viewKey,JSON.stringify(pref));}catch{}
+}
+function hasViewDraft(){
+  return !!($('.mv-dialog[open]')||DesktopMonth.dragging()||DesktopMonth.hasDraft()||DesktopMemos.hasDraft()||DesktopAI.hasDraft());
+}
+function disposeViews(){
+  DesktopAI.dispose();
+  DesktopMemos.reset();
+  DesktopMonth.reset();
+  for(const dialog of $$('.mv-dialog'))dialog.remove();
+}
+function setMainView(view,{date,focus}={}){
+  if(!viewNames.includes(view)||drag||DesktopMonth.dragging()||$('dialog[open]'))return;
+  if(mainView==='week'&&view!=='week')weekScroll=[scrollArea.scrollTop,scrollArea.scrollLeft,$('#inbox').scrollTop];
+  $('#picker').hidden=true;
+  hidePeek();
+  mainView=view;
+  renderActive(date);
+  persistView();
+  if(view==='week'&&date){
+    const col=$('.column[data-day="'+date+'"]');
+    if(col){
+      col.tabIndex=-1;
+      col.focus({preventScroll:true});
+      const left=col.getBoundingClientRect().left-scrollArea.getBoundingClientRect().left;
+      if(left<0||left+col.offsetWidth>scrollArea.clientWidth)scrollArea.scrollLeft+=left;
+      col.classList.add('mv-day-focus');
+      setTimeout(()=>col.classList.remove('mv-day-focus'),1600);
+    }
+  }else if(focus)$('#mainViews [aria-pressed=true]').focus();
+}
+function renderActive(date){
+  const week=mainView==='week';
+  $('#app').dataset.view=mainView;
+  for(const [selector,view] of [['#sidebar','week'],['#calendar','week'],['#monthView','month'],['#memoView','memos']]){
+    const el=$(selector);
+    el.inert=el.hidden=view!==mainView;
+  }
+  for(const btn of $$('#mainViews button'))btn.setAttribute('aria-pressed',btn.dataset.mainView===mainView);
+  for(const el of $$('#collapse,#expand,.date-cluster,.nav,#newMarker,#views,#newTask'))el.hidden=!week;
+  $('#viewSave').hidden=$('#viewSettings').hidden=week;
+  $('#undo').disabled=!undoLog.length;
+  if(week){
+    renderSide();
+    if(date)jump(date,dayCount);else timeGrid();
+    if(weekScroll){
+      [scrollArea.scrollTop,scrollArea.scrollLeft,$('#inbox').scrollTop]=weekScroll;
+      weekScroll=null;
+    }
+  }else if(mainView==='month')DesktopMonth.render();
+  else DesktopMemos.render();
+}
 function render(){
   indexSessions();
-  renderSide();
-  timeGrid();
-  if(library.open) renderLibrary();
+  document.documentElement.dataset.theme=data.theme;
+  document.documentElement.dataset.doneStyle=doneStyle(data);
+  document.documentElement.style.setProperty('--title-size',data.titleSize+'px');
+  renderActive();
+  if(library.open)renderLibrary();
 }
 function jump(date,n=dayCount,at){
   if(!validDate(date)) return;

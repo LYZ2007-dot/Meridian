@@ -163,6 +163,7 @@ function taskEditorHTML({task,t,source,linked,progress,initialOutcome,a,b,initEx
         ${Object.entries(marks).map(([key,label])=>`<label><input type="radio" name="outcome" value="${key}" ${initialOutcome===key?'checked':''}><span>${icon(markIcons[key],15)}${label}</span></label>`).join('')}
       </div>
     </div>
+    <div data-mv-size></div>
     <div class="actions">
       ${task?`<button type="button" class="icon-btn danger" title="${linked?'取消本次安排或删除整个事项':'删除事项'}" id="delete">${icon('Trash2')}</button>`:''}
       <button type="button" id="saveAndContinue" hidden>保存并续排</button>
@@ -273,6 +274,8 @@ function bindEditorSchedule({t,source,sourceItem,a,initMode},form){
 function bindEditorActions({task,t,source,sourceItem,linked},form,fields){
   const {readTask,readRange,extending,undatedHours,isScheduled}=fields;
   const note=$('#taskProgress');
+  watchCapacity(form,()=>Planner.validate(Planner.arrangeTask(data,readTask(),source,readRange(),extending(),
+    note.value,extending()?form.elements.outcome.value:undefined)));
   $('#newSession').onclick=()=>{
     const title=$('#titleField');
     title.required=!!task;
@@ -479,4 +482,82 @@ function renderLibrary(){
     ${t.done?'<span class="done-badge">已完成</span>':t.incomplete?'<span class="incomplete-badge">没完成</span>':''}
     ${locate(t)}
     </article>`).join('')||'<p class="empty-results">没有符合条件的事项</p>';
+}
+
+
+const overSync=text=>new TextEncoder().encode(text).length>Planner.MAX_SYNC_BYTES;
+const planCounts=plan=>`${plan.tasks.length} 条事项、${plan.monthlyGoals.length} 条月计划、${plan.memos.length} 条随心记和 ${plan.memos.reduce((n,m)=>n+m.annotations.length,0)} 条批注`;
+function capacity(plan=data){
+  const n=Planner.planBytes(plan),percent=n*100/Planner.MAX_SYNC_BYTES;
+  const warning=percent>=95?'danger':percent>=80?'warning':'';
+  return `<small class="mv-capacity ${warning}">${plan===data?'当前':'预计'} ${n.toLocaleString()} 字节 · 同步容量 ${percent.toFixed(1)}% ${n>20971520?'超过跨端导入上限':percent>100?'超过 2 MiB，仅可离线保存':percent>=95?'即将用尽，请先备份精简':percent>=80?'容量紧张':''}</small>`;
+}
+// Delay the full UTF-8 calculation until typing pauses. Actual writes always recheck.
+function watchCapacity(root,project){
+  let timer;
+  const out=$('[data-mv-size]',root);
+  out.innerHTML=capacity();
+  const update=()=>{
+    clearTimeout(timer);
+    timer=setTimeout(()=>{
+      if(!out.isConnected)return;
+      try{out.innerHTML=capacity(project());}catch{out.innerHTML=capacity();}
+    },320);
+  };
+  root.addEventListener('input',update);
+  return update;
+}
+function viewError(message){
+  const out=$$('dialog[open] [data-mv-error]').at(-1);
+  if(!out){toast(message,false,7000);return;}
+  out.textContent=message;
+  out.scrollIntoView({block:'nearest'});
+}
+function mvDialog(title,content,kind=''){
+  const box=document.createElement('dialog'),origin=document.activeElement;
+  box.className='mv-dialog '+kind;
+  box.setAttribute('aria-label',title);
+  box.innerHTML=titleBar(esc(title))+content+'<div class="danger" role="alert" data-mv-error></div>';
+  document.body.append(box);
+  box.onclose=()=>{
+    box.remove();
+    if(origin?.isConnected&&!origin.closest('[hidden]'))origin.focus({preventScroll:true});
+  };
+  box.showModal();
+  return box;
+}
+function mvSave(project,message){
+  try{return change(project(),message);}
+  catch(e){viewError(e.message);return false;}
+}
+let lastConversion;
+function convertRecord(source,when,month){
+  const kind=month?'月计划':'事项';
+  const key=kind+(source.goalId||source.memoId);
+  if(lastConversion?.key===key&&performance.now()-lastConversion.time<600)return;
+  let result;
+  const saved=mvSave(()=>{
+    result=month?Planner.makeMonthlyGoal(data,source.memoId,month):Planner.makeTask(data,source,when);
+    return result.plan;
+  },'已生成独立'+kind);
+  if(!saved)return false;
+  lastConversion={key,time:performance.now()};
+  const go=document.createElement('button');
+  go.textContent='查看'+kind;
+  go.onclick=()=>{
+    $('#toast').hidden=true;
+    if(month){setMainView('month');DesktopMonth.openGoal(result.goal.id);}
+    else{setMainView('week');openEditor(byId(result.task.id));}
+  };
+  $('#toast').append(go);
+  return true;
+}
+
+function viewCurrent(base){
+  try{if(lastSaved===base&&(nativeStore||browserStore).Read()===base)return true;}catch{}
+  viewError('内容已更新，请重新核对。');
+  return false;
+}
+function heatLegend(title){
+  return `<span class="mv-legend" title="${title}" aria-label="${title}">少${[0,1,2,3,4].map(i=>'<i class="heat-'+i+'"></i>').join('')}多</span>`;
 }

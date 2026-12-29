@@ -376,7 +376,7 @@ document.addEventListener('click',e=>{
   else if(d.dueDay)openLibrary(d.dueDay);
   else if(d.locateDeadline){
     const at=deadlineAt(byId(d.locateDeadline).deadline);
-    library.close();if(mobile.matches)toggleSide(false);
+    library.close();if(mainView!=='week')setMainView('week');if(mobile.matches)toggleSide(false);
     jump(columnDate(at),dayCount,columnOffset(at));
   }
   else if(d.quick!=null) toggleQuick(+d.quick);
@@ -392,7 +392,7 @@ document.addEventListener('click',e=>{
   else if(d.jump)jump(d.jump,dayCount===1?7:1);
   else if(d.locate){
     const task=slotFor(byId(d.locate));
-    library.close(); if(mobile.matches)toggleSide(false);
+    library.close();if(mainView!=='week')setMainView('week');if(mobile.matches)toggleSide(false);
     if(task.items){showSlot(task);return;}
     jump(columnDate(task.start),dayCount,columnOffset(task.start));
     const card=$('.event[data-id="'+task.id+'"]');
@@ -401,13 +401,19 @@ document.addEventListener('click',e=>{
   }
 });
 document.addEventListener('keydown',e=>{
-  if(e.isComposing||e.keyCode===229)return;
+  if(e.defaultPrevented||e.isComposing||e.keyCode===229)return;
   if(e.key==='Escape'){cancelDrag();$('#picker').hidden=true;return;}
-  if($('dialog[open]')||e.target.closest('input,textarea,select'))return;
+  if(drag||DesktopMonth.dragging()||$('dialog[open]')||e.target.isContentEditable||e.target.closest('input,textarea,select'))return;
   const key=e.key.toLowerCase();
   const modifier=e.ctrlKey||e.metaKey;
   if(modifier&&key==='z'){e.preventDefault();undo();}
   else if(modifier&&key==='k'){e.preventDefault();openLibrary();}
+  else if(e.altKey&&!modifier&&!e.shiftKey&&/^[123]$/.test(key)){
+    e.preventDefault();setMainView(viewNames[Number(key)-1],{focus:true});
+  }
+  else if(mainView!=='week'){
+    if(mainView==='month'&&!modifier&&!e.altKey)DesktopMonth.keys(e);
+  }
   else if(!modifier&&!e.altKey&&key==='n'){e.preventDefault();openEditor();}
   else if(!modifier&&!e.altKey&&key==='m'){e.preventDefault();openMarkerEditor(null,null,true);}
   else if(key==='enter'&&e.target.dataset.id)editCard(e.target);
@@ -462,40 +468,56 @@ $('#picker').onclick=e=>{
   }else if(b.dataset.date)jump(b.dataset.date);
 };
 function refreshClock(){
-  if(drag)return;
+  if(drag||DesktopMonth.dragging())return;
   const now=nowKey();
   if(now===currentMin)return;
   const newDay=columnDate(now)!==prevToday;
   const deadlinesChanged=now.slice(0,10)!==currentMin.slice(0,10)||
     data.tasks.some(t=>t.deadline&&deadlineState(t,currentMin)!==deadlineState(t,now));
   currentMin=now;prevToday=columnDate(now);
+  if(mainView!=='week'){
+    if(newDay&&mainView==='month')DesktopMonth.render();
+    if(deadlinesChanged&&mainView==='memos')DesktopMemos.refreshStats();
+    return;
+  }
   if(newDay||deadlinesChanged)timeGrid();else showNow();
   if(!$('#quickForm input')?.value)renderSide();
   if(library.open&&deadlinesChanged)renderLibrary();
 }
 window.addEventListener('resize',()=>{
   $('#picker').hidden=true;
-  alignDayColumns();
+  if(mainView==='week')alignDayColumns();
 });
 window.addEventListener('storage',e=>{
-  if(nativeStore||e.key!==storeKey||!e.newValue||e.newValue===lastSaved)return;
-  try {
-    const next=validate(JSON.parse(e.newValue));
-    if(editor.open)editor.close();
-    if(manager.open)manager.close();
-    cancelDrag();undoLog=[];data=next;lastSaved=e.newValue;render();
-    toast('已更新其他窗口保存的事项');
-  }catch{}
+  if(nativeStore||e.key!==storeKey||e.newValue===lastSaved)return;
+  if(hasViewDraft()||editor.open||manager.open)viewError('其他窗口已更新。保存时会尝试合并，冲突时请复制草稿。');
+  syncDesktop();
 });
 window.addEventListener('beforeunload',e=>{
   if($('#quickForm input')?.value.trim())$('#quickForm').requestSubmit();
-  if(saveFailure) {e.preventDefault();e.returnValue='';}
+  if(saveFailure||hasViewDraft()||editor.open||manager.open){e.preventDefault();e.returnValue='';}
 });
-// Persist the validated shape once when opening an older plan.
+window.addEventListener('pagehide',()=>DesktopAI.dispose());
+for(const b of $$('#mainViews button'))b.onclick=()=>setMainView(b.dataset.mainView);
+$('#viewSave').onclick=$('#viewSettings').onclick=()=>openSettings();
+// A change in whitespace, property order or explicit empty collections alone
+// must not rotate a backup, revision or baseline.
+function needsMigration(){
+  if(!raw)return true;
+  if(raw===Planner.serialize(data))return false;
+  const old=JSON.parse(raw.replace(/^\uFEFF/,''));
+  const canonical=v=>JSON.stringify(v,(_,row)=>row&&typeof row==='object'&&!Array.isArray(row)?
+    Object.fromEntries(Object.keys(row).sort().map(k=>[k,row[k]])):row);
+  return canonical(Planner.wire(old))!==canonical(Planner.wire(data));
+}
 lastSaved=raw;
-if(!readFailed && raw!==JSON.stringify(data))data=save()?.next||data;
+if(!readFailed&&needsMigration())data=save()?.next||data;
 else saveState();
-render();scrollStart();
+restoreView();
+render();
+if(mainView==='week')scrollStart();
+else weekScroll=[Math.max(0,scrollMinute(data.startHour)*data.zoom/60-14),0,0];
+window.__MERIDIAN_READY__=true;
 setInterval(refreshClock,15000);
 window.addEventListener('focus',refreshClock);
 if(nativeStore)window.addEventListener('focus',syncDesktop);
