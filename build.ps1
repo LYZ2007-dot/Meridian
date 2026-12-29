@@ -1,5 +1,28 @@
-param([switch]$Verify)
+﻿param([switch]$Verify, [switch]$WriterOnly)
 $ErrorActionPreference = 'Stop'
+$compiler=Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+$exe=Join-Path $PSScriptRoot 'Meridian.exe'
+$writer=Join-Path $PSScriptRoot 'mcp\PlanWriter.exe'
+
+function Assert-OutputAvailable([string]$FilePath) {
+  $processName=[IO.Path]::GetFileNameWithoutExtension($FilePath)
+  foreach($process in (Get-Process -Name $processName -ErrorAction SilentlyContinue)){
+    if($process.Path -eq $FilePath){
+      throw "无法覆盖 $FilePath（PID $($process.Id)）。请先关闭该窗口或等待进程退出后再编译。"
+    }
+  }
+}
+
+function Build-PlanWriter {
+  & $compiler /nologo /optimize+ /codepage:65001 /target:exe /platform:x64 /reference:System.Net.Http.dll /reference:System.Security.dll /reference:System.Web.Extensions.dll "/out:$writer" "$PSScriptRoot\src\PlanFiles.cs" "$PSScriptRoot\mcp\PlanWriter.cs"
+  if($LASTEXITCODE){throw 'MCP writer compilation failed'}
+}
+
+if($WriterOnly -and $Verify){throw 'Choose either -WriterOnly or -Verify'}
+if(!$Verify -and !$WriterOnly){Assert-OutputAvailable $exe}
+Assert-OutputAvailable $writer
+if($WriterOnly){Build-PlanWriter; return}
+
 $cache=Join-Path ([IO.Path]::GetTempPath()) 'ShiyuPlanner-build-1218'
 $version='1.0.3537.50'
 $zip=Join-Path $cache "webview-$version.zip"
@@ -14,13 +37,11 @@ $lib=Join-Path $sdk 'lib\net462'
 $core=Join-Path $lib 'Microsoft.Web.WebView2.Core.dll'
 $forms=Join-Path $lib 'Microsoft.Web.WebView2.WinForms.dll'
 $loader=Join-Path $sdk 'runtimes\win-x64\native\WebView2Loader.dll'
-$compiler=Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 Push-Location -LiteralPath $PSScriptRoot
 try{
   node build.js
   if($LASTEXITCODE){throw 'Build failed'}
   $name='Meridian'
-  $exe=Join-Path $PSScriptRoot "$name.exe"
   $files=@("src\Windows.cs","src\PlanFiles.cs")
   if($Verify){
     $exe=Join-Path $cache 'verify.exe'
@@ -33,8 +54,7 @@ try{
     "/resource:$name.html,planner.html",'/resource:src\LICENSE-WebView2.txt,LICENSE-WebView2.txt')
   & $compiler @options @files
   if($LASTEXITCODE){throw 'C# compilation failed'}
-  & $compiler /nologo /optimize+ /codepage:65001 /target:exe /platform:x64 /reference:System.Net.Http.dll /reference:System.Security.dll /reference:System.Web.Extensions.dll /out:mcp\PlanWriter.exe src\PlanFiles.cs mcp\PlanWriter.cs
-  if($LASTEXITCODE){throw 'MCP writer compilation failed'}
+  Build-PlanWriter
   if($Verify){
     $report=Join-Path $cache 'verify.txt'
     $runId=[Guid]::NewGuid().ToString('N')

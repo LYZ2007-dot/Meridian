@@ -12,8 +12,10 @@ const {execFile} = require('node:child_process');
 const {once} = require('node:events');
 const {promisify} = require('node:util');
 
+const readOnly = process.argv.includes('--read-only');
 function museBinary() {
-  if (process.argv[2]) return fs.realpathSync(process.argv[2]);
+  const binary = process.argv.slice(2).find(arg=>arg!=='--read-only');
+  if (binary) return fs.realpathSync(binary);
   // Avoid triggering the auto-updating muse.cmd launcher.
   const dir = path.join(process.env.LOCALAPPDATA,'Programs','muse');
   const version = fs.readFileSync(path.join(dir,'.muse-version'),'utf8').trim();
@@ -49,7 +51,7 @@ function sandbox(root,runId) {
 
 const model = 'muse-mock';
 const title = 'Muse调用验证';
-const calls = [['create_task',{title}],['list_tasks',{query:title}]];
+const calls = readOnly ? [['list_tasks',{}]] : [['create_task',{title}],['list_tasks',{query:title}]];
 function reply(res,step) {
   const fn = calls[step];
   const item = fn
@@ -70,7 +72,7 @@ function reply(res,step) {
   res.end();
 }
 
-test('Muse discovers the Windows MCP tools and writes then reads an isolated task',async t=>{
+test('Muse discovers the Windows MCP tools and '+(readOnly?'queries an empty profile':'writes then reads an isolated task'),async t=>{
   const exe = museBinary(), runId = randomUUID().replaceAll('-','');
   const temp = fs.realpathSync(os.tmpdir());
   const root = fs.mkdtempSync(path.join(temp,'zhaomu-muse-'));
@@ -100,7 +102,9 @@ test('Muse discovers the Windows MCP tools and writes then reads an isolated tas
       } else {
         const output = input.find(i=>i.type==='function_call_output' && i.call_id==='call_'+(step-1));
         const value = JSON.parse(output.output);
-        if (step===1) {
+        if (readOnly) {
+          assert.equal(value.total,0);
+        } else if (step===1) {
           assert.equal(value.changed,true);
           assert.equal(value.task.title,title);
           assert.ok(value.task.id && value.revision);
@@ -122,7 +126,7 @@ test('Muse discovers the Windows MCP tools and writes then reads an isolated tas
   try {
     api.listen(0,'127.0.0.1');
     await once(api,'listening');
-    // The headless test can only receive the two fixed requests above. Its
+    // The headless test can only receive the fixed requests above. Its
     // approval flags apply to this process, never to the user's Muse settings.
     const args = ['exec','--provider','meta','--model',model,'--api-key-stdin',
       '--base-url','http://127.0.0.1:'+api.address().port+'/v1','--max-model-steps','4',
@@ -133,9 +137,10 @@ test('Muse discovers the Windows MCP tools and writes then reads an isolated tas
     run.child.stdin.end('local-probe-only\n');
     await run;
     if (failure) throw failure;
-    assert.equal(step,3);
+    assert.equal(step,calls.length+1);
     const file = path.join(env.TEMP,'ShiyuPlanner-build-1218','verify-'+runId,'plan.json');
-    assert.equal(JSON.parse(fs.readFileSync(file,'utf8')).tasks[0].id,created.task.id);
+    if (readOnly) assert.equal(fs.existsSync(file),false);
+    else assert.equal(JSON.parse(fs.readFileSync(file,'utf8')).tasks[0].id,created.task.id);
   } finally {
     api.close();
     api.closeAllConnections();

@@ -43,7 +43,7 @@ async function main(){
     await todo.locator('[data-tab=tasks]').click();
     await editor.getByText('写课程论文',{exact:true}).click();
     await editor.locator('#deadlineTime').waitFor();
-    await page.screenshot({path:path.resolve(__dirname,'../iPhone界面预览.png')});
+    await page.screenshot({path:path.resolve(process.env.SHIYU_TEST||path.dirname(__dirname),'iPhone界面预览.png')});
   }finally{await browser.close();}
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

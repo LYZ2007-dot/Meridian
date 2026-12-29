@@ -15,6 +15,9 @@ Meridian（原名「朝暮」）帮助用户随手记下容易忘的事，再自
 
 ## 从哪里改，如何验证
 
+- Windows 下运行 `node tests/run-all.cjs`（默认 `--fast`）编译测试用 PlanWriter 并运行全部 Node 单测。`--ui` 重建双端网页并运行 Playwright，`--desktop` 验证原生集成，`--muse` 用隔离配置只读探测，`--full` 依次运行以上四组。依赖与截图目录见 README。
+- 发版以 `mcp/package.json` 的版本号为准。重建双端网页后运行 `node --test tests/version-sync.test.cjs` 核对锁文件、Windows、Xcode、文档和网页元数据。
+
 - 共用数据模型在 `src/model.js`。改字段或读写逻辑时兼顾旧计划、Windows、iPhone 和 Muse，使用测试数据验证，保护用户真实计划和未保存的编辑。模型测试用 `node --test tests/model.test.js`。
 - 桌面界面在 `src/`，拖动看 `interactions.js`，并列和续排看 `sessions.js` 与 `sessions.css`。先用 `node build.js` 生成 `Meridian.html`，再按改动选跑 `node tests/occurrences.js`、`node tests/continuation.js`、`node tests/parallel.js` 等。避免直接修改生成文件。
 - Windows 外壳和存储见 `src/Windows.cs`、`src/PlanFiles.cs`。`.\build.ps1` 构建桌面版 `Meridian.exe`。`.\build.ps1 -Verify` 运行验证，也会重新生成网页和 `mcp/PlanWriter.exe`。为兼容既有日程，本地数据目录保持 `%LOCALAPPDATA%\ShiyuPlanner`。

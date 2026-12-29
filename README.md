@@ -101,17 +101,18 @@ node build-ios.js   # 更新 ios/Zhaomu/Web，供 PWA 和 Xcode 共用
 .\build.ps1         # 生成 Meridian.exe、Meridian.html 和 mcp\PlanWriter.exe
 ```
 
-在 Windows 上完成上述构建后，可用隔离测试数据运行回归测试。先安装 MCP 依赖，再执行测试。`-Verify` 会构建桌面同步测试所需的验证程序。
+在 Windows x64 上用隔离数据运行回归测试。默认模式只编译 MCP 写入器，运行全部 Node 单测。`tests/version-sync.test.cjs` 以 `mcp/package.json` 为准，核对锁文件、Windows 程序集和清单、Xcode、两份 README 及双端网页的版本号。
 
 ```powershell
 npm.cmd ci --prefix mcp --ignore-scripts
-node --test tests/model.test.js tests/desktop-sync.test.cjs tests/mcp-tools.test.cjs tests/mcp-server.test.cjs tests/festivals.test.js tests/academic-weeks.test.js tests/cloud-sync.test.cjs
-.\build.ps1 -Verify
-node tests/cloud-sync-desktop.cjs
-node tests/mcp-desktop.cjs
-node tests/cloud-sync-mobile.js  # 需 Playwright 和 Edge，先运行 node build-ios.js
-node tests/muse-probe.cjs        # 需已安装 Muse CLI
+node tests/run-all.cjs            # 等同于 --fast
+node tests/run-all.cjs --ui       # 重建双端网页，运行 Playwright（Edge 与 WebKit）
+node tests/run-all.cjs --desktop  # build.ps1 -Verify、云同步和 MCP 桌面集成
+node tests/run-all.cjs --muse     # 使用真实 Muse CLI 和回环服务，只读查询隔离计划
+node tests/run-all.cjs --full     # 按上述顺序运行全部测试
 ```
+
+UI 测试需要安装 Microsoft Edge、Playwright 和对应的 WebKit（`npx.cmd playwright install webkit`）。截图默认写入新建的临时目录，也可用 `SHIYU_TEST` 指定。子工作树可用 `NODE_PATH` 指向已有的 `node_modules`，测试入口还会只读查找 Git 主工作树及其 `mcp` 子目录中的依赖。
 
 ## 更多文档
 
