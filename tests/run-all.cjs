@@ -31,6 +31,10 @@ function modulePath(){
 
 const env = {...process.env,NODE_PATH:modulePath()};
 const files = fs.readdirSync(__dirname).sort();
+const dualEngine = new Set([
+  'mobile.js','cloud-sync-mobile.js','mobile-preview.js','mobile-roundtrip.js',
+  'multiview-mobile.js','ai-mobile.js','v21-roundtrip.js','settings-version.js'
+]);
 const results = [];
 const started = performance.now();
 function run(label,args,command=process.execPath,extra={}){
@@ -64,11 +68,12 @@ function ui(){
   fs.mkdirSync(shots,{recursive:true});
   console.log('Screenshots: '+shots);
   run('auth-desktop.cjs --visual',['tests/auth-desktop.cjs','--visual'],process.execPath,{SHIYU_TEST:shots});
+  for(const file of dualEngine)if(!files.includes(file))throw Error('Missing UI test '+file);
   for(const file of files){
     if(!file.endsWith('.js') || file.endsWith('.test.js')) continue;
     const script = path.join(__dirname,file);
-    if(!/\brequire\(['"]playwright['"]\)/.test(fs.readFileSync(script,'utf8'))) continue;
-    const engines = ['mobile.js','cloud-sync-mobile.js'].includes(file) ? ['msedge','webkit'] : [null];
+    if(!dualEngine.has(file)&&!/\brequire\(['"]playwright['"]\)/.test(fs.readFileSync(script,'utf8'))) continue;
+    const engines = dualEngine.has(file) ? ['msedge','webkit'] : [null];
     for(const engine of engines){
       const folder = engine ? path.join(shots,engine) : shots;
       fs.mkdirSync(folder,{recursive:true});

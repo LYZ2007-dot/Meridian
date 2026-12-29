@@ -217,7 +217,7 @@ const dir=process.env.SHIYU_TEST||os.tmpdir();
     await shot('mobile-agenda');
 
     // Check todo tab: shows 当天清单, NOT 续排 button
-    await page.locator('#nav [data-tab="tasks"]').tap();
+    await page.locator('#top [data-tab="tasks"]').tap();
     assert.match(await page.locator('.task-row').innerText(),/12月22日 · 当天清单/);
     assert.equal(await page.locator('[data-plan]').count(),0);
 
@@ -236,7 +236,7 @@ const dir=process.env.SHIYU_TEST||os.tmpdir();
     await page.locator('#extendable').tap();
     await page.locator('#sheetSave').tap();
     await page.locator('#sheet').waitFor({state:'hidden'});
-    await page.locator('#nav [data-tab="tasks"]').tap();
+    await page.locator('#top [data-tab="tasks"]').tap();
     assert.equal(await page.locator('[data-plan="'+mTask.id+'"]').innerText(),'续排');
 
     // Create another ordinary day-only task, convert to timed (stays non-extendable), then cancel

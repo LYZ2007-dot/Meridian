@@ -177,7 +177,7 @@ const dir=process.env.SHIYU_TEST||os.tmpdir();
     await page.locator('[data-day="2026-12-20"]').tap();
     assert.equal(await page.locator('.agenda-item.done').count(),0);
     // Switch to todo tab and check off whole task -> exits todo, Friday keeps red X!
-    await page.locator('#nav [data-tab="tasks"]').tap();
+    await page.locator('#top [data-tab="tasks"]').tap();
     assert.equal(await page.locator('[data-edit="'+mProj.id+'"]').count(),1);
     await page.locator('.task-row [data-check="'+mProj.id+'"]').tap();
     assert.equal(await page.locator('[data-edit="'+mProj.id+'"]').count(),0);

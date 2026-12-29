@@ -220,6 +220,12 @@ async function run(){
     assert.ok((await raw('update_task',{taskId:task.id,revision,title:'禁止跨档案'})).isError);
     assert.equal((await call('list_tasks')).revision,revision);
     assert.ok((await raw('undo_last_change',{revision})).isError);
+    // A rejected undo invalidates the session's observation even when the
+    // copied plan is byte-identical. Re-read before arming a fresh preview.
+    const stale=await raw('delete_marker',{markerId:marker.id,revision});
+    assert.ok(stale.isError);
+    assert.match(stale.content[0].text,/重新查询当前档案/);
+    assert.equal((await call('list_tasks')).revision,revision);
     assert.ok((await call('delete_marker',{markerId:marker.id,revision})).requiresConfirmation);
     signal('leave');
     await wait('root');

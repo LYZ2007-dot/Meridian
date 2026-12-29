@@ -18,7 +18,7 @@ test('MCP package and lockfile versions',()=>{
 test('Windows assembly versions',()=>{
   const cs = read('src/Windows.cs');
   const attributes = [...cs.matchAll(/^\s*\[assembly:\s*(Assembly(?:File)?Version)\s*\(\s*"([^"]+)"\s*\)\s*\]/gm)];
-  assert.ok(attributes.some(([,key])=>key==='AssemblyVersion'),'missing AssemblyVersion');
+  assert.deepEqual(attributes.map(([,key])=>key).sort(),['AssemblyFileVersion','AssemblyVersion']);
   for(const [,key,value] of attributes) assert.equal(value,windowsVersion,key);
 });
 
@@ -45,7 +45,7 @@ test('README source badge text and URL',()=>{
 });
 
 test('MCP README heading',()=>{
-  assert.equal(read('mcp/README.md').split(/\r?\n/)[0],'# Meridian Windows 版与 Muse（v'+version+'）');
+  assert.equal(read('mcp/README.md').split(/\r?\n/)[0],'# Meridian Windows 通用 MCP（v'+version+'）');
 });
 
 test('Bundled HTML version metadata',()=>{

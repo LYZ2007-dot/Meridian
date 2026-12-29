@@ -19,7 +19,7 @@ async function run(){
   const desktop=await chromium.launch({channel:'msedge'});
   let phone;
   try{
-    phone=await webkit.launch();
+    phone=process.env.SHIYU_BROWSER==='msedge'?await chromium.launch({channel:'msedge'}):await webkit.launch();
     const pc=await desktop.newPage({viewport:{width:1440,height:900},locale:'zh-CN'});
     const ios=await phone.newPage({viewport:{width:375,height:812},hasTouch:true,isMobile:true,locale:'zh-CN'});
     const errors=[];
@@ -43,13 +43,13 @@ async function run(){
     await setPlan(pc,plan);
     await click(pc,'#settingsBtn');
     const original=await backup(pc,'#export');
-    assert.deepEqual(JSON.parse(original.buffer),P.validate(plan));
+    assert.deepEqual(JSON.parse(original.buffer),P.wire(P.validate(plan)));
 
     await ios.goto(url('ios/Zhaomu/Web/index.html'));
     await click(ios,'#settings');
     await ios.locator('#importFile').setInputFiles(original);
     await click(ios,'#confirmOK');
-    assert.deepEqual(await read(ios),P.validate(plan));
+    assert.deepEqual(await read(ios),P.wire(P.validate(plan)));
     await click(ios,'[data-edit="'+first.id+'"][data-slot="late"]');
     await ios.locator('#taskProgress').fill('已读到第三章');
     await click(ios,'#sheetSave');
@@ -57,12 +57,12 @@ async function run(){
     plan.sessions[1].items[0].progress='已读到第三章';
     await click(ios,'#settings');
     const edited=await backup(ios,'[data-action=export]');
-    assert.deepEqual(JSON.parse(edited.buffer),P.validate(plan));
+    assert.deepEqual(JSON.parse(edited.buffer),P.wire(P.validate(plan)));
 
     await pc.locator('#importFile').setInputFiles(edited);
     await click(pc,'#confirmBox .primary');
     await pc.reload();
-    assert.deepEqual(await read(pc),P.validate(plan));
+    assert.deepEqual(await read(pc),P.wire(P.validate(plan)));
     assert.deepEqual(errors,[]);
     console.log('PASS 桌面网页导出 → 手机导入并改动跨夜共用时段 → 桌面导入重启，逐字段核对通过');
   }finally{

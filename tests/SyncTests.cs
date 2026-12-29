@@ -204,8 +204,69 @@ namespace Shiyu {
       await web.ExecuteScriptAsync("$('#accountForm input').click();$('#accountForm').requestSubmit()");
       await Expect(web,"!$('#recoveryDisplay') && !document.body.innerText.includes('mr_') && !!$('[data-auth=copy]')","Recovery was retained");
     }
+    static async Task Collaborate(PlannerWindow window,int port){
+      var web=window.Page;
+      await Login(web,"DeskOne",port,false);
+      web=await Reloaded(window,web,"cloudState.username==='DeskOne' && !cloudState.enabled && !data.tasks.length");
+      await web.ExecuteScriptAsync("$('#cloudEnabled').click();$('#settings').close()");
+      await Expect(web,"cloudRealtime && !cloudBusy && data.tasks.length===3 && cloudStatus==='已同步'","No shared account baseline");
+      await web.ExecuteScriptAsync(@"$('[data-main-view=month]').click();$('[data-month-add]').click();
+        $('.mv-goal-editor [name=title]').value='完成电路实验';
+        $('.mv-goal-editor [name=month]').value='2030-05';$('[data-month-save]').click()");
+      await Expect(web,"data.monthlyGoals.length===1 && !!$('[data-month-plan]') && !hasViewDraft()","Goal creation failed");
+      await web.ExecuteScriptAsync(@"$('[data-month-plan]').click();$('.mv-dialog[open] [name=day]').value='2030-05-21';
+        $('.mv-dialog[open] form').requestSubmit()");
+      await Expect(web,@"data.sessions?.some(s=>s.day==='2030-05-21' && byId(s.items[0].taskId).title==='完成电路实验')
+        && !hasViewDraft()","Date-only copy missing");
+      await web.ExecuteScriptAsync("$('[data-main-view=memos]').click()");
+      Signal("planned");
+      await WaitSignal("linked");
+      await Expect(web,@"!cloudBusy && data.memos.length===2 && data.memos.some(m=>m.refs.length===1) &&
+        $$('.memo-card').length===2 && $('#memoCards').innerText.includes('今天焊好一根线')","Missing linked phone cards");
+      await web.ExecuteScriptAsync(@"window.cardId=data.memos.find(m=>m.refs.length).id;
+        window.card=()=>data.memos.find(m=>m.id===cardId);
+        window.row=()=>$('.memo-card[data-memo-id=""'+cardId+'""]');
+        $('[data-memo-notes]',row()).click();$('[data-memo-write]',row()).click();
+        $('.mv-dialog[open] textarea').value='电脑手写批注'");
+      await Expect(web,"hasViewDraft() && !canSwitchProfile()","Unguarded annotation draft");
+      Signal("writing");
+      await WaitSignal("submit");
+      await web.ExecuteScriptAsync("$('[data-memo-save]').click()");
+      await Expect(web,@"!cloudBusy && cloudStatus==='已同步' && !cloudConflict &&
+        card().annotations.length===2 && new Set(card().annotations.map(a=>a.id)).size===2 &&
+        card().annotations.some(a=>a.source==='ai' && a.text==='先歇一会儿') &&
+        card().annotations.some(a=>a.source==='user' && a.text==='电脑手写批注') &&
+        $('[data-memo-notes]',row()).innerText.includes('2')","Missing merged annotations");
+      await web.ExecuteScriptAsync("if(!$('[data-memo-write]',row()))$('[data-memo-notes]',row()).click()");
+      await Expect(web,"row().innerText.includes('电脑手写批注') && row().innerText.includes('先歇一会儿')","Hidden annotations");
+      Signal("merged");
+      await WaitSignal("editBody");
+      await web.ExecuteScriptAsync(@"$('[data-memo-menu]',row()).click();$('[data-memo-edit]',row()).click();
+        $('.mv-dialog[open] textarea').value='电脑改写正文';$('[data-memo-save]').click()");
+      await Expect(web,"card().body==='电脑改写正文' && !hasViewDraft()","Desktop edit failed");
+      Signal("edited");
+      await WaitSignal("deleted");
+      await Expect(web,"!card() && !row() && data.memos.length===1 && !cloudConflict","Deleted card reappeared");
+      Signal("removed");
+      await WaitSignal("leave");
+      await web.ExecuteScriptAsync("openSettings();$('#accountExit').click();$('#accountForm').requestSubmit()");
+      web=await Reloaded(window,web,"cloudState.authMode==='none' && !cloudState.enabled && !data.tasks.length && !data.monthlyGoals.length && !data.memos.length");
+      Signal("isolated");
+    }
     internal static async Task CrossDevice(PlannerWindow window){
-      int port=Int32.Parse(Environment.GetCommandLineArgs()[3]);
+      var args=Environment.GetCommandLineArgs();
+      if(args[3]=="backup"){
+        await Expect(window.Page,@"!readFailed && !saveFailure && DesktopSync.same(data,DesktopSync.parse(nativeStore.Read())) &&
+          (data.tasks[0].id==='old' && data.memos.length===0 && data.monthlyGoals.length===0 ||
+          Planner.planBytes(data)===2097152 && data.memos.length>4 && data.monthlyGoals.length===1)","Backup read failed");
+        Signal("loaded");
+        return;
+      }
+      int port=Int32.Parse(args[3]);
+      if(args.Length==5 && args[4]=="collaborate"){
+        await Collaborate(window,port);
+        return;
+      }
       var web=window.Page;
       using(var input=new StreamReader(Console.OpenStandardInput(),PlanFiles.Utf8)){
         var invite=await BeginRegistration(web,port,input,0);

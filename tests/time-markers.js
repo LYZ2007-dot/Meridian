@@ -162,9 +162,9 @@ const dir=process.env.SHIYU_TEST||os.tmpdir();
 
     // 列表视图展示时间点且不进待办和全部
     assert.equal(await page.locator('.moment.marker').count(),3);
-    await page.locator('#nav [data-tab="tasks"]').tap();
+    await page.locator('#top [data-tab="tasks"]').tap();
     assert.ok(!(await page.locator('#view').innerText()).includes('演唱会正式开抢'));
-    await page.locator('#nav [data-tab="all"]').tap();
+    await page.locator('#top [data-tab="all"]').tap();
     assert.ok(!(await page.locator('#view').innerText()).includes('演唱会正式开抢'));
     await page.locator('#nav [data-tab="agenda"]').tap();
 

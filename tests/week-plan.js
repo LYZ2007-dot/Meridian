@@ -36,4 +36,33 @@ async function setPlan(page,plan=weekPlan()){
   await page.reload();
 }
 
-module.exports={weekPlan,setPlan};
+// Frozen v2.0 wire shape. Do not derive expected fields from today's validator.
+function upgradeSamples(){
+  const {legacy,sized}=require('./helpers/v21-fixtures.cjs');
+  const task={id:'old',title:'修收音机',location:'实验室',notes:'保留缩进\n  焊接',
+    start:null,end:null,duration:60,color:0,done:false};
+  const {version,groups,showOverdue,zoom,theme,titleSize,step,startHour}=legacy();
+  const plan={version,tasks:[
+    {...task,starred:true,deadline:'2026-12-20T17:00'},
+    {...task,id:'parts',title:'整理元件',color:1},
+    {...task,id:'log',title:'记录进度',color:2}],
+    sessions:[{id:'day',title:'',day:'2026-12-17',items:[{taskId:'parts',incomplete:true}]},
+      {id:'late',title:'小组实验',start:'2026-12-18T23:30',end:'2026-12-19T01:00',
+        items:[{taskId:'parts',progress:'第二次'},{taskId:'log',done:true}]}],
+    markers:[{id:'bell',title:'收工',at:'2026-12-19T00:50',color:'#1f8a7d'}],
+    groups,showOverdue,zoom,theme,doneStyle:'slash',academicCalendar:{enabled:true,terms:[
+      {name:'秋季',startDate:'2026-09-07',weeks:17,type:'term'}]},
+    titleSize,step,startHour};
+  const full=structuredClone(plan);
+  for(let i=0;i<13;i++)full.tasks.push({...task,id:'filler'+i,notes:'文'.repeat(50000)});
+  const last={...task,id:'last',notes:''};
+  full.tasks.push(last);
+  const left=2097152-Buffer.byteLength(JSON.stringify(full));
+  last.notes='文'.repeat(Math.floor(left/3))+'x'.repeat(left%3);
+  // v2.0 desktop used two-space indentation, mobile exported compact JSON.
+  return {desktop:JSON.stringify(plan,null,2),legacy:JSON.stringify(plan),
+    empty:JSON.stringify({...plan,monthlyGoals:[],memos:[]},null,2),
+    legacyLimit:JSON.stringify(full),limit:JSON.stringify(sized(2097152))};
+}
+
+module.exports={weekPlan,setPlan,upgradeSamples};

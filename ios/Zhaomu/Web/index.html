@@ -10,7 +10,7 @@
 <meta name="apple-mobile-web-app-title" content="Meridian">
 <meta name="mobile-web-app-capable" content="yes">
 <title>Meridian · 随身时间表</title>
-<meta name="meridian-version" content="2.0.0">
+<meta name="meridian-version" content="2.1.0">
 <link rel="apple-touch-icon" href="./icon-180.png">
 <link rel="icon" type="image/png" href="./icon-192.png">
 <style>/* Shared palette and sheet geometry */
@@ -1291,12 +1291,18 @@ const MemoUtils = (()=>{
     }
     return vec;
   }
+  // Retain only the indexed values. Strings are immutable, and the private
+  // snapshot never aliases a mutable memo or tag array, even across yields.
+  const snapshots=new WeakMap();
   // Yield between documents for frame-budgeted construction. Both modes share
   // postings, but the active corpus has its own document frequencies and norms.
   function* indexSteps(memos){
     const docs=[],byId=new Map(),tags=new Map(),words=new Map();
-    const active=memos.reduce((n,m)=>n+Number(!m.archived),0);
-    for(const {id,body,createdAt,archived,tags:paths} of memos){
+    const snapshot=[];
+    let active=0;
+    for(const {id,body,createdAt,updatedAt,archived,tags:paths} of memos){
+      snapshot.push({id,body,createdAt,updatedAt,archived,tags:paths.slice()});
+      if(!archived)active++;
       const weights=tagWeights(paths);
       const doc={id,createdAt,archived,number:docs.length,tags:weights,mass:0,terms:[]};
       docs.push(doc);
@@ -1331,7 +1337,9 @@ const MemoUtils = (()=>{
       }
       yield;
     }
-    return {docs,byId,tags};
+    const index={docs,byId,tags};
+    snapshots.set(index,snapshot);
+    return index;
   }
   function buildIndex(memos){
     const it=indexSteps(memos);
@@ -1340,6 +1348,14 @@ const MemoUtils = (()=>{
     return step.value;
   }
   buildIndex.steps=indexSteps;
+  buildIndex.matches=(index,memos)=>{
+    const snapshot=snapshots.get(index);
+    return snapshot?.length===memos.length&&snapshot.every((row,i)=>{
+      const m=memos[i];
+      return row.id===m.id&&row.body===m.body&&row.createdAt===m.createdAt&&row.updatedAt===m.updatedAt&&
+        row.archived===m.archived&&row.tags.length===m.tags.length&&row.tags.every((t,j)=>t===m.tags[j]);
+    });
+  };
   function related({docs,byId,tags},memoId,{k=5,olderOnly=false,includeArchived=false}={}){
     bounded(k,1,10);
     const src=byId.get(memoId);
@@ -2649,7 +2665,8 @@ const AiPrompts = ((P,Month,M)=>{
     return {current,month,byId:new Map(plan.memos.map(m=>[m.id,m]))};
   }
   function matches(plan,index,{current,byId}){
-    const candidates=M.related(index??M.buildIndex(plan.memos),current.id,{olderOnly:true,k:10});
+    if(!M.buildIndex.matches(index,plan.memos))index=M.buildIndex(plan.memos);
+    const candidates=M.related(index,current.id,{olderOnly:true,k:10});
     for(const match of candidates){
       const m=byId.get(match.memoId);
       check(m&&!m.archived&&m.createdAt<current.createdAt);
@@ -2682,7 +2699,12 @@ const AiPrompts = ((P,Month,M)=>{
     return ids.slice();
   }
   function redact(text){
-    return text.replace(/\bBearer\s+[^\s,，。；;]+|\b(?:sk[-_]|ms_|mw_|mr_|sess-|gh[pousr]_|AIza)[a-z0-9._~+\/=-]+|(?:api[-_ ]?key|access[-_ ]?token|session[-_ ]?(?:token|id)|token|密钥|令牌)["']?\s*[:=：]\s*["']?[a-z0-9._~+\/=-]+|(?<![\w.+-])[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi,'[已隐藏]');
+    // A key/value pass must never consume just the scheme in "token: Bearer ...".
+    const hidden='[已隐藏]';
+    return text
+      .replace(/\b(?:Authorization\s*[:：]\s*)?Bearer\s+\S+/gi,hidden)
+      .replace(/(?:api[-_ ]?key|access[-_ ]?token|session[-_ ]?(?:token|id)|token|secret|(?<![a-z0-9])key|密钥|令牌)["']?\s*[:=：]\s*["']?[^\s"',，。;；\[\]{}]+/gi,hidden)
+      .replace(/\b(?:sk[-_]|re_|ms_|mi_|mw_|mr_|sess-|gh[pousr]_|AIza)[a-z0-9._~+\/=-]+|(?<![\w.+-])[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi,hidden);
   }
   function prefix(s,n){
     return s.slice(0,n).replace(/[\uD800-\uDBFF]$/,'');
@@ -3173,13 +3195,48 @@ const CloudSync = ((desktop,model)=>{
         const bytes=new TextEncoder().encode(text).byteLength;
         if(bytes>model.MAX_SYNC_BYTES)throw new desktop.TooLarge(bytes);
       };
+      async function readPlanText(response){
+        let bytes;
+        if(response.body?.getReader){
+          const reader=response.body.getReader(),chunks=[];
+          let length=0;
+          try{
+            while(true){
+              const {done,value}=await reader.read();
+              if(done)break;
+              length+=value.byteLength;
+              if(length>model.MAX_SYNC_BYTES){
+                // A slow peer must not delay rejection by holding cancellation open.
+                reader.cancel().catch(()=>{});
+                throw new desktop.TooLarge(length);
+              }
+              if(value.byteLength)chunks.push(value);
+            }
+          }finally{reader.releaseLock();}
+          bytes=new Uint8Array(length);
+          let offset=0;
+          for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}
+        }else if(response.arrayBuffer){
+          bytes=await response.arrayBuffer();
+          if(bytes.byteLength>model.MAX_SYNC_BYTES)throw new desktop.TooLarge(bytes.byteLength);
+        }else if(token==='native'&&response.text){
+          // The Windows bridges only expose strings. SyncHttp.Read already
+          // bounds the raw stream and decodes with strict UTF-8 before IPC.
+          const raw=await response.text();
+          sizeCheck(raw);
+          return raw;
+        }else throw new InvalidResponse();
+        try{return new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes);}
+        catch{throw new InvalidResponse();}
+      }
       async function readRemote(response){
         context.remoteRev=response.headers.get('ETag');
-        const raw=await response.text();
         context.remote=null;
+        delete context.remoteText;
+        const raw=await readPlanText(response);
         context.remoteText=raw;
-        sizeCheck(raw);
-        context.remote=JSON.parse(raw);
+        // Preserve the original BOM in remoteText and count it against the cap.
+        context.remote=JSON.parse(raw.replace(/^\uFEFF/,''));
         if(!validRev(context.remoteRev))throw new InvalidResponse();
         try{
           const plan=desktop.parse(raw);

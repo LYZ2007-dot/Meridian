@@ -9,6 +9,7 @@ const {chromium,webkit,devices}=require('playwright');
 const {version}=require('../mcp/package.json');
 
 const bundle=file=>pathToFileURL(path.resolve(__dirname,'..',file)).href;
+const engine=process.env.SHIYU_BROWSER;
 const dest=process.env.SHIYU_TEST||os.tmpdir();
 const pageOptions={locale:'zh-CN',timezoneId:'Asia/Shanghai',reducedMotion:'reduce'};
 const versionTag='meta[name="meridian-version"]';
@@ -30,7 +31,7 @@ async function checkFallback(page,container,open,close){
 }
 
 async function testDesktop(){
-  const browser=await chromium.launch({channel:process.env.SHIYU_BROWSER||'msedge'});
+  const browser=engine==='webkit'?await webkit.launch():await chromium.launch({channel:engine||'msedge'});
   try{
     for(const theme of ['paper','clear','focus','blue']){
       const page=await browser.newPage({...pageOptions,viewport:{width:1440,height:1120}});
@@ -46,6 +47,7 @@ async function testDesktop(){
             return true;
           }
         };
+        window.chrome??={};
         window.chrome.webview={
           hostObjects:{sync:{planStore}},
           addEventListener(){},
@@ -66,7 +68,7 @@ async function testDesktop(){
 }
 
 async function testMobile(){
-  const browser=await webkit.launch();
+  const browser=engine==='msedge'?await chromium.launch({channel:engine}):await webkit.launch();
   try{
     for(const width of [320,390]){
       const page=await browser.newPage({...devices['iPhone 13'],...pageOptions,
