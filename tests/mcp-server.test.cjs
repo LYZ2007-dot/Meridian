@@ -105,7 +105,7 @@ test('MCP rejects the old plan and delete preview if the first read races a swit
 
 test('a local undo during the initial GET or CAS conflict prevents the next PUT',async t=>{
   const {id,file,call}=await fixture(t);
-  const methods=[],empty=JSON.stringify(P.initial());
+  const methods=[],empty=P.serialize(P.initial());
   const remote={...P.initial(),tasks:[{...P.blank(),title:'另一台设备'}]};
   const {revision}=await call('create_task',{title:'即将被撤销'});
   const undo=expected=>invokeWriter(id,[],'undo_last_change\n'+expected+'\n'+'0'.repeat(32)+'\n'+empty);
@@ -195,12 +195,16 @@ test('streaming plan responses enforce the UTF-8 byte limit without Content-Leng
 
 test('identical profiles fence writes, both delete previews, undo and legacy Writer commands',async t=>{
   const {id,dir,file,call,raw}=await fixture(t);
-  const {task}=await call('create_task',{title:'不得跨档案'});
+  const {task,revision:start}=await call('create_task',{title:'不得跨档案'});
+  const {memo,revision:mid}=await call('create_memo',{body:'不得跨档案的卡',revision:start});
+  const {goal}=await call('create_monthly_goal',{title:'不得跨档案的目标',month:'2026-12',revision:mid});
   const {marker,revision}=await call('create_marker',{title:'独立标记',at:'2026-12-25T10:00'});
   const text=fs.readFileSync(file,'utf8');
   const targets=[
     ['delete_task',{taskId:task.id,confirmTitle:task.title,revision}],
-    ['delete_marker',{markerId:marker.id,confirmTitle:marker.title,revision}]
+    ['delete_marker',{markerId:marker.id,confirmTitle:marker.title,revision}],
+    ['delete_memo',{memoId:memo.id,confirmSummary:memo.summary,revision}],
+    ['delete_monthly_goal',{goalId:goal.id,confirmTitle:goal.title,revision}]
   ];
   for(const [name,args] of targets)assert.ok((await call(name,args)).requiresConfirmation);
   const ptr=path.join(dir,'active-profile.json'),profileEpoch='1'.repeat(32);
@@ -323,9 +327,9 @@ test('UTF-8 sync limit blocks oversized commits and historical PUTs but allows e
   const plan=P.validate({...P.initial(),tasks:Array.from({length:14},(_,i)=>({
     ...P.blank(),title:'中文'+i,notes:i<13?'文'.repeat(50000):''
   }))});
-  const remaining=limit-Buffer.byteLength(JSON.stringify(plan));
+  const remaining=limit-Buffer.byteLength(P.serialize(plan));
   plan.tasks[13].notes='字'.repeat(Math.floor(remaining/3))+'x'.repeat(remaining%3);
-  const exact=JSON.stringify(plan);
+  const exact=P.serialize(plan);
   assert.equal(Buffer.byteLength(exact),limit);
   fs.mkdirSync(dir,{recursive:true});
   fs.writeFileSync(file,exact);
@@ -370,11 +374,15 @@ test('concurrent task and marker confirmations cannot arm each other, survive a 
   fs.writeFileSync(clock,"const now=Date.now; Date.now=()=>now()+(require('fs').existsSync(__filename+'.expired')?601000:0);");
   const {client,call,raw}=await connect(id,{NODE_OPTIONS:'--require="'+clock.replaceAll('\\','/')+'"'});
   t.after(async()=>{await client.close();fs.rmSync(dir,{recursive:true,force:true});});
-  const {task}=await call('create_task',{title:'测试事项'});
+  const {task,revision:start}=await call('create_task',{title:'测试事项'});
+  const {memo,revision:mid}=await call('create_memo',{body:'测试卡',revision:start});
+  const {goal}=await call('create_monthly_goal',{title:'测试目标',month:'2026-12',revision:mid});
   const {marker,revision}=await call('create_marker',{title:'测试时间点',at:'2026-12-25T10:00'});
   const targets=[
     ['delete_task',{taskId:task.id,confirmTitle:task.title}],
-    ['delete_marker',{markerId:marker.id,confirmTitle:marker.title}]
+    ['delete_marker',{markerId:marker.id,confirmTitle:marker.title}],
+    ['delete_memo',{memoId:memo.id,confirmSummary:memo.summary}],
+    ['delete_monthly_goal',{goalId:goal.id,confirmTitle:goal.title}]
   ];
   for(const [name,args] of targets){
     const both=await Promise.all([call(name,{...args,revision}),call(name,{...args,revision})]);
@@ -533,12 +541,12 @@ test('MCP honors proxy settings, allows a slow CAS merge, and bounds stalled req
 test('stdio discovery, offline persistence, preview, delete, exact undo and restart',async t=>{
   const {client,call,raw,id,dir,file} = await fixture(t);
   const {tools} = await client.listTools();
-  assert.equal(tools.length,19);
+  assert.equal(tools.length,30);
   const calendar=tools.find(t=>t.name==='update_academic_calendar').inputSchema;
   assert.equal(calendar.properties.confirmReplace.type,'boolean');
   assert.deepEqual(calendar.required,['revision']);
   assert.equal(calendar.additionalProperties,false);
-  assert.equal(tools.filter(t=>t.annotations.readOnlyHint).length,8);
+  assert.equal(tools.filter(t=>t.annotations.readOnlyHint).length,12);
   assert.equal((await call('list_tasks')).total,0);
   assert.equal(fs.existsSync(file),false);
   const title = '写作业 📘';
@@ -598,7 +606,7 @@ test('invalid arguments, newer schema and corrupted files are never overwritten'
   assert.ok((await raw('create_task',{title:'测试',start:'2026-02-30T09:00',end:'2026-02-30T10:00'})).isError);
   assert.ok((await raw('not_a_tool')).isError);
   fs.mkdirSync(dir,{recursive:true});
-  const legacy=JSON.stringify(P.initial());
+  const legacy=P.serialize(P.initial());
   fs.writeFileSync(file,'\uFEFF'+legacy);
   assert.equal((await raw('list_tasks')).structuredContent.revision,revisionOf(legacy));
   for(const bytes of [Buffer.from('\uFEFF'+legacy,'utf16le'),Buffer.from('\uFEFF'),Buffer.from([0xff])]){
@@ -854,4 +862,159 @@ test('MCP per-occurrence done vs whole-task scope, undo and unknown-field protec
   fs.writeFileSync(file,futureText);
   assert.ok((await raw('set_outcome',{taskId,placementId:sunId,outcome:'done',revision:undoneClose.revision})).isError);
   assert.equal(fs.readFileSync(file,'utf8'),futureText);
+});
+
+const F=require('./helpers/v21-fixtures.cjs');
+test('v21 stdio catalogue, observed revisions, schema protections and read-only projections',async t=>{
+  const {client,call,raw,dir,file}=await fixture(t);
+  const {tools}=await client.listTools();
+  assert.equal(new Set(tools.map(x=>x.name)).size,30);
+  for(const [kind,names] of Object.entries(F.expected().tools))for(const name of names){
+    const {inputSchema,annotations}=tools.find(t=>t.name===name);
+    const read='QS'.includes(kind);
+    assert.deepEqual(annotations,{readOnlyHint:read,destructiveHint:kind==='E',idempotentHint:kind==='Q',openWorldHint:false});
+    assert.equal(inputSchema.required.includes('revision'),!read);
+    assert.equal(Object.hasOwn(inputSchema.properties,'revision'),!read);
+    if(!read)assert.equal(inputSchema.properties.revision.pattern,'^[0-9a-f]{64}$');
+  }
+  const text=JSON.stringify(F.mixed(),null,2),revision=revisionOf(text);
+  fs.mkdirSync(dir,{recursive:true});
+  fs.writeFileSync(file,text);
+  const log=path.join(dir,'mcp-history.log');
+  async function denied(name,input){
+    const result=await raw(name,input);
+    assert.ok(result.isError,name);
+    assert.doesNotMatch(JSON.stringify(result),/PRIVATE_NOTE|Bearer|profileEpoch|restoreText|stack/);
+    assert.equal(fs.readFileSync(file,'utf8'),text);
+    assert.ok(!fs.existsSync(log));
+  }
+  await call('get_sync_status');
+  await denied('create_memo',{revision,body:'PRIVATE_NOTE'});
+  const prompt=await call('build_insight_prompt',F.scopes()[4]);
+  assert.equal(prompt.clipboardText,F.expected().prompts[4].clipboardText);
+  assert.equal(prompt.revision,revision);
+  for(const [name,args] of [
+    ['create_memo',{body:'PRIVATE_NOTE'}],['create_monthly_goal',{month:'2026-12',title:'PRIVATE_NOTE'}],
+    ['update_monthly_goal',{revision,goalId:'goal',toTask:{token:'PRIVATE_NOTE'}}],
+    ['update_memo',{revision,memoId:'old',annotations:[]}],['update_memo',{revision,memoId:'old',tags:[]}],
+    ['update_memo',{revision,memoId:'old',refs:['current','current']}],
+    ['update_memo',{revision,memoId:'old',toTask:{},toMonthlyGoal:{month:'2026-12'}}],
+    ['add_memo_annotation',{revision,memoId:'old',source:'ai',text:'PRIVATE_NOTE'}],
+    ['add_memo_annotation',{revision,memoId:'old',source:'user',perspective:'question',text:'PRIVATE_NOTE'}],
+    ['build_insight_prompt',{memoId:'current',perspective:'comfort',key:'PRIVATE_NOTE'}],
+    ['list_memos',{revision}],['list_memos',{limit:201}],['list_memos',{memoId:'old',annotationLimit:6}],
+    ['list_memos',{archived:null}],['list_memos',{offset:Number.MAX_SAFE_INTEGER+1}],
+    ['list_monthly_goals',{query:'😀'.repeat(151)}],['get_memo_stats',{mode:'random',recentIds:Array(21).fill('old')}]
+  ])await denied(name,args);
+  const noChange=await call('update_memo',{revision,memoId:'old',pinned:false});
+  assert.equal(noChange.revision,revision);
+  assert.equal(noChange.changed,false);
+  assert.equal(fs.readFileSync(file,'utf8'),text);
+  const saved=await call('add_memo_annotation',{revision,memoId:'current',source:'ai',perspective:'review',text:'PRIVATE_NOTE'});
+  assert.equal(saved.changed,true);
+  assert.equal(fs.readFileSync(path.join(dir,'plan.previous.json'),'utf8'),text);
+  assert.doesNotMatch(fs.readFileSync(log,'utf8'),/PRIVATE_NOTE/);
+  const undone=await call('undo_last_change',{revision:saved.revision});
+  assert.equal(undone.revision,revision);
+  assert.doesNotMatch(JSON.stringify(undone),/restoreText|隐私哨兵/);
+  assert.equal(fs.readFileSync(file,'utf8'),text);
+});
+test('v21 previews bind identical summaries to ID, expire on restart/undo, and only commit once',async t=>{
+  const {id,dir,file,call,raw}=await fixture(t);
+  const plan=F.mixed();
+  plan.memos.push({...plan.memos[3],id:'twin'});
+  const text=JSON.stringify(plan,null,2),revision=revisionOf(text);
+  fs.mkdirSync(dir,{recursive:true});
+  fs.writeFileSync(file,text);
+  const log=path.join(dir,'mcp-history.log');
+  assert.equal((await call('list_memos')).revision,revision);
+  const a={revision,memoId:'private',confirmSummary:plan.memos[3].body},b={...a,memoId:'twin'};
+  const preview=await call('delete_memo',a);
+  assert.ok(preview.requiresConfirmation&&!preview.changed);
+  assert.equal(preview.backlinkCount,1);
+  assert.equal(preview.annotationCount,0);
+  assert.ok((await call('delete_memo',b)).requiresConfirmation);
+  assert.ok((await call('delete_memo',a)).requiresConfirmation);
+  assert.ok((await raw('delete_memo',{...a,confirmSummary:a.confirmSummary+' '})).isError);
+  assert.equal(fs.readFileSync(file,'utf8'),text);
+  assert.ok(!fs.existsSync(log));
+  const goal={goalId:'goal',confirmTitle:plan.monthlyGoals[0].title,revision};
+  assert.ok((await call('delete_monthly_goal',goal)).requiresConfirmation);
+  const both=await Promise.all([raw('delete_memo',a),raw('delete_memo',a)]);
+  assert.equal(both.filter(r=>r.structuredContent?.changed).length,1);
+  const saved=both.find(r=>r.structuredContent?.changed).structuredContent;
+  assert.equal(saved.removedBacklinks,1);
+  assert.equal(saved.deletedMemoId,'private');
+  assert.equal(fs.readFileSync(log,'utf8').trim().split('\n').length,1);
+  const restart=await connect(id);
+  t.after(()=>restart.client.close());
+  await restart.call('list_memos');
+  const undone=await restart.call('undo_last_change',{revision:saved.revision});
+  assert.equal(undone.revision,revision);
+  assert.equal(fs.readFileSync(file,'utf8'),text);
+  await call('list_memos');
+  assert.ok((await call('delete_monthly_goal',goal)).requiresConfirmation);
+  assert.ok((await call('delete_memo',a)).requiresConfirmation);
+  assert.ok((await restart.call('delete_memo',a)).requiresConfirmation);
+  assert.ok((await restart.call('delete_monthly_goal',goal)).requiresConfirmation);
+  const deleted=await restart.call('delete_monthly_goal',goal);
+  assert.equal(deleted.deletedGoalId,'goal');
+  await restart.call('undo_last_change',{revision:deleted.revision});
+  assert.ok((await restart.call('delete_memo',a)).requiresConfirmation);
+  assert.equal(fs.readFileSync(file,'utf8'),text);
+});
+test('v21 undo keeps explicit empty arrays and old omission, missing derived tags stay protected',async t=>{
+  const {dir,file,call,raw}=await fixture(t);
+  fs.mkdirSync(dir,{recursive:true});
+  for(const plan of [F.legacy(),{memos:[],monthlyGoals:[],...F.legacy()}]){
+    const text=JSON.stringify(plan,null,2);
+    fs.writeFileSync(file,text);
+    const {revision}=await call('list_memos');
+    assert.equal(revision,revisionOf(text));
+    const created=await call('create_memo',{revision,body:'测试'});
+    assert.equal(Object.hasOwn(JSON.parse(fs.readFileSync(file)),'monthlyGoals'),false);
+    assert.equal((await call('undo_last_change',{revision:created.revision})).revision,revision);
+    assert.equal(fs.readFileSync(file,'utf8'),text);
+  }
+  const broken=F.mixed();
+  delete broken.memos[0].tags;
+  const text=JSON.stringify(broken),log=path.join(dir,'mcp-history.log'),before=fs.readFileSync(log,'utf8');
+  fs.writeFileSync(file,text);
+  const {revision}=await call('list_memos');
+  assert.ok((await raw('create_memo',{revision,body:'不能覆盖'})).isError);
+  assert.equal(fs.readFileSync(file,'utf8'),text);
+  assert.equal(fs.readFileSync(log,'utf8'),before);
+});
+
+test('v21 real Writer CAS rejection consumes the earlier deletion preview, even if bytes later return',async t=>{
+  const {id,dir}=profile();
+  fs.mkdirSync(dir,{recursive:true});
+  const hook=path.join(dir,'race.cjs'),file=path.join(dir,'plan.json'),log=path.join(dir,'mcp-history.log');
+  fs.writeFileSync(hook,String.raw`const cp=require('node:child_process'),fs=require('node:fs'),path=require('node:path');
+    const original=cp.spawnSync;
+    cp.spawnSync=(exe,args,opts)=>{
+      if(args.length===2&&args[0]==='--verify'&&opts.input?.startsWith('delete_memo\n')){
+        fs.appendFileSync(path.join(__dirname,'plan.json'),' ');
+      }
+      return original(exe,args,opts);
+    };`);
+  const {client,call,raw}=await connect(id,{NODE_OPTIONS:'--require="'+hook.replaceAll('\\','/')+'"'});
+  t.after(async()=>{await client.close();fs.rmSync(dir,{recursive:true,force:true});});
+  const text=JSON.stringify(F.mixed());
+  fs.writeFileSync(file,text);
+  const {revision}=await call('list_memos');
+  const input={memoId:'current',revision};
+  const {summary}=await call('delete_memo',input);
+  const confirm={...input,confirmSummary:summary};
+  const failed=await raw('delete_memo',confirm);
+  assert.ok(failed.isError);
+  assert.match(failed.content[0].text,/日程已变化/);
+  assert.equal(fs.readFileSync(file,'utf8'),text+' ');
+  assert.equal(fs.existsSync(log),false);
+  fs.writeFileSync(file,text);
+  assert.ok((await raw('delete_memo',confirm)).isError);
+  await call('list_memos');
+  assert.ok((await call('delete_memo',confirm)).requiresConfirmation);
+  assert.equal(fs.readFileSync(file,'utf8'),text);
+  assert.equal(fs.existsSync(log),false);
 });

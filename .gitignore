@@ -6,6 +6,8 @@
 
 sync-state.json
 sync-base.json
+ai-config.json
+view-state.json
 # --- Dependencies ---
 node_modules/
 .venv/

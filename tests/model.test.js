@@ -632,3 +632,108 @@ test('回归（复审 5 项边界）：固定+session 关可延长、两 session
   assert.equal(satDaySessions.length,1);
   assert.equal(P.itemOutcome(case6Day.tasks[0],satDaySessions[0].items[0]),'unmarked');
 });
+
+const v21=require('./helpers/v21-fixtures.cjs');
+const early='2026-01-01T00:00:00.000Z',late='2027-01-01T00:00:00.000Z';
+test('v1 内存补空集合，旧版规范原文不变，可显式传空数组',()=>{
+  const original=v21.legacy(),raw=JSON.stringify(original);
+  assert.deepEqual(P.validate(original),P.initial());
+  assert.equal(P.serialize(P.initial()),raw);
+  assert.equal(P.serialize(P.initial(),2),JSON.stringify(original,null,2));
+  assert.deepEqual(P.wire(P.initial()),original);
+  assert.deepEqual(P.validate(v21.mixed()),v21.mixed());
+  assert.equal(P.MAX_SYNC_BYTES,2097152);
+  for(const n of [2097151,2097152,2097153])assert.equal(P.planBytes(P.validate(v21.sized(n))),n);
+  for(const k of ['monthlyGoals','memos'])for(const v of [false,null,[null],{},[{}],1])
+    assert.throws(()=>P.validate({...original,[k]:v}));
+});
+test('月计划完成、恢复和分组迁移保留原记录，时钟倒退不能覆盖最新时间',()=>{
+  const p=P.initial(),input={title:' 焊线 ',month:'2026-12',notes:'\r\n  实验\r',groupId:0,done:true};
+  const {plan,goal}=P.createMonthlyGoal(p,input,early);
+  assert.equal(goal,plan.monthlyGoals[0]);
+  assert.deepEqual([goal.doneAt,goal.title,goal.notes],[early,'焊线','\n  实验\n']);
+  assert.deepEqual(P.updateMonthlyGoal(plan,goal.id,{done:true,title:' 焊线'},late).goal,goal);
+  const updated=P.updateMonthlyGoal(plan,goal.id,{done:false,progress:'完成',notes:''},late);
+  assert.equal(updated.goal.doneAt,null);
+  assert.equal(updated.goal.notes,'');
+  assert.equal(P.updateMonthlyGoal(updated.plan,goal.id,{done:true},early).goal.doneAt,late);
+  assert.throws(()=>P.removeGroup(plan,0,0));
+  assert.throws(()=>P.removeGroup(plan,0));
+  const moved=P.removeGroup(plan,0,1,late);
+  assert.equal(moved.monthlyGoals[0].groupId,1);
+  assert.equal(moved.monthlyGoals[0].updatedAt,late);
+  assert.equal(goal.groupId,0);
+  assert.deepEqual(P.removeMonthlyGoal(plan,goal.id),p);
+  for(const patch of [{},{title:''},{title:'\r学习'},{title:'a'.repeat(301)},{title:'x\u0000'},{notes:null},
+    {progress:'😀'.repeat(1001)},{groupId:'0'},{done:1},{month:'2200-01'},{month:'2026-13'},{createdAt:late}])
+    assert.throws(()=>P.updateMonthlyGoal(plan,goal.id,patch));
+});
+test('随心记规范化与反向引用清理，批注时钟和来源受保护',()=>{
+  const {memo:a,plan:p}=P.createMemo(P.initial(),{body:'\r\n  第一条 #学习\r'},early);
+  assert.equal(a.body,'\n  第一条 #学习\n');
+  const {memo:b,plan:q}=P.createMemo(p,{body:'第二条',refs:[a.id],archived:true,pinned:true},early);
+  const {plan:r,memo:c}=P.updateMemo(q,a.id,{body:'正文 #新',refs:[b.id]},late);
+  assert.deepEqual(c.tags,['新']);
+  assert.equal(P.updateMemo(r,b.id,{refs:[a.id]},late).memo.updatedAt,early);
+  assert.deepEqual(P.updateMemo(r,b.id,{refs:[]},late).memo.refs,[]);
+  const saved=P.addMemoAnnotation(r,a.id,{text:' \r\n留言\r',source:'ai',perspective:'custom'},early);
+  assert.equal(saved.annotation,saved.memo.annotations[0]);
+  assert.equal(saved.annotation.createdAt,late);
+  assert.equal(saved.annotation.text,' \n留言\n');
+  const removed=P.removeMemo(saved.plan,a.id,late);
+  assert.deepEqual(removed.memos,[{...b,refs:[],updatedAt:late}]);
+  assert.deepEqual(q.memos,[a,b]);
+  for(const patch of [{},{body:'\ud800'},{body:'\0'},{body:' '},{body:'文'.repeat(20001)},{body:'文'.repeat(20000)+'\r'},
+    {refs:[a.id]},{refs:[b.id,b.id]},{refs:['missing']},{tags:[]},{annotations:[]},{pinned:null},{archived:0}])
+    assert.throws(()=>P.updateMemo(r,a.id,patch));
+  for(const note of [{text:' ',source:'user'},{text:'文',source:'user',perspective:'review'},
+    {text:'文',source:'ai'},{text:'文'.repeat(10001),source:'user'},{source:'bot',text:'文'},{text:'文',source:'ai',perspective:'unknown'}])
+    assert.throws(()=>P.addMemoAnnotation(r,a.id,note));
+});
+test('目标、卡片只转独立副本，三种时间互斥且标题不截断代理对',()=>{
+  const body='\n  '+'文'.repeat(299)+'😀\n#学习';
+  const saved=P.createMemo(P.initial(),{body},early);
+  const {plan,goal}=P.makeMonthlyGoal(saved.plan,saved.memo.id,'2026-12',1,early);
+  assert.equal(goal.title,'文'.repeat(299));
+  assert.equal(goal.notes,body);
+  const {plan:p}=P.updateMonthlyGoal(plan,goal.id,{done:true,progress:'进度'},late);
+  const source={goalId:goal.id};
+  const todo=P.makeTask(p,source,null);
+  assert.equal(todo.task.color,1);
+  assert.equal(todo.task.done,false);
+  assert.equal(todo.task.progress,undefined);
+  assert.equal(todo.task.start,null);
+  const only=P.makeTask(p,source,{day},0);
+  assert.equal(only.task.color,0);
+  assert.equal(only.task.extendable,false);
+  assert.deepEqual(only.plan.sessions,[{id:only.plan.sessions[0].id,title:'',day,items:[{taskId:only.task.id}]}]);
+  const fixed=P.makeTask(p,{memoId:saved.memo.id},{start:day+'T23:59',end:'2026-12-19T00:00'});
+  assert.equal(fixed.task.duration,1);
+  assert.equal(fixed.task.notes,body);
+  assert.equal(fixed.task,fixed.plan.tasks[0]);
+  assert.deepEqual(P.removeMonthlyGoal(fixed.plan,goal.id).tasks,[fixed.task]);
+  assert.equal(p.tasks.length,0);
+  for(const when of [undefined,{},[],{day,start:day+'T12:00'},{day:'2026-02-29'},
+    {start:day+'T00:00',end:day+'T00:00'},{start:day+'T00:00',end:'2027-12-18T00:01'}])
+    assert.throws(()=>P.makeTask(p,source,when));
+  assert.throws(()=>P.makeTask(p,{...source,memoId:saved.memo.id},null));
+  assert.throws(()=>P.makeTask(p,source,null,99));
+});
+
+test('新集合上限包含归档卡片和历史批注，错误不反射原文',()=>{
+  const p=v21.mixed();
+  const goal=p.monthlyGoals[0],card=p.memos[3],note=p.memos[2].annotations[0];
+  const rows=(row,n)=>Array.from({length:n},(_,i)=>({...row,id:'row-'+i}));
+  const goals={...p,monthlyGoals:rows(goal,5000)};
+  assert.equal(P.validate(goals).monthlyGoals.length,5000);
+  assert.throws(()=>P.createMonthlyGoal(goals,{month:'2026-12',title:'超限'}));
+  const cards={...p,memos:rows(card,10000)};
+  assert.equal(P.validate(cards).memos.length,10000);
+  assert.throws(()=>P.createMemo(cards,{body:'超限'}));
+  const full={...p,memos:[{...p.memos[2],refs:[],annotations:rows(note,100)}]};
+  assert.equal(P.validate(full).memos[0].annotations.length,100);
+  assert.throws(()=>P.addMemoAnnotation(full,'current',{source:'user',text:'超限'}));
+  assert.throws(()=>P.createMemo(p,{body:'PRIVATE_NOTE'+'\udfff'}),e=>!e.message.includes('PRIVATE_NOTE'));
+  assert.throws(()=>P.updateMonthlyGoal(p,'goal',{done:true},'2026-02-29T00:00:00.000Z'));
+  assert.throws(()=>P.createMemo({...cards,memos:cards.memos.slice(0,33)},{body:'卡片',refs:rows(card,33).map(r=>r.id)}));
+});

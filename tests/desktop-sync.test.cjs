@@ -5,7 +5,7 @@ const P=require('../src/model.js');
 const {commit,parse,Conflict,Incompatible}=require('../src/desktop-sync.js');
 const task=(id,changes={})=>({...P.blank(),id,title:id,...changes});
 const plan=(...tasks)=>P.validate({...P.initial(),tasks});
-const file=p=>JSON.stringify(p);
+const file=p=>p?P.serialize(p):JSON.stringify(p);
 function memory(disk){
   return {
     text:file(disk),
@@ -296,4 +296,117 @@ test('回归（盲审 P1-③/P1-④）：固定项续排后双端离线一勾一
   assert.equal(P.itemOutcome(mergedMix.next.tasks[0],mergedMix.next.sessions[1].items[0]),'unmarked');
   // 设备 A 取消周六完成 vs 设备 B 将周六标没完成 -> 同一块有效状态冲突，抛 Conflict
   assert.throws(()=>commit(memory(incSat),file(legacyBase),uncheckSat),Conflict);
+});
+
+const D=require('../src/desktop-sync');
+const F=require('./helpers/v21-fixtures.cjs');
+const one='2026-12-19T00:00:00.000Z',two='2026-12-20T00:00:00.000Z';
+test('原始字段白名单、未知来源、格式错、全局 ID 与缺省标签',()=>{
+  const raw=F.mixed();
+  assert.deepEqual(parse('\ufeff'+file(raw)),raw);
+  const noTag=F.mixed();
+  delete noTag.memos[0].tags;
+  assert.deepEqual(parse(file(noTag)),raw);
+  for(const part of [raw,raw.monthlyGoals[0],raw.memos[2],raw.memos[2].annotations[0]]){
+    part.future=42;
+    assert.throws(()=>parse(file(raw)),Incompatible);
+    delete part.future;
+  }
+  for(const key of ['source','perspective']){
+    const p=F.mixed();
+    p.memos[2].annotations[1][key]='future';
+    assert.throws(()=>parse(file(p)),Incompatible);
+  }
+  for(const edit of [
+    p=>p.monthlyGoals[0].month='1899-12',p=>p.monthlyGoals[0].doneAt=one,
+    p=>p.monthlyGoals[0].groupId=9,p=>p.monthlyGoals[0].title=null,
+    p=>p.memos[2].annotations[0].source=null,p=>p.memos[2].annotations[0].id='day',
+    p=>p.memos[2].annotations[1].id='hand',p=>p.memos[2].annotations[0].createdAt=two,
+    p=>p.memos[2].annotations[0].createdAt='2024-02-30T00:00:00.000Z',
+    p=>p.memos[0].refs=['current','current'],p=>p.memos[2].refs=['missing'],
+    p=>p.memos[0].id='goal',p=>p.memos[1].id='marker',p=>p.monthlyGoals[0].id='D',
+    p=>p.memos[0].tags=[],p=>p.memos[0].tags=null,p=>delete p.memos[0].annotations,
+    p=>p.memos[0].body='字'.repeat(20001),p=>p.memos[0].updatedAt='2027-01-01T00:00:00Z'
+  ]){
+    const p=F.mixed();edit(p);
+    assert.throws(()=>parse(file(p)),e=>e instanceof Error&&!(e instanceof Incompatible));
+  }
+});
+test('月计划和随心记双端交换对称，同卡批注、引用、标签、时间戳独立合并',()=>{
+  const base=F.mixed();
+  let a=P.updateMemo(base,'current',{body:'新版 #随记',refs:['old']},one).plan;
+  let b=P.updateMemo(base,'current',{pinned:true,refs:['private','period']},one).plan;
+  a=P.addMemoAnnotation(a,'current',{text:'本机',source:'user'},two).plan;
+  b=P.addMemoAnnotation(b,'current',{text:'另一端',source:'ai',perspective:'meaning'},one).plan;
+  b=P.addMemoAnnotation(b,'old',{text:'旧记',source:'user'},two).plan;
+  a=P.createMemo(a,{body:'甲'},one).plan;
+  b=P.createMemo(b,{body:'乙'},one).plan;
+  a=P.updateMonthlyGoal(a,'goal',{done:true,progress:'新进度'},two).plan;
+  b=P.updateMonthlyGoal(b,'goal',{done:true,title:'新标题'},one).plan;
+  a=P.createMonthlyGoal(a,{title:'甲',month:'2027-01'},two).plan;
+  b=P.createMonthlyGoal(b,{title:'乙',month:'2027-01'},one).plan;
+  a.groups.reverse();
+  b.academicCalendar={enabled:false,terms:[]};
+  const merged=D.merge(base,a,b);
+  assert.deepEqual(merged,D.merge(base,b,a));
+  assert.deepEqual(merged.groups,a.groups);
+  assert.deepEqual(merged.academicCalendar,b.academicCalendar);
+  assert.deepEqual(merged.monthlyGoals.map(g=>g.title),['新标题','乙','甲']);
+  assert.deepEqual(merged.monthlyGoals[0],{...base.monthlyGoals[0],title:'新标题',progress:'新进度',done:true,doneAt:one,updatedAt:two});
+  assert.deepEqual(merged.memos.slice(4).map(m=>m.id),[a.memos[4].id,b.memos[4].id].sort());
+  const m=merged.memos[2];
+  assert.deepEqual(m.tags,['随记']);
+  assert.deepEqual(m.refs,['old','period']);
+  assert.equal(m.pinned,true);
+  assert.equal(m.updatedAt,two);
+  assert.deepEqual(m.annotations.slice(-2).map(n=>n.text),['另一端','本机']);
+  assert.equal(merged.memos[0].annotations[0].text,'旧记');
+  const reopened=P.updateMonthlyGoal(merged,'goal',{done:false},two).plan;
+  assert.equal(D.merge(merged,reopened,reopened).monthlyGoals[0].doneAt,null);
+});
+test('删除与编辑或入链、不可变元数据、同字段分歧、合并后超限都阻止提交',()=>{
+  const p=F.mixed();
+  const clash=(a,b)=>{
+    assert.throws(()=>D.merge(p,a,b),Conflict);
+    assert.throws(()=>D.merge(p,b,a),Conflict);
+  };
+  const gone=P.removeMemo(p,'old',two);
+  const edit=body=>P.updateMemo(p,'old',{body},one).plan;
+  assert.deepEqual(D.merge(p,gone,p),gone);
+  clash(gone,edit('新'));
+  clash(gone,P.createMemo(p,{body:'引用',refs:['old']},one).plan);
+  clash(gone,P.addMemoAnnotation(p,'old',{source:'user',text:'新增'},one).plan);
+  clash(edit('新'),edit('改'));
+  clash(P.removeGroup(p,0,1,one),P.createMonthlyGoal(p,{month:'2026-12',title:'新目标'},two).plan);
+  const a=F.mixed(),b=F.mixed();
+  a.memos[2].annotations[0].text='a';b.memos[2].annotations[0].text='b';
+  clash(a,b);
+  const changed=F.mixed();
+  changed.memos[0].createdAt='2025-01-01T00:00:00.000Z';
+  clash(changed,p);
+  const extra=P.createMemo(p,{body:'并发新增'},one).plan;
+  const other=structuredClone(extra);
+  other.memos.at(-1).body='同一 ID';
+  clash(extra,other);
+  assert.deepEqual(D.merge(p,extra,extra),extra);
+  const add=n=>({...p,memos:[...p.memos.slice(0,2),{...p.memos[2],
+    annotations:Array.from({length:60},(_,i)=>({...p.memos[2].annotations[0],id:n+i})).concat(p.memos[2].annotations)},p.memos[3]]});
+  clash(add('a'),add('b'));
+});
+test('桌面真实写入前按字节检查，包括 CAS 合并及连续失败',()=>{
+  const p=F.sized(P.MAX_SYNC_BYTES),store=memory(p),sync={syncEnabled:true};
+  assert.equal(commit(store,file(p),p,false,sync).text,file(p));
+  const over=F.sized(P.MAX_SYNC_BYTES+1);
+  const tooLarge=e=>e instanceof D.TooLarge&&e.bytes===2097153&&e.limit===2097152;
+  assert.throws(()=>commit(store,file(p),over,true,sync),tooLarge);
+  assert.equal(store.text,file(p));
+  assert.equal(commit(store,file(p),over).text,file(over));
+  const base=F.sized(P.MAX_SYNC_BYTES-1),local=structuredClone(base),disk=structuredClone(base);
+  local.tasks[0].notes+='x';disk.tasks[1].notes+='y';
+  const race=memory(disk);
+  assert.throws(()=>commit(race,file(base),local,false,sync),tooLarge);
+  assert.equal(race.text,file(disk));
+  let calls=0;
+  assert.throws(()=>commit({CompareWrite:()=>{calls++;return false;},Read:()=>file(F.mixed())},file(F.mixed()),F.mixed()),Conflict);
+  assert.equal(calls,3);
 });

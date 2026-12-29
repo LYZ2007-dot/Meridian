@@ -184,14 +184,14 @@ test('first binding is explicit and Node persists snapshots, revisions and zero-
   const clash = await client().sync({local:initial(task('other'))});
   assert.equal(clash.code,'Conflict');
   assert.equal(clash.local.tasks[0].id,'other');
-  assert.deepEqual(clash.remote,local);
+  assert.deepEqual(clash.remote,Planner.wire(local));
   assert.equal(clash.base,null);
   assert.equal(clash.remoteRev,pushed.rev);
   assert.deepEqual(await client().sync({local:initial()}),{...pushed,status:'pulled'});
   const stale = await put(request,initial(),null);
   assert.equal(stale.status,409);
   assert.equal(stale.headers.get('etag'),pushed.rev);
-  assert.deepEqual(await stale.json(),local);
+  assert.deepEqual(await stale.json(),Planner.wire(local));
   await stop();
   const restarted = await start();
   const response = await restarted.request('/api/plan',{headers:{...auth,'If-None-Match':pushed.rev}});
@@ -242,7 +242,7 @@ test('conflicting drafts, deletions and unknown data survive intact with all thr
     assert.equal(result.code,'Conflict');
     assert.equal(result.local,local);
     assert.equal(result.base,base);
-    assert.deepEqual(result.remote,remote);
+    assert.deepEqual(result.remote,Planner.wire(remote));
     assert.equal(result.remoteRev,remoteRev);
   }
   const newer = {...remote,version:2,future:{sample:true}};
@@ -391,7 +391,7 @@ test('public merge preserves group ordering and catches incompatible snapshots a
 });
 
 test('browser globals load without Node and SSE parser handles split lines and bounded jitter',async()=>{
-  const scripts = ['academic-weeks','model','desktop-sync','cloud-sync'];
+  const scripts = ['academic-weeks','memo-utils','model','desktop-sync','cloud-sync'];
   const browser = vm.createContext({});
   for(const script of scripts)vm.runInContext(await fs.readFile(path.join(__dirname,`../src/${script}.js`),'utf8'),browser);
   assert.equal(vm.runInContext('typeof CloudSync.createClient',browser),'function');
@@ -539,4 +539,40 @@ test('commit reauthorization runs in CAS order and failed notifications do not u
   assert.equal(JSON.parse(plan.body).id,2);
   assert.equal((await update(3)).status,409);
   assert.equal(notices,1);
+});
+
+test('every conditional PUT and raw or expanded pull is checked in UTF-8, including 409 rebase',async()=>{
+  const F=require('./helpers/v21-fixtures.cjs');
+  const base=F.sized(2097151),baseRev='"base"',local=structuredClone(base),remote=structuredClone(base);
+  local.tasks[0].notes+='x';
+  remote.tasks[1].notes+='y';
+  let calls=[];
+  const client=(status,text)=>CloudSync.createClient({token,fetchImpl:async(_,options)=>{
+    calls.push(options);
+    return new Response(text,{status,headers:{ETag:'"remote"'}});
+  }});
+  const over=F.sized(2097153);
+  const denied=await client(200).sync({base,baseRev,local:over});
+  assert.equal(denied.httpStatus,413);
+  assert.equal(denied.local,over);
+  assert.equal(calls.length,0);
+  assert.equal((await client(200).sync({base,baseRev,local})).status,'pushed');
+  assert.equal(Buffer.byteLength(calls.pop().body),2097152);
+  const clash=await client(409,Planner.serialize(remote)).sync({base,baseRev,local});
+  assert.equal(clash.httpStatus,413);
+  assert.equal(clash.code,'HTTP');
+  assert.equal(clash.local,local);
+  assert.deepEqual(clash.remote,remote);
+  assert.equal(calls.length,1);
+  const expanded=structuredClone(over);
+  delete expanded.memos[0].tags;
+  for(const raw of [Planner.serialize(over),Planner.serialize(expanded)]){
+    const result=await client(200,raw).sync();
+    assert.equal(result.httpStatus,413);
+    assert.equal(result.remoteText,raw);
+  }
+  calls=[];
+  const merged=await client(200).sync({base,baseRev,local:remote});
+  assert.equal(merged.ok,true);
+  assert.equal(calls.length,1);
 });

@@ -31,8 +31,8 @@ function shared() {
 }
 
 test('MCP 工具声明完整，读取和改动提示明确',()=>{
-  assert.equal(tools.length,18);
-  assert.equal(new Set(tools.map(t=>t.name)).size,18);
+  assert.equal(tools.length,29);
+  assert.equal(new Set(tools.map(t=>t.name)).size,29);
   const sync=tools.find(t=>t.name==='get_sync_status');
   assert.equal(sync.annotations.readOnlyHint,true);
   assert.deepEqual(sync.inputSchema.properties,{});
@@ -46,7 +46,7 @@ test('MCP 工具声明完整，读取和改动提示明确',()=>{
     assert.equal(tool.annotations.openWorldHint,false);
     if (tool.annotations.readOnlyHint) assert.equal(tool.annotations.destructiveHint,false);
   }
-  assert.equal(tools.filter(t=>t.annotations.readOnlyHint).length,8);
+  assert.equal(tools.filter(t=>t.annotations.readOnlyHint).length,12);
 });
 
 test('新建未排期待办，使用当前首分组，按备注搜索，修改分组、时间和状态',()=>{
@@ -694,4 +694,84 @@ test('可延长/续排事项单次完成与整项结案：周六完成不影响�
   assert.equal(mixUnext.placements[0].outcome,'done');
   assert.equal(mixUnext.placements[0].done,true);
   assert.equal(mixUnext.placements[1].outcome,'unmarked');
+});
+
+const F=require('./helpers/v21-fixtures.cjs');
+test('月计划、随心记新工具的安全提示与嵌套 Schema',()=>{
+  for(const [kind,names] of Object.entries(F.expected().tools)){
+    for(const name of names){
+      const t=tools.find(t=>t.name===name);
+      assert.deepEqual(t.annotations,{readOnlyHint:'QS'.includes(kind),destructiveHint:kind==='E',
+        idempotentHint:kind==='Q',openWorldHint:false},name);
+      for(const field of Object.values(t.inputSchema.properties)){
+        if(field.type==='object')assert.equal(field.additionalProperties,false);
+        if(field.type==='array')assert.ok(field.uniqueItems&&field.maxItems&&field.items.pattern);
+      }
+    }
+  }
+});
+test('月计划与随心记投影、批注分页、跨月转化、解除引用',()=>{
+  const f=fixture(F.mixed()),{run}=f;
+  const list=run('list_monthly_goals',{month:'2026-12',query:'隐私',includeCalendar:true,groupId:0,done:false});
+  assert.equal(list.total,1);
+  assert.equal(list.goals[0].notes,undefined);
+  assert.deepEqual(list.calendar.totals,F.expected().totals);
+  assert.equal(run('list_monthly_goals',{goalId:'goal'}).goals[0].notes,'目标说明隐私哨兵');
+  assert.equal(run('list_monthly_goals',{goalId:'missing'}).total,0);
+  assert.throws(()=>run('list_monthly_goals',{includeCalendar:true}));
+  const {goal}=run('create_monthly_goal',{title:'目标',month:'2027-01',progress:'字'.repeat(159)+'😀'});
+  assert.equal(run('list_monthly_goals',{limit:1}).goals[0].progress.length,159);
+  const converted=run('update_monthly_goal',{goalId:goal.id,toTask:{day}});
+  assert.deepEqual(converted.goal,goal);
+  assert.equal(converted.task.placements[0].day,day);
+  assert.equal(run('delete_monthly_goal',{goalId:goal.id}).deletedGoalId,goal.id);
+  assert.ok(f.plan.tasks.some(t=>t.id===converted.task.id));
+  const first=run('list_memos',{offset:0,limit:1});
+  assert.equal(first.total,3);
+  assert.equal(first.memos[0].body,undefined);
+  assert.equal(first.memos[0].annotationCount,2);
+  assert.equal(run('list_memos',{memoId:'private'}).total,1);
+  const detail=run('list_memos',{memoId:'current',annotationLimit:1,annotationOffset:1}).memos[0];
+  assert.equal(detail.annotations[0].id,'insight');
+  assert.equal(detail.annotationTotal,2);
+  assert.throws(()=>run('list_memos',{annotationOffset:0}));
+  const {memo}=run('create_memo',{body:'  行 \n  '+'文'.repeat(157)+'😀 #AI',refs:['old']});
+  assert.equal(memo.summary,'行 '+'文'.repeat(157)+'…');
+  assert.deepEqual(memo.tags,['ai']);
+  assert.equal(memo.annotations,undefined);
+  const {annotation}=run('add_memo_annotation',{memoId:memo.id,text:'想听雨',source:'ai',perspective:'question'});
+  assert.equal(annotation.perspective,'question');
+  const {task,memo:saved}=run('update_memo',{memoId:memo.id,pinned:true,toTask:{...at(600,620),groupId:1}});
+  assert.equal(saved.annotationCount,1);
+  assert.equal(saved.annotations,undefined);
+  assert.equal(task.title,'行');
+  assert.equal(task.groupId,1);
+  assert.equal(task.notes,memo.body);
+  const copy=run('update_memo',{memoId:memo.id,toMonthlyGoal:{month:'2026-01'}});
+  assert.equal(copy.goal.notes,memo.body);
+  assert.deepEqual(copy.memo,saved);
+  assert.deepEqual(run('delete_memo',{memoId:'private'}),{deletedMemoId:'private',deletedAnnotations:0,removedBacklinks:1});
+  assert.deepEqual(run('list_memos',{memoId:'current'}).memos[0].refs,[]);
+  assert.throws(()=>run('update_memo',{memoId:'old',toTask:{},toMonthlyGoal:{month:'2027-01'}}));
+  assert.throws(()=>run('update_memo',{memoId:'old',toTask:{start:'2026-12-18T14:00'}}));
+  assert.throws(()=>run('update_monthly_goal',{goalId:'goal'}));
+});
+test('统计五分支严格区分筛选条件，提示词与浏览器复制内容相同',()=>{
+  const {run}=fixture(F.mixed());
+  const stats=a=>run('get_memo_stats',a);
+  assert.equal(stats({}).stats.total,3);
+  assert.equal(stats({mode:'summary',query:'批注隐私'}).stats.total,1);
+  assert.equal(stats({mode:'heatmap',year:2026,tag:'学习'}).days.reduce((n,d)=>n+d.count,0),2);
+  assert.deepEqual(stats({mode:'tags',offset:1,limit:1}).tags,[{path:'学习/模电',name:'模电',parent:'学习',count:2,directCount:2}]);
+  assert.equal(stats({mode:'random',archived:'archived'}).memos[0].id,'private');
+  const [related]=stats({mode:'related',memoId:'current',k:1}).matches;
+  assert.equal(related.memoId,'old');
+  assert.ok(related.summary.includes('室友'));
+  for(const a of [{offset:0},{mode:'heatmap',limit:1},{mode:'random',k:1},{mode:'related'},
+    {mode:'related',memoId:'old',query:''},{mode:'related',memoId:'old',archived:'archived'},
+    {mode:'heatmap',year:2025,weeks:12},{mode:'tags',year:2025}])assert.throws(()=>stats(a));
+  F.scopes().forEach((scope,i)=>{
+    const {system,user,...expected}=F.expected().prompts[i];
+    assert.deepEqual(run('build_insight_prompt',scope),{perspective:scope.perspective,...expected});
+  });
 });

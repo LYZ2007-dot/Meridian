@@ -152,16 +152,25 @@ const CloudSync = ((desktop,model)=>{
       const fail=(code,message,extra)=>failure(code,message,{...context,...extra});
       const success=(plan,rev,status)=>({ok:true,plan,rev,status});
       const httpError=response=>fail('HTTP',`Sync server returned HTTP ${response.status}.`,{httpStatus:response.status});
+      const sizeCheck=text=>{
+        const bytes=new TextEncoder().encode(text).byteLength;
+        if(bytes>model.MAX_SYNC_BYTES)throw new desktop.TooLarge(bytes);
+      };
       async function readRemote(response){
         context.remoteRev=response.headers.get('ETag');
         const raw=await response.text();
         context.remote=null;
         context.remoteText=raw;
+        sizeCheck(raw);
         context.remote=JSON.parse(raw);
         if(!validRev(context.remoteRev))throw new InvalidResponse();
-        try{return desktop.parse(raw);}
+        try{
+          const plan=desktop.parse(raw);
+          sizeCheck(model.serialize(plan));
+          return plan;
+        }
         catch(error){
-          if(error instanceof desktop.Incompatible)throw error;
+          if(error instanceof desktop.Incompatible||error instanceof desktop.TooLarge)throw error;
           throw new InvalidResponse();
         }
       }
@@ -193,7 +202,9 @@ const CloudSync = ((desktop,model)=>{
         // One initial write plus up to three CAS retries. Rebase the original draft
         // each time so old remote changes cannot reappear after a newer write.
         for(let attempt=0;attempt<=3;attempt++){
-          const response=await request('plan',{method:'PUT',signal,body:JSON.stringify(next),headers:{
+          const body=model.serialize(next);
+          sizeCheck(body);
+          const response=await request('plan',{method:'PUT',signal,body,headers:{
             'Content-Type':'application/json',...(expected===null?{'If-None-Match':'*'}:{'If-Match':expected})
           }});
           if(response.status===200){
@@ -213,6 +224,7 @@ const CloudSync = ((desktop,model)=>{
         }
         return fail('RetryLimit','The cloud plan kept changing. Try again with the original draft.');
       }catch(error){
+        if(error instanceof desktop.TooLarge)return httpError({status:413});
         if(error instanceof SyntaxError||error instanceof InvalidResponse)return fail('InvalidResponse','Invalid plan response.');
         if(error instanceof desktop.Conflict)return fail('Conflict',error.message);
         if(error instanceof desktop.Incompatible)return fail('Incompatible',error.message);

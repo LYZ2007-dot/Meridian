@@ -8,7 +8,7 @@ const CloudSync = require('../src/cloud-sync.js');
 const revisionOf = text => createHash('sha256').update(text).digest('hex');
 const writer = path.join(__dirname, 'PlanWriter.exe');
 const maxChars = 20 * 1024 * 1024;
-const maxSyncBytes = 2 * 1024 * 1024;
+const maxSyncBytes = P.MAX_SYNC_BYTES;
 const syncLimitMessage = '已开启云同步，单份日程不能超过 2 MiB（UTF-8）。请精简内容后重试，原文件未修改。';
 
 function parse(text) {
@@ -18,7 +18,7 @@ function parse(text) {
   const plan = P.validate(original);
   // validate() normalizes older documents and strips unknown fields. Never
   // let a stale server silently downgrade files written by a future version.
-  return {plan, writable:isDeepStrictEqual(original,plan), revision:revisionOf(text)};
+  return {plan, writable:isDeepStrictEqual({monthlyGoals:[],memos:[],...original},plan), revision:revisionOf(text)};
 }
 
 function storage(args) {
@@ -31,15 +31,18 @@ function storage(args) {
   // Environment.SpecialFolder is authoritative, even if Muse filters env vars.
   const root = run(['--folder']);
   if (root.status !== 0 || !path.isAbsolute(root.stdout)) throw Error('请在 Windows 上运行 build.ps1，重新生成 PlanWriter.exe。');
+  const restores=new WeakMap();
   function previous({profileEpoch,revision}) {
-    let old,action;
+    let old,action,restoreText;
     try{
       const item=ipc('--previous',JSON.stringify({profileEpoch,revision}));
       old=parse(item.text);
       action=item.action;
+      if(item.text.startsWith('{')&&item.text.endsWith('}'))restoreText=item.text;
     }catch{throw Error('没有可以安全撤销的最后一次 MCP 操作。');}
     if(!old.writable)throw Error('备份已改变，不能安全撤销。');
-    return {plan:old.plan,result:{undone:action}};
+    if(restoreText)restores.set(old.plan,{restoreText,revision,profileEpoch});
+    return {plan:old.plan,result:{undone:action},restoreText};
   }
   function ipc(command,input) {
     const child=run([command],input);
@@ -100,6 +103,8 @@ function storage(args) {
       if(!snapshot)return {syncStatus:'desktop'};
       if(snapshot.profileEpoch!==profileEpoch)return {syncStatus:'pending_retry'};
       const {generation,revision,local,baseline,remoteRev}=snapshot;
+      // Never let the automatic sync path normalize a protected local file.
+      if(local&&!parse(local).writable)return {syncStatus:'incompatible'};
       let interrupted;
       const client=CloudSync.createClient({token:'native',fetchImpl:async(_,options)=>{
         const response=await planRequest(snapshot,options);
@@ -115,7 +120,7 @@ function storage(args) {
       if([401,403].includes(result.httpStatus))return {syncStatus:'unauthorized'}; // Writer verified the stop.
       const error=result.ok?null:['Conflict','Incompatible','InvalidState'].includes(result.code)?result.code:
         result.code==='InvalidResponse'?'InvalidState':result.httpStatus===413?'TooLarge':'Offline';
-      const plan=result.ok&&result.rev?JSON.stringify(result.plan):null;
+      const plan=result.ok&&result.rev?P.serialize(result.plan):null;
       if(!ipc('--sync-finish',JSON.stringify({generation,profileEpoch,revision,plan,rev:result.rev,error})))
         return {syncStatus:'pending_retry'};
       if(error)return {syncStatus:({Offline:'pending_offline',Conflict:'conflict',Incompatible:'incompatible',
@@ -148,9 +153,19 @@ function storage(args) {
     if(profileEpoch!==first.profileEpoch)throw Error('当前档案已切换，请重新查询。');
     return {...parse(text),profileEpoch,syncStatus};
   }
-  async function commit(action,base,plan) {
+  async function commit(action,base,plan,restoreText) {
     if (!base.writable) throw Error('文件包含其他版本的字段。请先核对 Meridian 与 MCP 版本，以免丢失数据。');
-    const text = JSON.stringify(P.validate(plan));
+    const normalized=P.validate(plan);
+    if((action==='update_monthly_goal'||action==='update_memo')&&isDeepStrictEqual(base.plan,normalized))
+      return {revision:base.revision,changed:false,syncStatus:base.syncStatus};
+    if(restoreText!==undefined){
+      const proof=restores.get(plan);
+      restores.delete(plan);
+      if(action!=='undo_last_change'||proof?.restoreText!==restoreText||proof.revision!==base.revision||
+         proof.profileEpoch!==base.profileEpoch||!isDeepStrictEqual(parse(restoreText).plan,normalized))
+        throw Error('备份已改变，不能安全撤销。');
+    }
+    const text = restoreText??P.serialize(normalized);
     if (text.length > maxChars) throw Error('日程超过桌面版容量限制。');
     const revision = revisionOf(text);
     if (base.revision === revision) return {revision,changed:false};

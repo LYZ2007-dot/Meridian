@@ -93,7 +93,8 @@ test('Muse discovers the Windows MCP tools and '+(readOnly?'queries an empty pro
       const {tools,input} = JSON.parse(body);
       if (step===0) {
         const names = tools.find(s=>s.name==='mcp__zhaomu')?.tools.map(t=>t.name) || [];
-        assert.equal(names.length,19,'MCP catalog incomplete');
+        assert.equal(names.length,30,'MCP catalog incomplete');
+        assert.deepEqual(names.slice().sort(),[...require('../mcp/tools.cjs').tools.map(t=>t.name),'undo_last_change'].sort());
         for (const [name] of calls) assert.ok(names.includes(name),name);
         for (const extra of ['get_sync_status','list_markers','create_marker','update_marker','delete_marker','get_academic_calendar','update_academic_calendar']) {
           assert.ok(names.includes(extra),extra);

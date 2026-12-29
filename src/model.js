@@ -2,6 +2,7 @@
 // Local calendar dates are represented as ISO dates. Minutes are wall-clock minutes, not elapsed UTC.
 const Planner = (() => {
   const Academic = typeof AcademicWeeks==='object'?AcademicWeeks:(typeof require==='function'?require('./academic-weeks.js'):null);
+  const Memo=typeof module==='object'?require('./memo-utils'):MemoUtils;
   const DEFAULT_THEME='paper';
   const DEFAULT_DONE_STYLE='check';
   const DEFAULT_MARKER_COLOR='#7d4ec2';
@@ -149,6 +150,88 @@ const Planner = (() => {
     return day===today?'today':day===shift(today,1)?'tomorrow':'later';
   }
   const validStamp = s => typeof s==='string' && /^\d{4}-\d\d-\d\dT([01]\d|2[0-3]):[0-5]\d$/.test(s) && validDate(s.slice(0,10));
+  const MAX_SYNC_BYTES=2097152;
+  function wire(plan){
+    const out={...plan};
+    if(Array.isArray(out.monthlyGoals)&&out.monthlyGoals.length===0)delete out.monthlyGoals;
+    if(Array.isArray(out.memos)&&out.memos.length===0)delete out.memos;
+    return out;
+  }
+  const serialize=(plan,space=0)=>JSON.stringify(wire(plan),null,space);
+  const planBytes=plan=>new TextEncoder().encode(serialize(plan)).byteLength;
+  const perspectives=['comfort','meaning','question','small_step','review','custom'];
+  const goalKeys=['month','title','groupId','notes','progress','done'];
+  const memoKeys=['body','pinned','archived','refs'];
+  const noteKeys=['text','source','perspective'];
+  const meta=['id','createdAt','updatedAt'];
+  function ensure(ok,message='月计划或随心记格式有误，请检查内容。'){
+    if(!ok)throw Error(message);
+  }
+  function keys(row,allowed,required=[]){
+    ensure(row&&typeof row==='object'&&!Array.isArray(row)&&Object.keys(row).length&&
+      Object.keys(row).every(k=>allowed.includes(k)&&row[k]!==undefined)&&required.every(k=>Object.hasOwn(row,k)),
+      '请提供正确的字段。');
+  }
+  function content(s,limit,required=false,single=false){
+    ensure(typeof s==='string'&&s.length<=limit&&!/[\0\p{Cs}]/u.test(s)&&(!required||s.trim())&&
+      (!single||!/[\r\n\u2028\u2029]/.test(s)),'文字为空、过长或含无效字符。');
+    return single?s.trim():s.replace(/\r\n?/g,'\n');
+  }
+  function instant(value){
+    ensure(typeof value==='string'&&/^(19|20|21)\d\d-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(value)&&
+      Number.isFinite(Date.parse(value))&&new Date(value).toISOString()===value,'记录时间格式有误。');
+    return value;
+  }
+  const later=(now,old)=>instant(now)>old?now:old;
+  function array(rows,max){
+    ensure(Array.isArray(rows)&&rows.length<=max,'列表格式有误或记录数量超限。');
+    return Array.from(rows);
+  }
+  function collections({monthlyGoals=[],memos=[]},used,groups){
+    function claim(key){
+      ensure(typeof key==='string'&&/^[a-zA-Z0-9_-]{1,80}$/.test(key)&&!used.has(key),'记录编号重复或格式有误。');
+      used.add(key);
+    }
+    function metadata(row){
+      claim(row.id);
+      ensure(instant(row.createdAt)<=instant(row.updatedAt));
+    }
+    const goals=array(monthlyGoals,5000).map(g=>{
+      const fields=[...goalKeys,'doneAt',...meta];
+      keys(g,fields,fields);
+      metadata(g);
+      const {id,month,groupId,done,doneAt,createdAt,updatedAt}=g;
+      ensure(typeof month==='string'&&validDate(month+'-01'),'请填写正确的月份。');
+      ensure(groups.has(groupId),'请选择已有分组。');
+      ensure(typeof done==='boolean'&&(done?createdAt<=instant(doneAt)&&doneAt<=updatedAt:doneAt===null));
+      return {id,month,title:content(g.title,300,true,true),groupId,notes:content(g.notes,20000),
+        progress:content(g.progress,2000),done,doneAt,createdAt,updatedAt};
+    });
+    const cards=array(memos,10000),memoIds=new Set(cards.map(m=>m?.id));
+    return {monthlyGoals:goals,memos:cards.map(m=>{
+      const fields=[...memoKeys,'annotations',...meta];
+      keys(m,[...fields,'tags'],fields);
+      metadata(m);
+      const {id,pinned,archived,createdAt,updatedAt}=m;
+      ensure(typeof pinned==='boolean'&&typeof archived==='boolean');
+      const body=content(m.body,20000,true),tags=Memo.parseTags(body);
+      if(Object.hasOwn(m,'tags'))ensure(array(m.tags,64).length===tags.length&&
+        tags.every((t,i)=>t===m.tags[i]),'随心记标签与正文不符。');
+      const refs=array(m.refs,32);
+      ensure(refs.every((r,i)=>r!==id&&memoIds.has(r)&&(!i||r>refs[i-1])),'引用须指向其他已有随心记，按编号排序且不重复。');
+      const annotations=array(m.annotations,100).map(a=>{
+        keys(a,['id',...noteKeys,'createdAt'],['id','source','text','createdAt']);
+        claim(a.id);
+        ensure(instant(a.createdAt)>=createdAt&&a.createdAt<=updatedAt);
+        ensure(a.source==='user'?!Object.hasOwn(a,'perspective'):
+          a.source==='ai'&&Object.hasOwn(a,'perspective')&&perspectives.includes(a.perspective),'请核对批注来源与视角。');
+        return {id:a.id,text:content(a.text,10000,true),source:a.source,
+          ...(a.source==='ai'?{perspective:a.perspective}:{}),createdAt:a.createdAt};
+      });
+      return {id,body,tags,pinned,archived,annotations,refs,createdAt,updatedAt};
+    })};
+  }
+
   function validate(data) {
     if (!data || data.version!==1 || !Array.isArray(data.tasks)) throw Error('无法识别这份备份。');
     const list=data.groups===undefined?defaultGroups():data.groups;
@@ -226,7 +309,8 @@ const Planner = (() => {
       ...(data.doneStyle==='slash'?{doneStyle:'slash'}:{}),
       ...(academic?{academicCalendar:academic}:{}),
       titleSize:[16,18,20,22].includes(data.titleSize)?data.titleSize:18,
-      step:[5,15,30].includes(data.step)?data.step:15, startHour:Number.isInteger(data.startHour)&&data.startHour>=0&&data.startHour<=23?data.startHour:8};
+      step:[5,15,30].includes(data.step)?data.step:15, startHour:Number.isInteger(data.startHour)&&data.startHour>=0&&data.startHour<=23?data.startHour:8,
+      ...collections(data,new Set([...ids,...sessionIds,...markerIds]),groupIds)};
   }
   // Build only the visible slice of each multi-day event. Overlapping events share a day column.
   function layout(tasks,day) {
@@ -312,7 +396,99 @@ const Planner = (() => {
     }
     return ranges;
   }
-  function removeGroup(plan,source,destination){
+  const utcNow=()=>new Date().toISOString();
+  function lookup(list,key){
+    const row=list.find(r=>r.id===key);
+    ensure(row,'找不到记录，请重新查询。');
+    return row;
+  }
+  function saveRecord(plan,collection,row,previous){
+    const rows=plan[collection];
+    const next=validate({...plan,[collection]:previous?rows.map(r=>r===previous?row:r):[...rows,row]});
+    return {plan:next,[collection==='memos'?'memo':'goal']:lookup(next[collection],row.id)};
+  }
+  function createMonthlyGoal(plan,input,now=utcNow()){
+    keys(input,goalKeys,['month','title']);
+    return saveRecord(plan,'monthlyGoals',{id:id(),groupId:plan.groups[0].id,notes:'',progress:'',done:false,
+      ...input,doneAt:input.done?now:null,createdAt:now,updatedAt:now});
+  }
+  function updateMonthlyGoal(plan,goalId,patch,now=utcNow()){
+    keys(patch,goalKeys);
+    const old=lookup(plan.monthlyGoals,goalId),at=later(now,old.updatedAt);
+    const g={...old,...patch};
+    g.title=content(g.title,300,true,true);
+    g.notes=content(g.notes,20000);
+    g.progress=content(g.progress,2000);
+    if(g.done!==old.done)g.doneAt=g.done?at:null;
+    if(goalKeys.some(k=>g[k]!==old[k]))g.updatedAt=at;
+    return saveRecord(plan,'monthlyGoals',g,old);
+  }
+  function removeMonthlyGoal(plan,goalId){
+    lookup(plan.monthlyGoals,goalId);
+    return validate({...plan,monthlyGoals:plan.monthlyGoals.filter(g=>g.id!==goalId)});
+  }
+  function sortedRefs(refs){
+    const list=array(refs,32);
+    ensure(list.every(r=>typeof r==='string'));
+    return list.sort();
+  }
+  function createMemo(plan,input,now=utcNow()){
+    keys(input,memoKeys,['body']);
+    const m={id:id(),pinned:false,archived:false,refs:[],annotations:[],...input,createdAt:now,updatedAt:now};
+    m.refs=sortedRefs(m.refs);
+    return saveRecord(plan,'memos',m);
+  }
+  function updateMemo(plan,memoId,patch,now=utcNow()){
+    keys(patch,memoKeys);
+    const old=lookup(plan.memos,memoId),at=later(now,old.updatedAt);
+    const m={...old,...patch};
+    m.body=content(m.body,20000,true);
+    delete m.tags; // Recompute from the normalized body in validate().
+    m.refs=sortedRefs(m.refs);
+    if(m.body!==old.body||m.pinned!==old.pinned||m.archived!==old.archived||
+       JSON.stringify(m.refs)!==JSON.stringify(old.refs))m.updatedAt=at;
+    return saveRecord(plan,'memos',m,old);
+  }
+  function addMemoAnnotation(plan,memoId,input,now=utcNow()){
+    keys(input,noteKeys,['text','source']);
+    const old=lookup(plan.memos,memoId),at=later(now,old.updatedAt);
+    const note={id:id(),...input,createdAt:at};
+    const saved=saveRecord(plan,'memos',{...old,annotations:[...old.annotations,note],updatedAt:at},old);
+    return {...saved,annotation:lookup(saved.memo.annotations,note.id)};
+  }
+  function removeMemo(plan,memoId,now=utcNow()){
+    instant(now);
+    lookup(plan.memos,memoId);
+    return validate({...plan,memos:plan.memos.filter(m=>m.id!==memoId).map(m=>m.refs.includes(memoId)?
+      {...m,refs:m.refs.filter(r=>r!==memoId),updatedAt:later(now,m.updatedAt)}:m)});
+  }
+  function copyMemo(plan,memoId,groupId=plan.groups[0].id){
+    const {body}=lookup(plan.memos,memoId);
+    const line=body.split(/[\n\u2028\u2029]/).find(s=>s.trim()).trim();
+    const title=line.slice(0,300).replace(/[\uD800-\uDBFF]$/,'').trimEnd();
+    return {title,notes:body,groupId};
+  }
+  function makeMonthlyGoal(plan,memoId,month,groupId,now=utcNow()){
+    return createMonthlyGoal(plan,{month,...copyMemo(plan,memoId,groupId)},now);
+  }
+  function makeTask(plan,source,when,groupId){
+    keys(source,['memoId','goalId']);
+    ensure(Object.keys(source).length===1);
+    if(when!==null){
+      keys(when,['day','start','end']);
+      ensure(Object.hasOwn(when,'day')?Object.keys(when).length===1&&validDate(when.day):
+        validStamp(when.start)&&validStamp(when.end)&&when.start<when.end&&duration(when.start,when.end)<=525600,
+        '请填写正确的安排日期或时段。');
+    }
+    const copy=Object.hasOwn(source,'memoId')?copyMemo(plan,source.memoId):lookup(plan.monthlyGoals,source.goalId);
+    const task={...blank(),title:copy.title,notes:copy.notes,color:groupId===undefined?copy.groupId:groupId};
+    ensure(!plan.tasks.some(t=>t.id===task.id),'事项编号重复。');
+    const next=validate(arrangeTask(plan,task,null,when,false,''));
+    return {plan:next,task:lookup(next.tasks,task.id)};
+  }
+  function removeGroup(plan,source,destination,now=utcNow()){
+    instant(now);
+    lookup(plan.groups,source);
     const groups=plan.groups.filter(g=>g.id!==source);
     if(!groups.length)throw Error('请至少保留一个分组。');
     const tasks=plan.tasks.map(t=>{
@@ -320,7 +496,12 @@ const Planner = (() => {
       if(!groups.some(g=>g.id===destination))throw Error('请选择接收事项的分组。');
       return {...t,color:destination};
     });
-    return {...plan,groups,tasks};
+    const monthlyGoals=(plan.monthlyGoals||[]).map(g=>{
+      if(g.groupId!==source)return g;
+      ensure(groups.some(group=>group.id===destination),'请选择接收月计划的分组。');
+      return {...g,groupId:destination,updatedAt:later(now,g.updatedAt)};
+    });
+    return {...plan,groups,tasks,monthlyGoals};
   }
   function removeTask(plan,id){
     const sessions=plan.sessions?.flatMap(s=>{
@@ -580,9 +761,11 @@ const Planner = (() => {
     return rememberDetached(next,removed,true);
   }
   function initial() {
-    return {version:1,tasks:[],groups:defaultGroups(),showOverdue:true,zoom:60,theme:DEFAULT_THEME,titleSize:18,step:15,startHour:8};
+    return {version:1,tasks:[],groups:defaultGroups(),showOverdue:true,zoom:60,theme:DEFAULT_THEME,titleSize:18,step:15,startHour:8,monthlyGoals:[],memos:[]};
   }
   return {dateKey,dateObj,shift,daysBetween,monday,validDate,time,minute,stamp,nowKey,id,blank,blankMarker,toPoint,offset,duration,scheduled,unscheduled,missed,validate,layout,placeBlocks,conflicts,initial,
+    createMonthlyGoal,updateMonthlyGoal,removeMonthlyGoal,createMemo,updateMemo,addMemoAnnotation,removeMemo,
+    makeTask,makeMonthlyGoal,wire,serialize,planBytes,MAX_SYNC_BYTES,
     START_MINUTE,columnDate,columnPoint,columnOffset,columnLabel,scrollMinute,outcome,itemOutcome,itemDone,itemIncomplete,itemMarked,occurrenceProgress,isExtendable,withOutcome,setTaskOutcome,setOccurrenceOutcome,deadlineAt,deadlineState,missedAt,doneStyle,academicCalendar,groupTones,groupSymbols,removeGroup,
     DEFAULT_MARKER_COLOR,markerColors,validHexColor,putMarker,removeMarker,
     sessionItem,sessionsFor,placements,isOrdinarySingle,isPlainSession,sameRange,effectiveOutcome,
