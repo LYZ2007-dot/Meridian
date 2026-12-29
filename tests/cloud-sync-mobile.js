@@ -193,7 +193,9 @@ async function accountScenarios(browser,mobile,engine,screenshots){
     await openLogin();
     assert.deepEqual(calls,['GET /api/health']);
     await shot('login');
+    assert.equal(await $('#auth-password').getAttribute('placeholder'),null);
     await tap('#authRegister');
+    assert.match(await $('#auth-password').getAttribute('placeholder'),/至少 8 位字符/);
     await fill('username',username);
     await fill('email',email);
     const invite=await f.invite();
@@ -214,17 +216,43 @@ async function accountScenarios(browser,mobile,engine,screenshots){
         return r.top>=document.querySelector('#sheetBody').getBoundingClientRect().top-1&&r.bottom<=innerHeight+1;
       }));
     }
-    await page.setViewportSize(mobile.viewport);
     const code=mailer.messages[0].code;
     assert.equal(await $('#auth-code').getAttribute('inputmode'),'numeric');
-    await fill('code',code==='000123'?'000124':'000123');
-    assert.ok(await $('#auth-code').evaluate(el=>el.value.startsWith('000')));
+    const wrong=code==='000123'?'000124':'000123';
+    const checkError=async(pattern,expectedCode,expectedPassword)=>{
+      await tap('#authSubmit');
+      await $('#authNotice[role=alert]').filter({hasText:pattern}).waitFor();
+      assert.ok(await $('#authNotice').evaluate(el=>{
+        const r=el.getBoundingClientRect(),panel=document.querySelector('#sheetBody').getBoundingClientRect();
+        return document.activeElement===el&&r.top>=panel.top-1&&r.bottom<=panel.bottom+1&&
+          el.nextElementSibling.id==='authSubmit'&&document.querySelector('#authSend').disabled;
+      }));
+      for(const [field,value] of Object.entries({username,email,inviteCode:invite,code:expectedCode,password:expectedPassword}))
+        assert.ok(await $('#auth-'+field).inputValue()===value,field+' was cleared');
+    };
+    await fill('code','001');
+    const short='🌊'.repeat(7);
+    await fill('password',short);
+    await checkError(/6 位数字/,'001',short);
+    await fill('code',wrong);
+    await checkError(/新密码.*8/,wrong,short);
+    assert.ok(!calls.includes('POST /api/auth/register'));
     await fill('password',password);
-    await tap('#authSubmit');
-    await $('#authNotice').filter({hasText:/验证码有误/}).waitFor();
-    assert.equal(await $('#auth-username').inputValue(),username);
+    await page.evaluate(()=>{
+      const original=window.fetch;
+      window.fetch=(url,options)=>{
+        if(!url.endsWith('/api/auth/register'))return original(url,options);
+        window.fetch=original;
+        return Promise.reject(new TypeError());
+      };
+    });
+    await checkError(/无法确认注册结果/,wrong,password);
+    await page.setViewportSize(mobile.viewport);
+    assert.ok(await $('#auth-code').evaluate(el=>el.value.startsWith('000')));
+    await checkError(/验证码有误/,wrong,password);
     await fill('code',code);await tap('#authSubmit');
     await $('#recoveryCode').waitFor();
+    assert.equal(await $('#sheetForm').evaluate(form=>form.noValidate),false);
     const recovery=await $('#recoveryCode').textContent();
     assert.ok(/^mr_[\w-]{32}$/.test(recovery));
     await shot('recovery');
@@ -518,6 +546,7 @@ async function accountScenarios(browser,mobile,engine,screenshots){
     assert.equal(await read(key),original);
     console.log('PASS root preserved, re-login restored account copy, explicit copy from root only and stale cross-tab response/form blocked');
     await openLogin();await tap('#authReset');await tap('#authRecovery');
+    assert.match(await $('#auth-newPassword').getAttribute('placeholder'),/至少 8 位字符/);
     const replacement=randomBytes(20).toString('hex');
     await fill('identifier',email);await fill('recoveryCode',recovery);await fill('newPassword',replacement);
     await tap('#authSubmit');await $('#recoveryCode').waitFor();
@@ -526,7 +555,10 @@ async function accountScenarios(browser,mobile,engine,screenshots){
     await fill('identifier',username);await fill('password',replacement);await tap('#authSubmit');
     await activate(username);
     assert.equal(await read(aKey),copy);
-    await tap('#changePassword');await fill('currentPassword',replacement);await fill('newPassword',password);
+    await tap('#changePassword');
+    assert.match(await $('#auth-newPassword').getAttribute('placeholder'),/至少 8 位字符/);
+    assert.equal(await $('#auth-currentPassword').getAttribute('placeholder'),null);
+    await fill('currentPassword',replacement);await fill('newPassword',password);
     await tap('#authSubmit');await $('#cloudToken').waitFor();
     await login(email,password);await activate(username);
     await $('#cloudEnabled').check();await ready();
@@ -630,6 +662,7 @@ async function verificationScenarios(browser,mobile){
     await tap('#logout');await tap('#confirmOK');await page.locator('#cloudToken').waitFor();
     now+=61000;
     await tap('#useAccount');await tap('#authReset');await fill('email',email);
+    assert.match(await page.locator('#auth-newPassword').getAttribute('placeholder'),/至少 8 位字符/);
     await tap('#authSend');
     await page.locator('#authNotice').filter({hasText:/如该邮箱可用于找回/}).waitFor();
     await server.meridian.drainMail();

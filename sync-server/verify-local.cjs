@@ -15,6 +15,75 @@ const Cloud=require('../src/cloud-sync');
 const key=()=>randomBytes(32).toString('base64url');
 let stage='setup';
 
+// Run the real worker with maintenance enabled before instrumenting the copy
+// for the WebSocket tests. PUBLIC_ORIGIN is only a header/virtual browser
+// origin. Every HTTP request, including the mail adapter, goes to loopback.
+async function verifyBootstrap({entry,config,persistTo,adminSecret,readCode}){
+  const origin=process.env.MERIDIAN_TEST_ORIGIN||'https://plan.example.com';
+  assert.ok(/^https:\/\/[a-z0-9.-]+$/.test(origin));
+  const settings=(await fs.readFile(config,'utf8')).replace('http://127.0.0.1',origin)
+    .replace('AUTH_MODE = "account"','AUTH_MODE = "hybrid"')
+    .replace('# LEGACY_ACCESS','LEGACY_ACCESS').replace('# MAIL_FROM','MAIL_FROM')
+    .replace('REQUIRE_EMAIL = "false"','REQUIRE_EMAIL = "true"')
+    .replace('PLAN_MAINTENANCE = "false"','PLAN_MAINTENANCE = "true"');
+  const maintenance=path.resolve('maintenance.toml');
+  await fs.writeFile(maintenance,settings);
+  await fs.writeFile('.dev.vars','ADMIN_SECRET='+adminSecret+'\nAUTH_PEPPER='+key()+
+    '\nSYNC_TOKEN='+key()+'\nRESEND_API_KEY='+key()+'\n',{mode:0o600});
+  const engine=process.env.SHIYU_BROWSER;
+  if(engine)await fs.cp(path.join(__dirname,'../ios/Zhaomu/Web'),'dist',{recursive:true});
+  const worker=await require('wrangler').unstable_dev(entry,{config:maintenance,local:true,port:0,logLevel:'none',persistTo,
+    experimental:{forceLocal:true,disableDevRegistry:true,disableExperimentalWarning:true,watch:false}});
+  let browser;
+  try{
+    const baseUrl='http://127.0.0.1:'+worker.port,email='owner@example.test';
+    const client=Cloud.createAuthClient({baseUrl,fetchImpl:(url,opts)=>fetch(url,{...opts,headers:{...opts.headers,Origin:origin}})});
+    const health=await client.health();
+    assert.ok(health.authMode==='hybrid'&&health.emailVerification);
+    const invite=await fetch(baseUrl+'/api/admin/invites/create',{method:'POST',redirect:'error',
+      headers:{Authorization:'Bearer '+adminSecret,'Content-Type':'application/json'},
+      body:JSON.stringify({bootstrap:true,boundEmail:email,maxUses:1,note:'',expiresAt:new Date(Date.now()+600000).toISOString()})});
+    assert.equal(invite.status,201);
+    const {inviteCode}=await invite.json();
+    const fields={username:'Owner',email,inviteCode,password:key().slice(0,8)};
+    if(engine){
+      const {chromium,webkit,devices}=require('playwright');
+      browser=engine==='webkit'?await webkit.launch():await chromium.launch({channel:'msedge'});
+      const page=await browser.newPage({...devices['iPhone 13'],serviceWorkers:'block',reducedMotion:'reduce'});
+      page.setDefaultTimeout(10000);
+      const calls=[];
+      await page.route('**/*',async route=>{
+        const request=route.request(),url=new URL(request.url());
+        if(url.origin!==origin)return route.abort();
+        if(url.pathname.startsWith('/api/')){
+          if(request.method()==='POST'&&await request.headerValue('origin')!==origin)return route.abort();
+          calls.push(url.pathname);
+        }
+        const response=await route.fetch({url:baseUrl+url.pathname,maxRedirects:0});
+        await route.fulfill({response});
+      });
+      await page.goto(origin);
+      for(const id of ['settings','useAccount','authRegister'])await page.tap('#'+id);
+      for(const [name,value] of Object.entries(fields))await page.fill('#auth-'+name,value);
+      await page.tap('#authSend');
+      await page.locator('#authSend:disabled').filter({hasText:/秒后重发/}).waitFor();
+      await page.fill('#auth-code',await readCode());
+      await page.tap('#authSubmit');
+      await page.locator('#recoveryCode').waitFor();
+      assert.ok(/^mr_[\w-]{32}$/.test(await page.textContent('#recoveryCode')));
+      assert.deepEqual(calls,['/api/health','/api/auth/send-register-code','/api/auth/register']);
+    }else{
+      await client.sendRegisterCode({email,inviteCode});
+      const result=await client.register({...fields,code:await readCode()});
+      assert.ok(result.user.emailVerified&&result.recoveryCode);
+    }
+    console.log('workerd hybrid readonly maintenance: verified bootstrap registration and recovery ('+(engine||'Node')+')');
+  }finally{
+    await browser?.close();
+    await worker.stop();
+  }
+}
+
 async function verify(){
   const temp=process.cwd();
   let worker,ws,provider;
@@ -46,11 +115,18 @@ async function verify(){
 
     // Keep workerd's real fetch and redirect handling, but send only to loopback.
     const deliveries=[];
+    let ownerCode;
     provider=createServer((req,res)=>{
       deliveries.push([req.method,req.url,req.headers['user-agent']]);
-      req.resume();
-      if(deliveries.length===2)res.writeHead(302,{Location:'/must-not-follow'});
-      res.end();
+      let body='';
+      req.setEncoding('utf8');
+      req.on('data',chunk=>body+=chunk);
+      req.on('end',()=>{
+        const mail=JSON.parse(body);
+        if(mail.to[0]==='owner@example.test')ownerCode=/\d{6}/.exec(mail.text)?.[0];
+        if(deliveries.length===2)res.writeHead(302,{Location:'/must-not-follow'});
+        res.end();
+      });
     });
     provider.listen(0,'127.0.0.1');
     await once(provider,'listening');
@@ -60,10 +136,26 @@ async function verify(){
     assert.ok(adapter.includes(endpoint));
     await fs.writeFile(mail,adapter.replaceAll(endpoint,'http://127.0.0.1:'+provider.address().port+'/emails'));
 
+    const entry=path.join(temp,'src','worker.js'),adminSecret=key();
+    const {DatabaseSync}=require('node:sqlite');
+    const dir=path.join(persistTo,'v3/d1/miniflare-D1DatabaseObject');
+    const file=(await fs.readdir(dir)).find(file=>/^[a-f0-9]+\.sqlite$/.test(file));
+    const dbPath=path.join(dir,file);
+    stage='maintenance bootstrap registration';
+    await verifyBootstrap({entry,config,persistTo,adminSecret,readCode:async()=>{
+      const db=new DatabaseSync(dbPath,{readOnly:true});
+      try{
+        const challenge=db.prepare("SELECT status FROM email_codes WHERE purpose='register' AND email='owner@example.test'");
+        for(let i=0;i<100&&challenge.get()?.status!=='sent';i++)await delay(50);
+        assert.ok(ownerCode&&challenge.get()?.status==='sent');
+        return ownerCode;
+      }finally{db.close();}
+    }});
+    deliveries.length=0;
+
     // Test-only instrumentation on the disposable source copy. A constructor
     // nonce distinguishes genuine wake-up from a warm socket. Check D1 CHECK
     // rollback after an earlier successful write in the same batch.
-    const entry=path.join(temp,'src','worker.js');
     const code=await fs.readFile(entry,'utf8');
     await fs.writeFile(entry,code.replace('this.ctx=state;', 'this.ctx=state; this.instance=crypto.randomUUID();')
       .replace('return await this.service.fetch(request,p??{kind:\'token\',spaceId:this.space});',
@@ -81,7 +173,6 @@ async function verify(){
         catch{rejected=true;}
         if(!rejected||(await o.db.all('SELECT * FROM tx_guard')).length)throw Error();
       }`));
-    const adminSecret=key();
     await fs.writeFile('.dev.vars','ADMIN_SECRET='+adminSecret+'\nAUTH_PEPPER='+key()+'\n',{mode:0o600});
     stage='local dev';
     worker=await require('wrangler').unstable_dev(entry,{config,local:true,port:0,logLevel:'none',persistTo,
@@ -97,10 +188,6 @@ async function verify(){
     assert.equal(response.status,201);
     const {inviteCode}=await response.json();
     stage='workerd Resend delivery and redirect refusal';
-    const {DatabaseSync}=require('node:sqlite');
-    const dir=path.join(persistTo,'v3/d1/miniflare-D1DatabaseObject');
-    const file=(await fs.readdir(dir)).find(file=>/^[a-f0-9]+\.sqlite$/.test(file));
-    const dbPath=path.join(dir,file);
     const mailDb=new DatabaseSync(dbPath,{readOnly:true});
     try{
       const readStatus=mailDb.prepare("SELECT status FROM email_codes WHERE purpose='register' AND email=?");

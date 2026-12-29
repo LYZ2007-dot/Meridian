@@ -55,7 +55,7 @@ export function email(value){
 }
 export const identifier = value => value.includes('@')?email(value):username(value)?.toLowerCase();
 export const clean = value => !/[\p{Cs}\p{Cc}]/u.test(value);
-export function password(value,min=15){
+export function password(value,min=8){
   const size=Array.from(value).length;
   return size>=min&&size<=128&&clean(value)&&!!value.trim();
 }

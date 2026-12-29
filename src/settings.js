@@ -135,8 +135,10 @@ function bindCloud(){
 const authErrors={
   invalid_username:'用户名需为 3–32 个汉字、字母或数字，可在中间或末尾使用 _ 和 -。',
   invalid_email:'请检查邮箱格式。',invalid_credentials:'账号或密码不正确，请重新输入。',
-  invalid_invite:'邀请码不可用，请检查后重试。',invalid_reset:'账号或重置凭证无效，请重新检查。',
-  weak_password:'新密码需为 15–128 个字符，不能只用空格或包含控制字符。',
+  invalid_invite:'邀请码无效、已过期或与邮箱不符。',invalid_reset:'账号或重置凭证无效，请重新检查。',
+  code_format:'请输入邮件中的 6 位数字验证码。',bootstrap_unavailable:'站长注册窗口尚未开启或已关闭，请联系站长。',
+  unavailable:'账号服务暂时不可用，请稍后重试。',forbidden_origin:'服务器不允许此站点访问。',
+  weak_password:'新密码需为 8–128 个字符，不能只用空格或包含控制字符。',
   invalid_code:'验证码错误或已过期，请重新输入。',registration_unavailable:'暂时无法注册，请核对用户名和邮箱。',
   email_disabled:'此服务器未开启邮件验证。',already_verified:'邮箱已经验证。',
   unauthorized:'授权已失效，请重新登录。',candidate_expired:'登录确认已过期，请重新登录。',
@@ -158,14 +160,26 @@ function openAccount(start){
   const code=()=>`<div class="auth-code">${field('code','邮箱验证码','text','inputmode="numeric" maxlength="6" pattern="[0-9]{6}" placeholder="6 位数字"')}
     ${action('send','发送验证码','secondary')}</div>`;
   const identifier=field('identifier','用户名或邮箱'),email=field('email','邮箱','email');
-  const password=key=>field(key,key==='currentPassword'?'当前密码':key==='password'&&page==='login'?'密码':'新密码（15–128 个字符）','password');
-  function hint(text){$('#accountHint',box).textContent=text;}
+  const password=key=>{
+    if(key==='currentPassword')return field(key,'当前密码','password');
+    if(page==='login')return field(key,'密码','password');
+    return field(key,'新密码（8–128 个字符）','password','placeholder="至少 8 位字符，可用好记的短语"');
+  };
+  function hint(text,error=false){
+    const status=$('#accountHint',box);
+    status.setAttribute('role',error?'alert':'status');
+    status.textContent=text;
+  }
   function show(next,content,title){
     clearInterval(timer);
     page=next;
     box.innerHTML=titleBar(title)+`<p class="auth-origin"></p><form id="accountForm" autocomplete="off">${content}</form>
-      <p role="status" aria-live="polite" id="accountHint"></p>`;
+      <p role="status" tabindex="-1" aria-atomic="true" id="accountHint"></p>`;
     $('.auth-origin',box).textContent=next==='connect'?'仅连接你信任的服务器。':origin;
+    if(next==='register'){
+      $('form',box).noValidate=true;
+      $('button[type=submit]',box).before($('#accountHint',box));
+    }
     if(next==='saved')$('[data-close]',box).hidden=true;
     if($('[data-auth=send]',box)){
       const tick=()=>{
@@ -257,6 +271,10 @@ function openAccount(start){
           ${info.emailVerified?'':action('verifyEmail','补验邮箱','secondary')}${action('changePassword','修改密码','secondary')}`,esc(info.username));
       }else if(page==='login'||page==='register'){
         if(data.inviteCode)data.inviteCode=data.inviteCode.trim();
+        if(page==='register'){
+          const error=CloudSync.registrationError(data);
+          if(error){hint(authErrors[error],true);return;}
+        }
         const {recoveryCode,...identity}=await request(page,data,true);
         candidate=identity;
         if(recoveryCode)saved(recoveryCode);
@@ -280,13 +298,20 @@ function openAccount(start){
         }
       }
     }catch(e){
-      if(kind!=='send')for(const input of $$('input[type=password],input[name=code]',box))input.value='';
+      if(page!=='register'&&kind!=='send')for(const input of $$('input[type=password],input[name=code]',box))input.value='';
       if(e.retryAfter&&kind==='send')resendAt=Date.now()+e.retryAfter*1000;
-      hint((authErrors[e.error]||'请求失败，请检查网络和服务器设置。')+(e.retryAfter?' 请在 '+e.retryAfter+' 秒后重试。':''));
+      const uncertain=page==='register'&&kind!=='send'&&(!e.error||['invalid_response','network_error'].includes(e.error));
+      const message=uncertain?'无法确认注册结果，请先尝试登录。如未收到恢复码，请联系站长。':
+        authErrors[e.error]||'请求失败，请检查网络和服务器设置。';
+      hint(message+(e.retryAfter?' 请在 '+e.retryAfter+' 秒后重试。':''),true);
     }finally{
       busy=false;
       box.inert=false;
-      if(box.open&&!box.contains(document.activeElement))$('form input,form button,[data-close]',box)?.focus();
+      const status=$('#accountHint',box);
+      if(box.open&&status?.textContent&&status.matches('[role=alert]')){
+        status.focus({preventScroll:true});
+        status.scrollIntoView({block:'center'});
+      }else if(box.open&&!box.contains(document.activeElement))$('form input,form button,[data-close]',box)?.focus();
     }
   }
   box.onsubmit=e=>{e.preventDefault();void run('submit');};

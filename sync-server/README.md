@@ -75,7 +75,7 @@ token 的 `emailVerification` 为 false，`realtime` 为 sse。hybrid 的 ws 指
 
 ### 账号
 
-用户名先 trim、NFKC，3–32 位，首字符限 ASCII 字母数字或一至鿿，后续允许下划线与连字符，ASCII 大小写不敏感。邮箱 trim 后整体小写，ASCII 总长不超过 254，本地部分 1–64，可含字母数字和 `._%+-`，点不可连续或首尾，域至少两段，每段 1–63，允许内部连字符。保留加号与点。含 @ 的 identifier 只按邮箱处理。新密码原样 15–128 个 Unicode 码点，排除控制字符、未配对代理项和全空白。
+用户名先 trim、NFKC，3–32 位，首字符限 ASCII 字母数字或一至鿿，后续允许下划线与连字符，ASCII 大小写不敏感。邮箱 trim 后整体小写，ASCII 总长不超过 254，本地部分 1–64，可含字母数字和 `._%+-`，点不可连续或首尾，域至少两段，每段 1–63，允许内部连字符。保留加号与点。含 @ 的 identifier 只按邮箱处理。新密码原样 8–128 个 Unicode 码点，排除控制字符、未配对代理项和全空白。
 
 `user` 示例为 `{"id":"12345678-1234-4234-8234-123456789abc","username":"Alice","email":"alice@example.test","emailVerified":true}`。账号接口以 `/api/auth/` 为前缀。表中 `user` 指该完整对象。token 部署全部返回 404。
 
@@ -222,7 +222,7 @@ try {
 
 ## 验证
 
-在仓库根目录分组运行。最后一项使用已有 Wrangler 开发依赖，只在系统临时目录创建隔离配置和本地 D1，先 dry-run 未改动的源码，再在临时副本标记构造实例，确认真实 workerd 休眠后仍能收到推送，并验证 32 条空闲连接过期后新会话可立即连接。无需登录、远端数据库或真实邮件。
+在仓库根目录分组运行。最后一项使用已有 Wrangler 开发依赖，只在系统临时目录创建隔离配置和本地 D1。先 dry-run 未改动的源码，再用回环邮件服务验证 hybrid 只读维护窗口内的站长注册和恢复码，最后验证 workerd 休眠唤醒和 32 条空闲连接过期后新会话接入。无需登录、远端数据库或真实邮件。
 
 ```sh
 node --test tests/cloud-sync.test.cjs
@@ -232,3 +232,5 @@ node --test tests/model.test.js tests/desktop-sync.test.cjs
 npm ci --prefix sync-server
 node sync-server/verify-local.cjs
 ```
+
+默认用 Node 验证注册。若已安装 Playwright，先运行 `node build-ios.js`，将 `SHIYU_BROWSER` 设为 `msedge` 或 `webkit` 再运行最后一项，即可用手机 PWA 从发码一直验证到恢复码页。可用 `MERIDIAN_TEST_ORIGIN` 指定模拟的 HTTPS 源，浏览器请求全部拦截并转到本机 workerd。

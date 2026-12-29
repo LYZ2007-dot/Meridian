@@ -136,10 +136,11 @@ window.Mobile = (() => {
     if(canUndo)notice.querySelector('button').onclick=undo;
     noticeTimer=setTimeout(()=>notice.hidden=true,canUndo?4000:3100);
   }
-  function sheet({title,html,action='保存',onSubmit,onCancel,allowSync=false}){
+  function sheet({title,html,action='保存',onSubmit,onCancel,allowSync=false,noValidate=false}){
     if(sheetBox.hidden)returnFocus=document.activeElement;
     notice.hidden=true;
     activeSheet={onSubmit,onCancel,allowSync};
+    form.noValidate=noValidate;
     $('#sheetTitle').textContent=title;
     $('#sheetCancel').textContent=action?'取消':'完成';
     $('#sheetSave').hidden=!action;

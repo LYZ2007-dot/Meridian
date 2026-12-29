@@ -193,7 +193,11 @@ namespace Shiyu {
       string code=await input.ReadLineAsync();
       if(!System.Text.RegularExpressions.Regex.IsMatch(code??"",@"\A[0-9]{6}\z"))throw new Exception("Missing test code");
       await web.ExecuteScriptAsync("$('#accountForm [name=code]').value='"+code+"';"+
-        "$('#accountForm [name=password]').value='desktop test long password';$('#accountForm').requestSubmit()");
+        "$('#accountForm [name=password]').value='short';$('#accountForm').requestSubmit()");
+      await Expect(web,@"$('#accountHint')?.textContent.includes('8–128') && document.activeElement===$('#accountHint') &&
+        $('#accountForm [name=inviteCode]').value.length===35 && $('#accountForm [name=code]').value.length===6 &&
+        $('#accountForm [name=password]').value==='short' && $('[data-auth=send]').disabled","Registration error lost focus or inputs");
+      await web.ExecuteScriptAsync("$('#accountForm [name=password]').value='desktop test long password';$('#accountForm').requestSubmit()");
       await Expect(web,"$('#recoveryDisplay')?.textContent.length===35 && !window.leaked","Recovery missing or private data leaked");
       await web.ExecuteScriptAsync("$('#accountForm').requestSubmit()");
       await Expect(web,"!!$('#recoveryDisplay') && !cloudState.enabled","Skipped recovery acknowledgement");
@@ -249,6 +253,8 @@ namespace Shiyu {
       web=await Reloaded(window,web,"cloudState.username==='DeskOne' && !cloudState.enabled && !data.tasks.length");
       await web.ExecuteScriptAsync(@"$('#accountManage').click()");
       await Expect(web,"!!$('[data-auth=changePassword]') && !document.body.innerText.includes('@example.test')","Me leaked email");
+      await web.ExecuteScriptAsync("$('[data-auth=changePassword]').click()");
+      await Expect(web,"$('#accountForm [name=newPassword]').placeholder.includes('至少 8 位字符') && !$('#accountForm [name=currentPassword]').placeholder","New password hint missing");
       await web.ExecuteScriptAsync(@"$('#accountDialog').close();
         (async()=>{
           const rejected=await cloudCall('sendVerifyCode',{url:'http://127.0.0.1:1',payload:{}});

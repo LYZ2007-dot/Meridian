@@ -204,11 +204,17 @@ dialog p{font-size:14px;line-height:1.8;color:#52676e;overflow-wrap:anywhere}
 .auth-field{display:grid;gap:6px;font-size:14px;min-width:0}
 .auth-field input{border:1px solid var(--line);padding:9px 11px;border-radius:8px;height:42px;color:var(--ink);background:var(--page,white);width:100%}
 .auth-field input:focus{outline:2px solid var(--accent);outline-offset:1px}
+#accountForm input[type=password]::placeholder{color:#747474;opacity:1}
 .auth-code{display:grid;align-items:end;grid-template-columns:minmax(0,1fr) auto;gap:10px}
 #accountDialog .auth-code button{font-size:13px;padding-inline:12px}
 #accountDialog form button{min-height:40px;height:auto;padding-block:7px}
 #accountDialog [data-auth=send]:disabled{opacity:1;color:var(--ink-soft,var(--muted))}
 #accountHint{margin-top:12px;font-size:13px}
+#accountForm #accountHint{margin:0}
+#accountHint[role=alert]{
+  color:#ac382d;font-size:14px;font-weight:600;line-height:1.5;border-left:3px solid currentColor;
+  padding:9px 11px;border-radius:5px;background:#fff1ec;scroll-margin-block:12px
+}
 #recoveryDisplay{padding:14px;background:var(--wash,var(--soft));border-radius:8px;font:16px/1.6 Consolas,monospace;user-select:all;overflow-wrap:anywhere}
 .auth-check{display:flex;align-items:center;gap:8px;font-size:14px}
 .auth-check input{width:17px;height:17px;accent-color:var(--accent)}
@@ -221,6 +227,8 @@ dialog p{font-size:14px;line-height:1.8;color:#52676e;overflow-wrap:anywhere}
   #accountDialog .auth-code button{padding-inline:7px}
 }
 @media (prefers-color-scheme:dark){
+  :root.desktop #accountHint[role=alert]{color:#ffb0a2;background:#482e2b}
+  :root.desktop #accountForm input[type=password]::placeholder{color:#bdbdbd}
   :root.desktop dialog:is(#settings,#accountDialog,#cloudConflict){
     color-scheme:dark;--page:#222625;--ink:#f4f3ee;--ink-soft:#b9c3bf;--muted:#b9c3bf;--wash:#363e3c;--line:#4b5551;--accent:#96daca;
     background:var(--page);border-color:var(--line);color:var(--ink)

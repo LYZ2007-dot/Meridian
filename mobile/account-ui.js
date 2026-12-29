@@ -4,7 +4,9 @@
   const {$,esc}=M;
   const messages={
     invalid_request:'请检查填写内容和服务器地址。',invalid_username:'用户名须为 3–32 位汉字、字母、数字、下划线或连字符，首位须为文字或数字。',
-    invalid_email:'请填写有效的邮箱地址。',weak_password:'新密码须有 15–128 个字符，不能全为空格。',
+    invalid_email:'请填写有效的邮箱地址。',weak_password:'新密码需要 8–128 个字符，不能全为空白或包含控制字符。',
+    code_format:'请输入邮件中的 6 位数字验证码。',bootstrap_unavailable:'站长注册窗口尚未开启或已关闭，请联系站长。',
+    unavailable:'账号服务暂时不可用，请稍后重试。',rate_limited:'请求过于频繁，请稍后重试。',
     invalid_code:'验证码有误或已失效，请检查后重试。',invalid_reset:'找回信息有误或已失效，请重新核对。',
     invalid_credentials:'账号或密码有误，或账号已停用。',invalid_invite:'邀请码无效、已过期或与邮箱不符。',
     registration_unavailable:'注册未成功，请更换用户名或邮箱后重试。',email_disabled:'服务器未开启邮件验证，请使用恢复码找回密码。',
@@ -32,7 +34,8 @@
   const email=field('email','邮箱','email','autocomplete="email"');
   const identifier=field('identifier','用户名或邮箱','text','autocomplete="username"');
   const password=(name,label,kind)=>field(name,label,'password','autocomplete="'+kind+'-password"');
-  const newPassword=name=>password(name,'新密码 · 15–128 个字符','new');
+  const newPassword=name=>field(name,'新密码 · 8–128 个字符','password',
+    'autocomplete="new-password" placeholder="至少 8 位字符，可用好记的短语"');
   const code=`<div class="code-line">${field('code','邮箱验证码','text',
     'inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" placeholder="6 位数字"')}
     ${button('authSend','发送验证码')}</div>`;
@@ -86,7 +89,7 @@
         break;
     }
     const backToLogin=['register','resetEmail','resetRecovery'].includes(mode);
-    M.sheet({title:titles[mode],allowSync:true,action:'',onCancel(){
+    M.sheet({title:titles[mode],allowSync:true,noValidate:mode==='register',action:'',onCancel(){
       if(busy)return false;
       if(mode==='recovery'){notice('请先保存恢复码并确认。',true);return false;}
       clearInterval(timer);
@@ -98,7 +101,7 @@
       <section data-mode="${mode}" id="accountForm" class="cloud-settings" aria-labelledby="sheetTitle">
         <p class="account-server">${M.icon('CloudCheck',18)}<span>${esc(location.host)}</span></p>
         ${content}
-        <p id="authNotice" role="status" aria-live="polite" ${hint?'':'hidden'}>${esc(hint)}</p>
+        <p id="authNotice" role="status" tabindex="-1" aria-atomic="true" ${hint?'':'hidden'}>${esc(hint)}</p>
         ${actions[mode]?`<button type="submit" class="account-primary" id="authSubmit">${actions[mode]}</button>`:''}
         ${links?`<div class="account-actions">${links}</div>`:''}
       </section>`});
@@ -110,8 +113,10 @@
       delete info.recoveryCode;
     }
     function notice(text,error=false){
+      status.setAttribute('role',error?'alert':'status');
       status.textContent=text;status.hidden=!text;status.classList.toggle('auth-error',error);
-      if(text)status.scrollIntoView({block:'nearest'});
+      if(error)status.focus({preventScroll:true});
+      if(text)status.scrollIntoView({block:error?'center':'nearest'});
     }
     function show(next,data,message){
       clearInterval(timer);
@@ -161,6 +166,10 @@
       for(const input of box.querySelectorAll('input')){
         const key=input.id.slice(5);
         body[key]=['inviteCode','recoveryCode'].includes(key)?input.value.trim():input.value;
+      }
+      if(mode==='register'){
+        const error=CloudSync.registrationError(body);
+        if(error)throw MobileProfiles.fail(error);
       }
       if(mode==='resetEmail')body.method='email';
       if(mode==='resetRecovery')body.method='recovery';

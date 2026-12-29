@@ -336,13 +336,19 @@ async function visual(){
       await page.addInitScript(()=>{
         window.__SHIYU_DESKTOP__=true;
         let text='',listener;
+        window.registerCalls=0;
         window.chrome.webview={
           hostObjects:{sync:{planStore:{Read:()=>text,CompareWrite:(_,next)=>{text=next;return true;}}}},
           addEventListener:(_,fn)=>listener=fn,postMessage:message=>{
             const {id,action}=JSON.parse(message.slice(6));
             const data={health:{authMode:'account',emailVerification:true},sendRegisterCode:{retryAfter:60},
               register:{candidateId:'sample',username:'MeridianLab',emailVerified:true,recoveryCode:'•'.repeat(35)}}[action];
-            queueMicrotask(()=>listener({data:{cloudReply:id,value:{ok:true,data}}}));
+            let value={ok:true,data};
+            if(action==='register'){
+              const error=['invalid_code','network_error'][window.registerCalls++];
+              if(error)value={ok:false,error,httpStatus:error==='invalid_code'?400:0};
+            }
+            setTimeout(()=>listener({data:{cloudReply:id,value}}),30);
           }
         };
       });
@@ -361,12 +367,41 @@ async function visual(){
       await page.fill('#accountForm input','http://127.0.0.1:8123');
       await page.click('#accountForm .primary');
       await capture('login');
+      assert.equal(await page.locator('[name=password]').getAttribute('placeholder'),null);
+      await page.click('[data-auth=forgot]');
+      assert.match(await page.locator('[name=newPassword]').getAttribute('placeholder'),/至少 8 位字符/);
+      await page.click('[data-auth=recovery]');
+      assert.match(await page.locator('[name=newPassword]').getAttribute('placeholder'),/至少 8 位字符/);
+      await page.click('[data-auth=login]');
       await page.click('[data-auth=register]');
+      assert.match(await page.locator('[name=password]').getAttribute('placeholder'),/至少 8 位字符/);
       await page.click('[data-auth=send]');
       await page.waitForFunction(()=>document.querySelector('[data-auth=send]').disabled);
       await capture('register');
-      await page.evaluate(()=>document.querySelector('#accountForm').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true})));
+      await page.setViewportSize({width:1000,height:640});
+      const fields={username:'MeridianLab',email:'test@example.test',inviteCode:'demo',code:'012345',password:'短'.repeat(7)};
+      const fill=(key,value)=>page.fill('#accountForm [name='+key+']',value);
+      for(const [key,value] of Object.entries(fields))await fill(key,value);
+      async function retry(expected,calls){
+        await page.click('#accountForm .primary');
+        await page.locator('#accountHint[role=alert]').filter({hasText:expected}).waitFor();
+        assert.ok(await page.evaluate(({fields,calls})=>{
+          const form=document.querySelector('#accountForm'),hint=document.querySelector('#accountHint');
+          const r=hint.getBoundingClientRect(),d=form.closest('dialog').getBoundingClientRect();
+          return !form.closest('dialog').inert&&document.activeElement===hint&&
+            r.top>=d.top&&r.bottom<=d.bottom&&hint.nextElementSibling.type==='submit'&&
+            form.querySelector('[data-auth=send]').disabled&&window.registerCalls===calls&&
+            Object.entries(fields).every(([name,value])=>form.elements.namedItem(name).value===value);
+        },{fields,calls}));
+      }
+      await retry(/新密码.*8/,0);
+      fields.password='合'.repeat(7)+'🌊';
+      await fill('password',fields.password);
+      await retry(/验证码错误/,1);
+      await retry(/无法确认注册结果/,2);
+      await page.click('#accountForm .primary');
       await page.waitForSelector('#recoveryDisplay');
+      assert.equal(await page.locator('#accountForm input[type=password]').count(),0);
       await capture('recovery');
       await page.evaluate(()=>{
         document.querySelector('#accountDialog').close();

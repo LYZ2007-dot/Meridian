@@ -229,18 +229,71 @@ test('NFKC, email and Unicode validation, duplicate privacy, digests only and ex
 test('new passwords count Unicode scalars and preserve spaces, no arbitrary ids or code when email is off',async t=>{
   const f=await setup(t,{mailer:null}),a=f.auth();
   const data={...sample,inviteCode:await f.invite()};
-  for(const value of [' '.repeat(20),'a'.repeat(14),'🐚'.repeat(129),password+'\u007f',password+'\ud800'])
+  for(const value of [' '.repeat(20),'a'.repeat(7),'🐚'.repeat(129),password+'\u007f',password+'\ud800']){
+    assert.equal(Cloud.registrationError({...data,password:value}),'weak_password');
     await bad(a.register({...data,password:value}),'weak_password');
+  }
   for(const extra of [{spaceId:'personal-plan'},{code:'012345'},{userId:randomUUID()}])
     await bad(a.register({...data,...extra}),'invalid_request');
   await bad(a.register({...data,username:'@bob'}),'invalid_username');
-  const pwd=' '+'🐚'.repeat(14);
+  const pwd=' '+'🐚'.repeat(7);
+  assert.equal(Cloud.registrationError({...data,password:pwd}),null);
   await a.register({...data,password:pwd});
   await bad(a.login({identifier:email,password:pwd.trim()}),'invalid_credentials');
   await a.login({identifier:email,password:pwd});
   const {email:normalize}=await import('../sync-server/src/common.js');
   for(const raw of ['a..b@c.d','a.@c.d','.a@c.d','@a.b','a@@b.c','a@-b.c','a@a','a@域.名','a@a_.com',
     'a'.repeat(65)+'@a.b','a@'+'x'.repeat(64)+'.com'])assert.equal(normalize(raw),null);
+});
+
+test('8–128 Unicode code points also apply to password changes and both reset methods',async t=>{
+  const f=await setup(t),user=await f.register(),a=f.auth(),active=f.auth(user.token);
+  const seven='🍃'.repeat(7),eight=seven+'8';
+  const change=newPassword=>active.changePassword({currentPassword:password,newPassword});
+  await bad(change(seven),'weak_password');
+  await change(eight);
+  await a.login({identifier:email,password:eight});
+  const recover=newPassword=>a.resetPassword({method:'recovery',identifier:email,recoveryCode:user.recoveryCode,newPassword});
+  await bad(recover(seven),'weak_password');
+  await recover('a'.repeat(8));
+  f.advance(61000);
+  await a.sendResetCode({email});
+  const code=await f.code('reset');
+  const reset=newPassword=>a.resetPassword({method:'email',email,code,newPassword});
+  await bad(reset(seven),'weak_password');
+  await reset(eight);
+  const id=user.user.id;
+  await f.admin('users/reset-password',{id,newPassword:seven},400);
+  await f.admin('users/reset-password',{id,newPassword:'b'.repeat(8)});
+  const last='🍃'.repeat(128);
+  await f.auth((await a.login({identifier:email,password:'b'.repeat(8)})).token)
+    .changePassword({currentPassword:'b'.repeat(8),newPassword:last});
+  await a.login({identifier:email,password:last});
+});
+
+test('maintenance registration rejects a short password before checking the emailed code, then accepts a retry',async t=>{
+  const origin='https://plan.example.com';
+  const f=await setup(t,{authMode:'hybrid',legacyAccess:'readonly',planMaintenance:true,requireEmail:true,publicOrigin:origin});
+  const inviteCode=await f.invite({bootstrap:true,boundEmail:email});
+  const body=await f.registration(sample,inviteCode);
+  const short={...body,password:'🌊'.repeat(7)};
+  assert.equal(Cloud.registrationError(short),'weak_password');
+  await bad(f.auth().register(short),'weak_password',{httpStatus:400});
+  const bucket=f.one('SELECT count FROM auth_rate_limits WHERE reset_at=?',f.time+15*60000);
+  assert.equal(bucket.count,1);
+  assert.equal(f.one('SELECT COUNT(*) AS n FROM auth_rate_limits WHERE reset_at=?',f.time+15*60000).n,1);
+  assert.equal(f.one('SELECT attempts FROM email_codes').attempts,0);
+  assert.equal(f.one('SELECT used FROM invites').used,0);
+  assert.equal(f.one('SELECT COUNT(*) AS n FROM users').n,0);
+  body.password=short.password+' ';
+  assert.equal(Cloud.registrationError(body),null);
+  const reply=await f.post(authPath+'register',body,{Origin:origin});
+  assert.equal(reply.status,201);
+  const result=await reply.json();
+  assert.ok(result.user.emailVerified&&/^mr_[\w-]{32}$/.test(result.recoveryCode));
+  assert.equal(f.one('SELECT status FROM email_codes').status,'spent');
+  assert.equal(f.one('SELECT used FROM invites').used,1);
+  assert.equal(f.one('SELECT space_id FROM users').space_id,'personal-plan');
 });
 
 test('invalid and revoked invitations reserve nothing, expiry and unique bootstrap ownership',async t=>{

@@ -47,6 +47,17 @@ const CloudSync = ((desktop,model)=>{
     return !extra.length&&/^[a-z0-9._%+-]{1,64}$/.test(local)&&!/^\.|\.\.|\.$/.test(local)&&
       domain?.includes('.')&&domain.split('.').every(part=>/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(part));
   }
+  // Both registration forms use the server's Unicode rules. HTML minlength
+  // counts UTF-16 units and would accept some passwords shorter than 8.
+  function registrationError({username,email,inviteCode,code,password}){
+    if(!/^[A-Za-z0-9一-鿿][A-Za-z0-9一-鿿_-]{2,31}$/.test(username.trim().normalize('NFKC')))return 'invalid_username';
+    if(/[^\x00-\x7f]/.test(email.trim())||!validAddress(email.trim().toLowerCase()))return 'invalid_email';
+    if(!inviteCode.trim())return 'invalid_invite';
+    if(code!==undefined&&!/^[0-9]{6}$/.test(code))return 'code_format';
+    const size=Array.from(password).length;
+    if(size<8||size>128||!password.trim()||/[\p{Cs}\p{Cc}]/u.test(password))return 'weak_password';
+    return null;
+  }
   const validUser=u=>exact(u,'id','username','email','emailVerified')&&typeof u.id==='string'&&
     /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(u.id)&&
     typeof u.username==='string'&&/^[A-Za-z0-9一-鿿][A-Za-z0-9一-鿿_-]{2,31}$/.test(u.username)&&
@@ -258,7 +269,7 @@ const CloudSync = ((desktop,model)=>{
     const ceiling=Math.min(maxMs,initialMs*2**Math.max(0,attempt));
     return Math.round(ceiling*(0.5+0.5*random()));
   }
-  return {createClient,createAuthClient,parseSocketMessage,createEventParser,reconnectDelay};
+  return {createClient,createAuthClient,registrationError,parseSocketMessage,createEventParser,reconnectDelay};
 })(typeof module==='object'?require('./desktop-sync'):DesktopSync,
    typeof module==='object'?require('./model'):Planner);
 if(typeof module==='object')module.exports=CloudSync;
