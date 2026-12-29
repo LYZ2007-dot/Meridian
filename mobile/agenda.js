@@ -306,18 +306,26 @@
   }
   function scrollAgenda(range){
     const view=$('#view');
+    const task=range?.taskId&&'[data-edit="'+range.taskId+'"]';
+    let target;
     if(S.grid&&!range?.day){
       const grid=$('#timeScroll');
       const y=range?.start?Math.max(0,P.columnOffset(range.start,S.day)-35):P.scrollMinute(M.data.startHour);
       view.scrollTop=!range&&$('.loose')?0:grid.offsetTop+y*(M.data.zoom+22)/60;
-      const block=range?.id&&grid.querySelector('[data-id="'+range.id+'"]');
+      const block=(task&&grid.querySelector('.block'+task))||(range?.id&&grid.querySelector('[data-id="'+range.id+'"]'));
       if(block)grid.scrollLeft=Math.max(0,block.offsetLeft-12);
+      target=block;
     }else{
       const at=range?.start?Math.max(0,P.columnOffset(range.start,S.day)):null;
       const selector=range?.day?'.loose .joint':'.moment[data-at="'+at+'"]';
-      const row=(range?.id&&$(selector+'[data-id="'+range.id+'"]'))||
-        (range?.taskId&&$(selector+' [data-edit="'+range.taskId+'"]'))||$(selector);
+      target=task&&$(selector+' .entry'+task);
+      const row=target||(range?.id&&$(selector+'[data-id="'+range.id+'"]'))||$(selector);
       view.scrollTop=row?Math.max(0,view.scrollTop+row.getBoundingClientRect().top-view.getBoundingClientRect().top-22):0;
+    }
+    if(range?.highlight&&target){
+      target.focus({preventScroll:true});
+      target.classList.add('agenda-target');
+      setTimeout(()=>target.classList.remove('agenda-target'),3000);
     }
   }
   Object.assign(M,{agenda,scrollAgenda,showDeadlines,showMarkers});

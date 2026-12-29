@@ -47,7 +47,7 @@ const MobileProfiles=(()=>{
   // All mutators are synchronous. With no Web Locks, the readwrite transaction
   // itself serializes the pointer check and localStorage writes across tabs.
   // Publish the pointer last. Roll back earlier writes on quota/IDB failure.
-  function run(work,{credentials=!!id}={}){
+  function run(work,{credentials=!!id,verify}={}){
     const execute=async()=>{
       const before=new Map(),after=new Map(),rollback=[];
       function set(name,value){
@@ -63,6 +63,9 @@ const MobileProfiles=(()=>{
         return result;
       }
       try{
+        // Verify external IDB state under the same Web Lock, before opening
+        // the short session transaction. Its mutator must stay synchronous.
+        if(verify&&navigator.locks&&!await verify())return false;
         if(!credentials&&navigator.locks)return commit();
         const db=await database();
         return await new Promise((resolve,reject)=>{
@@ -70,9 +73,24 @@ const MobileProfiles=(()=>{
           const store=tx.objectStore('sessions');
           const get=store.get(id||'root');
           let result,error;
-          get.onsuccess=()=>{
+          const finish=()=>{
             try{result=commit(store,get.result);}
             catch(e){error=e;tx.abort();}
+          };
+          get.onsuccess=()=>{
+            if(!verify||navigator.locks)return finish();
+            // Without Web Locks, config replacements and generated notes
+            // share this readwrite transaction as a mutex. Keep it open only
+            // for the short, separate AI database operation (never network).
+            let valid;
+            verify().then(ok=>{valid=!!ok;},e=>{error=e;valid=false;});
+            function resume(){
+              if(valid===undefined)store.getKey('root').onsuccess=resume;
+              else if(error)tx.abort();
+              else if(valid)finish();
+              else result=false;
+            }
+            resume();
           };
           tx.oncomplete=()=>resolve(result);
           tx.onabort=()=>reject(error||fail('storage'));

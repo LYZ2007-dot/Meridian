@@ -160,7 +160,7 @@
       jump.onclick=()=>{
         $('#toast').hidden=true;
         if(goal){S.month=result.goal.month;S.tab='month';M.render();openGoal(result.goal.id);}
-        else if(when)M.goDay(when.day||P.columnDate(when.start),{...when,id:result.task.id});
+        else if(when)M.goDay(when.day||P.columnDate(when.start),{...when,taskId:result.task.id,highlight:true});
         else editTask({id:result.task.id,day:S.day});
       };
       $('#toast').append(jump);

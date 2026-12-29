@@ -28,6 +28,10 @@
         <button id="cloudNow" type="button">立即同步</button>
         <button id="cloudReview" type="button" hidden>查看冲突</button>
       </div>
+      <div id="cloudCopies" class="cloud-footer" hidden>
+        <button id="cloudExportLocal" type="button">导出本机副本</button>
+        <button id="cloudExportRemote" type="button">导出云端副本</button>
+      </div>
       ${account?`<div class="account-actions">
         <button type="button" id="useAccount">${needsLogin?'重新登录':'切换账号'}</button>
         <button type="button" id="verifyAccount" ${needsLogin||emailVerified?'hidden':''}>验证邮箱</button>
@@ -40,7 +44,7 @@
   function updateCloudSettings(){
     const status=$('#cloudStatus');
     const sync=M.sync?.status;
-    $('#settings').classList.toggle('has-cloud-conflict',sync?.kind==='conflict');
+    $('#settings').classList.toggle('has-cloud-conflict',sync?.kind==='conflict'||!!sync?.copies);
     if(!status||!sync)return;
     status.dataset.kind=sync.kind;
     if(status.textContent!==sync.text)status.textContent=sync.text;
@@ -48,6 +52,7 @@
     const review=sync.kind==='conflict'&&(saved.account||
       $('#cloudServer').value===saved.serverUrl&&$('#cloudToken').value===saved.token);
     $('#cloudReview').hidden=!review;
+    $('#cloudCopies').hidden=!sync.copies;
     $('#cloudNow').hidden=review||!!saved.needsLogin;
     $('#cloudNow').disabled=!saved.enabled||M.locked||sync.kind==='working';
     const saving=M.sync.configuring;
@@ -88,6 +93,8 @@
     }
     $('#cloudNow').onclick=async()=>{if(await save())M.sync.retry();};
     $('#cloudReview').onclick=()=>M.sync.showConflict();
+    $('#cloudExportLocal').onclick=()=>M.sync.exportCopy(false);
+    $('#cloudExportRemote').onclick=()=>M.sync.exportCopy(true);
     M.wireAccount();
     updateCloudSettings();
   }
@@ -188,14 +195,14 @@
       }
     };
   }
-  async function exportFile(){
-    const value=P.serialize(M.data);
+  async function exportFile(plan=M.data,copy=''){
+    const value=P.serialize(plan);
     try{
       if(native){
         if(await native.postMessage({action:'export',value}))toast('备份已导出');
         return;
       }
-      const file=new File([value],'Meridian-'+P.dateKey()+'.json',{type:'application/json'});
+      const file=new File([value],'Meridian-'+(copy?copy+'-':'')+P.dateKey()+'.json',{type:'application/json'});
       if(location.protocol==='https:'&&navigator.canShare?.({files:[file]})){
         await navigator.share({files:[file]});
         return;

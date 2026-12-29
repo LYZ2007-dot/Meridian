@@ -57,7 +57,21 @@ window.Mobile = (() => {
       catch{node.innerHTML=capacity();}
     },220);
   }
-  async function change(plan,message,{restore=false,undo=false,fromCloud=false,commit}={}){
+  // Reapply the inverse of the last local edit on top of the cloud update.
+  // Rebase older entries only when exposed, not 30 entire plans per pull.
+  function rebaseUndo(next){
+    const entry=undoLog.at(-1);
+    if(!entry||entry.after===next||DesktopSync.same(entry.after,next))return;
+    try{
+      const before=DesktopSync.merge(entry.after,entry.before,next);
+      if(!DesktopSync.same(before,next)&&(!Mobile.sync?.enabled||P.planBytes(before)<=P.MAX_SYNC_BYTES)){
+        entry.before=before;entry.after=next;
+        return;
+      }
+    }catch{/* A conflicting inverse must never overwrite another device's edit. */}
+    undoLog.length=0;
+  }
+  async function change(plan,message,{restore=false,undo=false,fromCloud=false,commit,guard,verify}={}){
     if(MobileProfiles.invalid){toast('本机档案指针损坏，已暂停写入。');return false;}
     if(writing){toast('正在保存，请稍后再试');return false;}
     if(missingBridge){toast('无法连接本机存储，请重新载入');return false;}
@@ -71,6 +85,7 @@ window.Mobile = (() => {
       writing=false;toast(limitMessage(bytes));return false;
     }
     try{
+      if(guard&&!guard())return false;
       if(native)await native.postMessage({action:'write',value});
       else if(Mobile.sync){
         // Update the exact snapshot with the localStorage write. A heartbeat
@@ -80,7 +95,7 @@ window.Mobile = (() => {
           saved=value;
           ctx.onAbort(()=>{saved=old;});
         };
-        if(!await Mobile.sync.writePlan(value,{backup:!protectedRead,commit,track}))return false;
+        if(!await Mobile.sync.writePlan(value,{backup:!protectedRead,commit,track,guard,verify}))return false;
       }else{
         const old=localStorage.getItem(key);
         if(old!==saved){toast('另一窗口已改动数据，请刷新后再编辑');return false;}
@@ -102,15 +117,19 @@ window.Mobile = (() => {
       if(!fromCloud)queueMicrotask(()=>Mobile.sync?.settle());
     }
     if(fromCloud){
-      undoLog.length=0;
-      notice.querySelector('button')?.remove();
-    }else if(undo)undoLog.pop();
-    else if(!protectedRead){
-      undoLog.push(data);
+      if(commit?.discardUndo)undoLog.length=0;
+      else rebaseUndo(next);
+      if(!undoLog.length)notice.querySelector('button')?.remove();
+    }else if(undo){
+      undoLog.pop();
+      rebaseUndo(next);
+    }else if(!protectedRead){
+      undoLog.push({before:data,after:next});
       if(undoLog.length>30)undoLog.shift();
     }
     Mobile.invalidateMemoIndex?.();
     saved=value;data=next;protectedRead=false;
+    Mobile.refreshInsight?.();
     if(!fromCloud)Mobile.sync?.localChange();
     index();
     if(fromCloud)Mobile.renderSynced();
@@ -121,7 +140,7 @@ window.Mobile = (() => {
   }
   async function undo(){
     if(!undoLog.length)return false;
-    return change(undoLog.at(-1),'已撤销',{undo:true});
+    return change(undoLog.at(-1).before,'已撤销',{undo:true});
   }
   async function previous(){
     if(!MobileProfiles.current())throw MobileProfiles.fail('stale');

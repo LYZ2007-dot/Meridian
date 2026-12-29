@@ -50,6 +50,204 @@ async function reached(mock){
   for(let i=0;i<200&&!mock.counts().post;i++)await new Promise(r=>setTimeout(r,20));
   assert.equal(mock.counts().post,1);
 }
+const holdLock=page=>page.evaluate(()=>new Promise(ready=>{
+  navigator.locks.request('meridian-profiles-v2',()=>new Promise(release=>{
+    window.unlock=release;ready();
+  }));
+}));
+const insight=async page=>{
+  await page.click('[data-tab=memos]');
+  await page.click('[data-memo-id=current] [data-memo-ai]');
+  await page.waitForSelector('[data-ai-copy]:enabled');
+};
+async function settingsRaces(browser,origin,mock){
+  const page=await pageAt(browser,origin),$=s=>page.locator(s);
+  const before=await page.evaluate(()=>Mobile.ai.getConfig());
+  await page.click('#settings');await page.click('#aiSettings summary');
+  await page.fill('[data-ai-url]',mock.baseUrl);await page.fill('[data-ai-model]','fixture-v1');
+  await page.fill('[data-ai-key]',secret);
+  await holdLock(page);
+  await page.click('[data-ai-store]');
+  const next='https://model.example.test';
+  await page.fill('[data-ai-url]',next+'/v1');await page.fill('[data-ai-key]',secret+'-other');
+  await page.evaluate(()=>window.unlock());
+  await $('[data-ai-feedback]').filter({hasText:/变化/}).waitFor();
+  assert.ok(!await page.inputValue('[data-ai-key]'));
+  assert.deepEqual(await page.evaluate(()=>Mobile.ai.getConfig()),before);
+  await page.fill('[data-ai-key]',secret);await page.click('[data-ai-store]');
+  await $('[data-ai-feedback]').filter({hasText:/已保存/}).waitFor();
+  const saved=await page.evaluate(()=>Mobile.ai.getConfig());
+  assert.equal(saved.value.baseUrl,next+'/v1');
+  await page.evaluate(serverUrl=>{window.changeOrigin=Mobile.sync.configure({enabled:false,serverUrl});},next);
+  await page.click('#confirmOK');
+  assert.equal(await page.evaluate(()=>window.changeOrigin),'');
+  const failure=()=>page.evaluate(()=>Mobile.ai.getConfig().catch(e=>e.code));
+  await $('[data-ai-clear]').filter({hasText:/失效/}).waitFor();
+  assert.equal(await failure(),'invalid_config');
+  assert.equal(await $('[data-ai-key],[data-ai-url],[data-ai-test]').count(),0);
+  await page.click('[data-ai-clear]');await page.click('#confirmCancel');
+  assert.equal(await failure(),'invalid_config');
+  await page.click('[data-ai-clear]');await page.click('#confirmOK');
+  await $('[data-ai-feedback]').filter({hasText:/已清除/}).waitFor();
+  const fresh=await page.evaluate(()=>Mobile.ai.getConfig());
+  assert.notEqual(fresh.configVersion,saved.configVersion);
+  assert.deepEqual(fresh.value,before.value);
+  await page.context().close();
+  console.log('PASS endpoint/key edits under a held lock abort, invalidated same-origin config requires confirmed reset');
+}
+async function profileRaces(browser,origin){
+  for(const otherTab of [true,false]){
+    const page=await pageAt(browser,origin);
+    await insight(page);
+    await page.selectOption('[data-ai-view]','custom');
+    await page.fill('[data-ai-custom]','仅旧档案自定义指令');
+    await page.fill('[data-ai-reply]','保留手写草稿');
+    assert.match(await page.inputValue('[data-ai-preview]'),/仅旧档案自定义指令/);
+    if(otherTab){
+      const peer=await page.context().newPage();
+      await peer.goto(origin);await peer.waitForSelector('#app:not([inert])');
+      await peer.evaluate(()=>MobileProfiles.run(ctx=>ctx.set(MobileProfiles.pointer,
+        JSON.stringify({profileKey:'b'.repeat(64),profileEpoch:'a'.repeat(32)}))));
+      await page.bringToFront();
+    }else{
+      // Same key, new epoch. No 'storage' event in the writing document.
+      await page.evaluate(()=>{
+        localStorage.setItem(MobileProfiles.pointer,JSON.stringify({profileKey:null,profileEpoch:'c'.repeat(32)}));
+        document.querySelector('[data-ai-copy]').click();
+      });
+    }
+    await page.waitForSelector('[data-ai-copy]:disabled');
+    assert.match(await page.innerText('[data-ai-status]'),/档案已切换/);
+    assert.equal(await page.inputValue('[data-ai-reply]'),'保留手写草稿');
+    assert.equal(await page.inputValue('[data-ai-custom]'),'');
+    assert.equal(await page.inputValue('[data-ai-preview]'),'');
+    assert.equal(await page.locator('[data-ai-old],[data-ai-goal],[data-ai-period-id]').count(),0);
+    assert.doesNotMatch(await page.textContent('#aiPanel'),/焊好|室友|仅旧档案/);
+    await page.evaluate(()=>document.querySelector('[data-ai-copy]').onclick());
+    assert.equal(await page.evaluate(()=>window.copied),undefined);
+    await page.context().close();
+  }
+  console.log('PASS cross-tab profile switch and same-key epoch change clear material and prevent clipboard access');
+}
+async function saveRaces(browser,origin,mock){
+  // Missed notifications must not make a superseded IDB version usable.
+  const page=await pageAt(browser,origin,()=>Object.defineProperty(window,'BroadcastChannel',{value:undefined}));
+  const v=await config(page,mock.baseUrl,secret);
+  await insight(page);mock.setScenario('ok');
+  const generate=async()=>{
+    await page.click('[data-ai-generate]');
+    await page.locator('[data-ai-status]').filter({hasText:/已生成/}).waitFor();
+  };
+  await generate();
+  const snapshot=()=>page.evaluate(()=>[MobileProfiles.key,MobileProfiles.key+'.previous',MobileProfiles.key+'.cloud']
+    .map(k=>localStorage.getItem(k)));
+  const before=await snapshot();
+  const save=()=>page.evaluate(()=>{window.saving=document.querySelector('[data-ai-save]').onclick();});
+  const finish=async()=>{
+    await page.evaluate(()=>{window.unlock();return window.saving;});
+    assert.deepEqual(await snapshot(),before);
+    assert.equal(await page.evaluate(()=>Mobile.data.memos.find(m=>m.id==='current').annotations.length),2);
+    assert.ok(await page.locator('#aiPanel').isVisible());
+  };
+  await holdLock(page);await save();
+  await page.fill('[data-ai-reply]','等待配置期间输入，尚未确认');
+  await finish();
+  assert.equal(await page.inputValue('[data-ai-reply]'),'等待配置期间输入，尚未确认');
+  await holdLock(page);await save();
+  await page.selectOption('[data-ai-view]','meaning');await page.selectOption('[data-ai-view]','comfort');
+  await finish();
+  // Take the lock after the initial read and ahead of the plan transaction.
+  await page.evaluate(()=>{
+    const write=Mobile.sync.writePlan;
+    Mobile.sync.writePlan=(...args)=>{
+      Mobile.sync.writePlan=write;
+      navigator.locks.request('meridian-profiles-v2',()=>new Promise(release=>{window.unlock=release;window.held=true;}));
+      return write(...args);
+    };
+  });
+  await save();await page.waitForFunction(()=>window.held&&Mobile.busy);
+  await page.evaluate(()=>Mobile.ai.dispose());
+  await finish();
+  await page.click('#sheetCancel');await page.click('#confirmOK');
+  await insight(page);await generate();
+  const peer=await page.context().newPage();await peer.goto(origin);await peer.waitForSelector('#app:not([inert])');
+  await holdLock(page);
+  await page.evaluate(()=>{
+    const write=Mobile.sync.writePlan;
+    Mobile.sync.writePlan=(...args)=>{window.writeAttempted=true;return write(...args);};
+  });
+  await save();
+  // FIFO order is initial config read, peer clear, local plan write.
+  await peer.evaluate(v=>{window.clearing=Mobile.ai.clearConfig({v});},v);
+  await finish();
+  await peer.evaluate(()=>window.clearing);
+  assert.ok(await page.evaluate(()=>window.writeAttempted));
+  assert.equal((await page.evaluate(()=>Mobile.ai.getConfig())).value.configured,false);
+  await page.context().close();
+  console.log('PASS frozen reply and selection, invalidation during write lock, IDB version check without broadcasts');
+}
+async function pendingDeletion(page,client,mock){
+  await page.click('#sheetCancel');await insight(page);
+  await page.fill('[data-ai-reply]','待抢救的回复');
+  await page.evaluate(()=>{
+    const send=window.fetch;
+    window.fetch=(url,options)=>{
+      if(String(url).endsWith('/chat/completions'))window.aiSignal=options.signal;
+      return send(url,options);
+    };
+  });
+  mock.setScenario('cancel');
+  await page.click('[data-ai-generate]');await page.click('#confirmOK');await reached(mock);
+  const {plan,rev}=await client.sync();
+  assert.ok((await client.sync({base:plan,baseRev:rev,local:P.removeMemo(plan,'current')})).ok);
+  await page.waitForFunction(()=>Mobile.sync.pendingMemo('current')==='removed'&&window.aiSignal.aborted);
+  assert.equal(await page.inputValue('[data-ai-reply]'),'待抢救的回复');
+  assert.equal(await page.inputValue('[data-ai-preview]'),'');
+  assert.match(await page.innerText('[data-ai-status]'),/原记录已删除/);
+  for(const name of ['copy','generate','save']){
+    const button=page.locator('[data-ai-'+name+']');
+    assert.ok(await button.isDisabled());
+    await button.evaluate(el=>el.onclick());
+  }
+  assert.equal(await page.evaluate(()=>window.copied),undefined);
+  assert.equal(mock.counts().post,1);
+  assert.ok(await page.evaluate(()=>Mobile.data.memos.some(m=>m.id==='current')));
+  await page.click('#sheetCancel');await page.click('#confirmOK');
+  await page.waitForFunction(()=>!Mobile.data.memos.some(m=>m.id==='current')&&Mobile.sync.status.kind==='ready');
+  // Restore the fixture before exercising the separate in-flight logout case.
+  const deleted=await client.sync();
+  assert.ok((await client.sync({base:deleted.plan,baseRev:deleted.rev,local:plan})).ok);
+  await page.waitForFunction(()=>Mobile.data.memos.some(m=>m.id==='current')&&Mobile.sync.status.kind==='ready');
+  await page.click('#settings');
+  console.log('PASS pending cloud deletion cancels generation, disables copy/send/save and preserves reply only');
+}
+async function fallbackLock(browser,origin,mock){
+  const init=()=>{
+    Object.defineProperty(navigator,'locks',{value:undefined});
+    Object.defineProperty(window,'BroadcastChannel',{value:undefined});
+  };
+  const page=await pageAt(browser,origin,init);
+  const v=await config(page,mock.baseUrl,secret);
+  assert.match(v,/^[a-f0-9]{32}$/);
+  const peer=await page.context().newPage();
+  await peer.addInitScript(init);await peer.goto(origin);await peer.waitForSelector('#app:not([inert])');
+  await insight(page);mock.setScenario('ok');
+  await page.click('[data-ai-generate]');await page.locator('[data-ai-status]').filter({hasText:/已生成/}).waitFor();
+  // Queue a peer replacement behind a held session transaction. The first
+  // config read can still finish, but the plan write must recheck in order.
+  await peer.evaluate(()=>new Promise(ready=>{
+    MobileProfiles.run(()=>true,{verify:()=>new Promise(release=>{window.resumeWrite=()=>release(true);ready();})});
+  }));
+  await peer.evaluate(v=>{window.clearing=Mobile.ai.clearConfig({v});},v);
+  await page.click('[data-ai-save]');
+  await page.waitForFunction(()=>Mobile.busy);
+  await peer.evaluate(()=>{window.resumeWrite();return window.clearing;});
+  await page.waitForFunction(()=>!Mobile.busy);
+  assert.equal(await page.evaluate(()=>Mobile.data.memos.find(m=>m.id==='current').annotations.length),2);
+  assert.ok(await page.locator('#aiPanel').isVisible());
+  await page.context().close();
+  console.log('PASS IDB fallback serializes a peer config replacement and generated note without Web Locks or broadcasts');
+}
 async function timeout(browser,origin,scenario){
   const mock=await openMock();
   try{
@@ -287,6 +485,7 @@ async function exercise(browser,f,mock){
   const download=page.waitForEvent('download');await page.click('[data-action=export]');
   const exported=await fs.readFile(await (await download).path(),'utf8');
   assert.ok(!exported.includes(secret)&&!exported.includes(mock.baseUrl));
+  await pendingDeletion(page,client,mock);
   mock.setScenario('late');
   const prior=call(page,v);
   await reached(mock);await page.click('#logout');await page.click('#confirmOK');
@@ -303,6 +502,11 @@ async function main(){
   const mock=await openMock();
   try{
     console.log(engine,browser.version());
+    await settingsRaces(browser,f.origin,mock);
+    await profileRaces(browser,f.origin);
+    await saveRaces(browser,f.origin,mock);
+    await fallbackLock(browser,f.origin,mock);
+    mock.setScenario('ok');
     await exercise(browser,f,mock);
     const deadlines=Promise.all(['slow-header','slow-body'].map(s=>timeout(browser,f.origin,s)));
     deadlines.catch(()=>{});

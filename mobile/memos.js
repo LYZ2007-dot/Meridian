@@ -42,7 +42,11 @@
     if(search)search.value='';
     rendered=walk=tag=date=year=pinned=undefined;
     archived='active';tree=[];results=[];limit=30;
-    if(!stale&&!MobileProfiles.current()&&root.isConnected)root.replaceChildren();
+    if(!MobileProfiles.current()&&compose){
+      suggestions=[];
+      for(const section of root.querySelectorAll('#memoFeed,#memoWalk,#memoFilters,#memoSuggestions'))section.replaceChildren();
+      root.querySelector('#memoBrowse').hidden=false;
+    }
   }
   function flatten(nodes){return nodes.flatMap(n=>[n,...flatten(n.children)]);}
   const tagButton=n=>`<button type="button" data-memo-tag="${esc(n.path)}" aria-pressed="${tag===n.path}">#${esc(n.path)}${n.count?' · '+n.count:''}</button>`;
@@ -103,14 +107,15 @@
       (!walk&&results.length>limit?`<button data-memo-more>更多 · 还剩 ${results.length-limit} 条</button>`:'');
   }
   function refresh(reset=false){
-    if(!root.isConnected){rendered=null;return;}
+    if(!root.isConnected||!MobileProfiles.current()){rendered=null;return;}
     rendered=M.data;
     if(reset)limit=30;
     $('[data-memo-walk]').hidden=!!walk;
     $('#memoBrowse').hidden=!!walk;
     $('#memoWalk').hidden=!walk;
     if(walk){
-      const count=U.filter(M.data.memos,{tag:walk.tag}).length;
+      const candidates=U.filter(M.data.memos,{tag:walk.tag}),count=candidates.length;
+      if(!candidates.some(m=>m.id===walk.id))drawWalk(walk.tag);
       $('#memoWalk').innerHTML=`<div class="mv-line"><h2>随机漫步</h2><button data-memo-exit>退出漫步</button></div>
         <p class="mv-sub">范围不受搜索和日期影响。${count===1?'这里只有一条记录。':''}</p>
         <div class="mv-row"><button data-memo-scope="" aria-pressed="${!walk.tag}">全部未归档</button>
@@ -136,18 +141,20 @@
     $('#memoSize').innerHTML=M.capacity();
     show();
   }
-  function wander(scope){
-    if(!walk)returnY=$('#view').scrollTop;
+  function drawWalk(scope){
     const {ids,recentIds}=U.sample(M.data.memos,{tag:scope,recentIds:recent.get(scope)});
     recent.set(scope,recentIds);
-    walk={tag:scope,id:ids[0]};refresh();$('#view').scrollTop=0;
+    walk={tag:scope,id:ids[0]};
+  }
+  function wander(scope){
+    if(!MobileProfiles.current())return;
+    if(!walk)returnY=$('#view').scrollTop;
+    drawWalk(scope);refresh();$('#view').scrollTop=0;
   }
   function exit(){
     walk=null;refresh();$('#view').scrollTop=returnY;
   }
-  function suggest(){
-    const box=$('#memoSuggestions');
-    suggestions=[];selected=0;box.replaceChildren();
+  function tagAtCursor(){
     if(composing||compose.selectionStart!==compose.selectionEnd)return;
     const before=compose.value.slice(0,compose.selectionStart);
     const match=before.match(/(?:^|[\s，。！？、；：,;!?(（\[【「『“‘])#([\p{L}\p{N}_/-]*)$/u);
@@ -155,12 +162,23 @@
     const q=match[1].normalize('NFKC').toLowerCase();
     const start=before.length-match[1].length-1;
     const end=before.length+compose.value.slice(before.length).match(/^[\p{L}\p{N}_/-]*/u)[0].length;
+    return {start,end,q};
+  }
+  function dismissSuggestions(){
+    suggestions=[];selected=0;$('#memoSuggestions').replaceChildren();
+  }
+  function suggest(){
+    dismissSuggestions();
+    const cursor=tagAtCursor();
+    if(!cursor)return;
+    const {start,end,q}=cursor;
     suggestions=flatten(tree).filter(n=>n.path.startsWith(q)).slice(0,8).map(n=>({...n,start,end}));
-    box.innerHTML=suggestions.map((n,i)=>`<button data-memo-option="${i}" aria-pressed="${!i}">#${esc(n.path)} · ${n.count}</button>`).join('');
+    $('#memoSuggestions').innerHTML=suggestions.map((n,i)=>`<button data-memo-option="${i}" aria-pressed="${!i}">#${esc(n.path)} · ${n.count}</button>`).join('');
   }
   function accept(i){
-    const entry=suggestions[i];
-    if(!entry||composing)return;
+    const entry=suggestions[i],cursor=tagAtCursor();
+    if(!entry||!cursor||cursor.start!==entry.start||cursor.end!==entry.end||
+       !entry.path.startsWith(cursor.q))return dismissSuggestions();
     compose.setRangeText('#'+entry.path+' ',entry.start,entry.end,'end');compose.focus();resize();
   }
   function resize(){
@@ -206,7 +224,7 @@
       if((e.ctrlKey||e.metaKey)&&e.key==='Enter'){e.preventDefault();if(!e.repeat)post();return;}
       if(!suggestions.length)return;
       if(e.key==='Enter'){e.preventDefault();accept(selected);}
-      if(e.key==='Escape'){suggestions=[];$('#memoSuggestions').replaceChildren();}
+      if(e.key==='Escape')dismissSuggestions();
       if(['ArrowDown','ArrowUp'].includes(e.key)){
         e.preventDefault();selected=(selected+(e.key==='ArrowDown'?1:-1)+suggestions.length)%suggestions.length;
         Array.from($('#memoSuggestions').children).forEach((b,i)=>b.setAttribute('aria-pressed',i===selected));

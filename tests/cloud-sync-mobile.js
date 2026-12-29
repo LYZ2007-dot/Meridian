@@ -1061,6 +1061,53 @@ async function collections(browser,mobile){
   const enable=p=>p.evaluate(token=>Mobile.sync.configure({enabled:true,serverUrl:location.origin,token}),token);
   const saved=p=>p.evaluate(key=>[key,key+'.previous',key+'.cloud'].map(k=>localStorage.getItem(k)),key);
   const ready=p=>p.waitForFunction(()=>Mobile.sync.status.kind==='ready');
+  async function mergedLimit(deferred){
+    const client=createClient({baseUrl:origin,token});
+    const {plan:base,rev:baseRev}=await client.sync();
+    const extra=sized(1150000).memos.filter(m=>m.id.startsWith('fill-'));
+    const side=prefix=>P.validate({...base,memos:base.memos.concat(extra.map(m=>({...m,id:prefix+m.id})))});
+    const local=side('phone-'),cloud=side('desk-');
+    assert.ok(P.planBytes(local)<=P.MAX_SYNC_BYTES&&P.planBytes(cloud)<=P.MAX_SYNC_BYTES);
+    assert.ok(P.planBytes(require('../src/desktop-sync').merge(base,local,cloud))>P.MAX_SYNC_BYTES);
+    const phone=await open();
+    assert.equal(await enable(phone),'');await ready(phone);
+    if(deferred){
+      await phone.evaluate(()=>Mobile.openInsight('current'));
+      await phone.waitForSelector('[data-ai-copy]:enabled');
+    }else await phone.context().setOffline(true);
+    assert.ok((await client.sync({base,baseRev,local:cloud})).ok);
+    if(deferred)await phone.waitForFunction(()=>Mobile.sync.pendingMemo('current',Mobile.data.memos.find(m=>m.id==='current').body)==='same');
+    assert.ok(await phone.evaluate(plan=>Mobile.change(plan),local));
+    const n=puts;
+    if(deferred)await phone.click('#sheetCancel');
+    else await phone.context().setOffline(false);
+    await phone.waitForFunction(()=>Mobile.sync.status.copies===true);
+    await phone.click('#settings');
+    await phone.locator('#cloudStatus').filter({hasText:/合并后.*2 MiB.*暂停/}).waitFor();
+    const snapshot=await saved(phone);
+    assert.ok(snapshot[0]===P.serialize(local));
+    assert.equal(JSON.parse(snapshot[2]).remoteRev,baseRev);
+    assert.ok(!snapshot[2].includes('desk-fill-'));
+    for(const [button,name,expected] of [['Local','local',local],['Remote','cloud',cloud]]){
+      const download=phone.waitForEvent('download');
+      await phone.click('#cloudExport'+button);
+      const file=await download,raw=await fs.readFile(await file.path(),'utf8');
+      assert.ok(file.suggestedFilename().startsWith('Meridian-'+name+'-'));
+      assert.ok(!raw.includes(token)&&raw===P.serialize(expected));
+    }
+    await phone.waitForTimeout(450);
+    assert.equal(puts,n+(deferred?0:1)); // At most one pre-merge CAS, never the oversized retry.
+    assert.ok(JSON.stringify(await saved(phone))===JSON.stringify(snapshot));
+    const trimmed=P.createMemo(base,{body:'手机已精简'}).plan;
+    assert.ok(await phone.evaluate(plan=>Mobile.change(plan),trimmed));
+    await ready(phone);
+    assert.ok(await phone.locator('#cloudCopies').isHidden());
+    const synced=await client.sync();
+    assert.ok(synced.plan.memos.some(m=>m.body==='手机已精简')&&synced.plan.memos.some(m=>m.id.startsWith('desk-fill-')));
+    await phone.close();
+    assert.ok((await client.sync({base:synced.plan,baseRev:synced.rev,local:base})).ok);
+    console.log('PASS',deferred?'deferred pull':'409 retry','oversized merge pauses, both exact copies export and trimming resumes sync');
+  }
   try{
     const a=await open(),b=await open();
     assert.ok(await a.evaluate(plan=>Mobile.change(plan),mixed()));
@@ -1083,8 +1130,32 @@ async function collections(browser,mobile){
       const snapshot=await saved(p);
       assert.deepEqual(JSON.parse(snapshot[0]),JSON.parse(snapshot[2]).syncBase);
     }
-    await a.close();await b.close();
     console.log('PASS two isolated phones sync monthly goals and concurrent annotations on the same memo');
+
+    await b.click('[data-memo-id=current] [data-memo-ai]');
+    await b.waitForSelector('[data-ai-copy]:enabled');
+    await b.fill('[data-ai-reply]','只撤销这一条洞察');
+    assert.ok(await a.evaluate(()=>{
+      const {plan}=Planner.addMemoAnnotation(Mobile.data,'current',{source:'user',text:'云端追加必须保留'});
+      return Mobile.change(Planner.updateMonthlyGoal(plan,'goal',{progress:'保留这次外部更新'}).plan);
+    }));
+    await b.waitForFunction(()=>Mobile.sync.pendingMemo('current',Mobile.data.memos.find(m=>m.id==='current').body)==='same');
+    await b.click('[data-ai-save]');
+    await b.waitForFunction(()=>Mobile.data.monthlyGoals[0].progress==='保留这次外部更新'&&
+      Mobile.data.memos.find(m=>m.id==='current').annotations.length===6);
+    assert.ok(await b.evaluate(()=>Mobile.canUndo));
+    await b.locator('#toast button').filter({hasText:'撤销'}).click();
+    for(const p of [a,b]){
+      await p.waitForFunction(()=>{
+        const notes=Mobile.data.memos.find(m=>m.id==='current').annotations;
+        return notes.length===5&&notes.some(n=>n.text==='云端追加必须保留')&&!notes.some(n=>n.text==='只撤销这一条洞察')&&
+          Mobile.data.monthlyGoals[0].progress==='保留这次外部更新'&&Mobile.sync.status.kind==='ready';
+      });
+    }
+    await a.close();await b.close();
+    console.log('PASS insight undo survives a pending cloud merge and keeps concurrent notes and goal edits');
+    await mergedLimit(false);
+    await mergedLimit(true);
 
     const p=await open();await p.context().setOffline(true);
     assert.equal(await enable(p),'');

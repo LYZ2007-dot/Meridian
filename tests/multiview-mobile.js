@@ -79,6 +79,18 @@ async function run(){
     console.log('PASS primary tabs, schedule navigation, heat, keyboard, preferences, goal edits, migration, date/time copies, double-click, review');
 
     await tab('memos');await tap('#add');
+    await fill('#memoComposer','原标签 #学');
+    await $('[data-memo-option="0"]').waitFor();
+    await page.keyboard.press('Home');
+    assert.equal(await $('#memoComposer').evaluate(el=>el.selectionStart),0);
+    await page.keyboard.press('Enter');
+    assert.equal(await $('#memoComposer').inputValue(),'原标签 #学');
+    assert.equal(await $('[data-memo-option]').count(),0);
+    await fill('#memoComposer','保留选区 #学');
+    await $('#memoComposer').evaluate(el=>el.setSelectionRange(1,3));
+    await tap('[data-memo-option="0"]');
+    assert.equal(await $('#memoComposer').inputValue(),'保留选区 #学');
+    assert.equal(await $('[data-memo-option]').count(),0);
     await fill('#memoComposer','保留后文 #学');
     await tap('[data-memo-option="1"]');
     assert.equal(await $('#memoComposer').inputValue(),'保留后文 #学习/模电 ');
@@ -163,8 +175,56 @@ async function run(){
       return Mobile.change(plan);
     }));
     assert.equal(await $('[data-memo-id]').count(),30);await tap('[data-memo-more]');assert.ok(await $('[data-memo-id]').count()>30);
-    assert.deepEqual(out,[]);assert.deepEqual(errors,[]);
     console.log('PASS offline prompt, denied clipboard fallback, untruncated paste, explicit annotation, quota rollback, pagination and no API requests');
+
+    assert.ok(await page.evaluate(plan=>Mobile.change(plan),F.mixed()));
+    await tap('#memoFilters [data-memo-tag="学习"]');
+    await tap('[data-memo-walk]');await tap('[data-memo-scope="学习"]');
+    for(const action of ['archived','delete']){
+      const previous=await $('[data-memo-id]').getAttribute('data-memo-id');
+      await tap('[data-memo-menu]');await tap('[data-memo-act='+action+']');
+      if(action==='delete')await tap('#confirmOK');
+      await ready();
+      const remaining=await $('[data-memo-id]').getAttribute('data-memo-id');
+      assert.equal(remaining,previous==='old'?'current':'old');
+      assert.ok(await $('[data-memo-next]').isDisabled());
+      assert.equal(await $('#memoFeed .mv-empty').count(),0);
+      if(action==='archived'){
+        assert.ok(await page.evaluate(()=>Mobile.undo()));
+        assert.ok(await $('[data-memo-next]').isEnabled());
+      }
+    }
+    await tap('[data-memo-menu]');await tap('[data-memo-act=archived]');await ready();
+    await $('#memoFeed .mv-empty').waitFor();await tap('[data-memo-exit]');
+    console.log('PASS stale Home/Enter and non-collapsed tag selections, scoped walk after archive/delete down to zero');
+
+    // Give the first and last rows identical titles. Locate by the new task
+    // inside its own date-only session, even when the first row is offscreen.
+    const crowded=F.mixed(),date=F.expected().today;
+    let many=crowded;
+    for(let i=0;i<14;i++)many=P.makeTask(many,{goalId:'goal'},{day:date}).plan;
+    assert.ok(await page.evaluate(plan=>Mobile.change(plan),many));
+    const viewNew=async()=>{
+      const id=(await data()).tasks[0].id;
+      await $('#toast button').filter({hasText:'查看'}).tap();
+      const item=$('.agenda-target');
+      assert.equal(await item.getAttribute('data-edit'),id);
+      assert.ok(await item.evaluate(el=>{
+        const box=el.getBoundingClientRect(),view=document.querySelector('#view').getBoundingClientRect();
+        return document.activeElement===el&&box.top>=view.top-1&&box.bottom<=view.bottom+1&&
+          getComputedStyle(el).outlineStyle==='solid';
+      }));
+    };
+    await tab('month');await tap('[data-month-step="0"]');
+    await tap('[data-month-goal=goal] [data-month-plan]');await fill('#goalDate',date);await save();await viewNew();
+    assert.equal(await $('.loose .joint:last-child .agenda-target').count(),1);
+    await tap('[data-display=grid]');await tab('month');
+    await tap('[data-month-goal=goal] [data-month-plan]');await $('#goalMode').selectOption('time');
+    await fill('#goalStart','2026-12-19T01:00');await fill('#goalEnd','2026-12-19T02:00');await save();await viewNew();
+    assert.equal(await page.evaluate(()=>Mobile.state.day),date);
+    assert.equal(await $('.block.agenda-target').count(),1);
+    assert.deepEqual(out,[]);assert.deepEqual(errors,[]);
+    console.log('PASS exact goal copy highlighted in a crowded day list and after-midnight timeline');
   }catch(error){
     console.error(errors,await page.evaluate(()=>[Mobile.state.tab,document.querySelector('#toast').textContent,document.querySelector('#sheetTitle').textContent]));
     throw error;

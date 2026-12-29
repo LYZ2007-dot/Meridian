@@ -182,6 +182,7 @@ h1,h2,h3,.brand{font-family:var(--serif)}
 .display-mode button{width:40px;height:32px;border-radius:9px;color:var(--muted)}
 .display-mode [aria-pressed=true]{background:var(--surface);box-shadow:0 1px 4px #46290e1a;color:var(--accent)}
 /* Agenda */
+#view .agenda-target{outline:3px solid var(--accent);outline-offset:-3px}
 .day-list{--time-width:66px;position:relative;padding-bottom:2px}
 .day-list:before{
   content:"";position:absolute;top:22px;bottom:0;left:calc(var(--time-width) - 9px);
@@ -3351,7 +3352,7 @@ const MobileProfiles=(()=>{
   // All mutators are synchronous. With no Web Locks, the readwrite transaction
   // itself serializes the pointer check and localStorage writes across tabs.
   // Publish the pointer last. Roll back earlier writes on quota/IDB failure.
-  function run(work,{credentials=!!id}={}){
+  function run(work,{credentials=!!id,verify}={}){
     const execute=async()=>{
       const before=new Map(),after=new Map(),rollback=[];
       function set(name,value){
@@ -3367,6 +3368,9 @@ const MobileProfiles=(()=>{
         return result;
       }
       try{
+        // Verify external IDB state under the same Web Lock, before opening
+        // the short session transaction. Its mutator must stay synchronous.
+        if(verify&&navigator.locks&&!await verify())return false;
         if(!credentials&&navigator.locks)return commit();
         const db=await database();
         return await new Promise((resolve,reject)=>{
@@ -3374,9 +3378,24 @@ const MobileProfiles=(()=>{
           const store=tx.objectStore('sessions');
           const get=store.get(id||'root');
           let result,error;
-          get.onsuccess=()=>{
+          const finish=()=>{
             try{result=commit(store,get.result);}
             catch(e){error=e;tx.abort();}
+          };
+          get.onsuccess=()=>{
+            if(!verify||navigator.locks)return finish();
+            // Without Web Locks, config replacements and generated notes
+            // share this readwrite transaction as a mutex. Keep it open only
+            // for the short, separate AI database operation (never network).
+            let valid;
+            verify().then(ok=>{valid=!!ok;},e=>{error=e;valid=false;});
+            function resume(){
+              if(valid===undefined)store.getKey('root').onsuccess=resume;
+              else if(error)tx.abort();
+              else if(valid)finish();
+              else result=false;
+            }
+            resume();
           };
           tx.oncomplete=()=>resolve(result);
           tx.onabort=()=>reject(error||fail('storage'));
@@ -3491,7 +3510,21 @@ window.Mobile = (() => {
       catch{node.innerHTML=capacity();}
     },220);
   }
-  async function change(plan,message,{restore=false,undo=false,fromCloud=false,commit}={}){
+  // Reapply the inverse of the last local edit on top of the cloud update.
+  // Rebase older entries only when exposed, not 30 entire plans per pull.
+  function rebaseUndo(next){
+    const entry=undoLog.at(-1);
+    if(!entry||entry.after===next||DesktopSync.same(entry.after,next))return;
+    try{
+      const before=DesktopSync.merge(entry.after,entry.before,next);
+      if(!DesktopSync.same(before,next)&&(!Mobile.sync?.enabled||P.planBytes(before)<=P.MAX_SYNC_BYTES)){
+        entry.before=before;entry.after=next;
+        return;
+      }
+    }catch{/* A conflicting inverse must never overwrite another device's edit. */}
+    undoLog.length=0;
+  }
+  async function change(plan,message,{restore=false,undo=false,fromCloud=false,commit,guard,verify}={}){
     if(MobileProfiles.invalid){toast('本机档案指针损坏，已暂停写入。');return false;}
     if(writing){toast('正在保存，请稍后再试');return false;}
     if(missingBridge){toast('无法连接本机存储，请重新载入');return false;}
@@ -3505,6 +3538,7 @@ window.Mobile = (() => {
       writing=false;toast(limitMessage(bytes));return false;
     }
     try{
+      if(guard&&!guard())return false;
       if(native)await native.postMessage({action:'write',value});
       else if(Mobile.sync){
         // Update the exact snapshot with the localStorage write. A heartbeat
@@ -3514,7 +3548,7 @@ window.Mobile = (() => {
           saved=value;
           ctx.onAbort(()=>{saved=old;});
         };
-        if(!await Mobile.sync.writePlan(value,{backup:!protectedRead,commit,track}))return false;
+        if(!await Mobile.sync.writePlan(value,{backup:!protectedRead,commit,track,guard,verify}))return false;
       }else{
         const old=localStorage.getItem(key);
         if(old!==saved){toast('另一窗口已改动数据，请刷新后再编辑');return false;}
@@ -3536,15 +3570,19 @@ window.Mobile = (() => {
       if(!fromCloud)queueMicrotask(()=>Mobile.sync?.settle());
     }
     if(fromCloud){
-      undoLog.length=0;
-      notice.querySelector('button')?.remove();
-    }else if(undo)undoLog.pop();
-    else if(!protectedRead){
-      undoLog.push(data);
+      if(commit?.discardUndo)undoLog.length=0;
+      else rebaseUndo(next);
+      if(!undoLog.length)notice.querySelector('button')?.remove();
+    }else if(undo){
+      undoLog.pop();
+      rebaseUndo(next);
+    }else if(!protectedRead){
+      undoLog.push({before:data,after:next});
       if(undoLog.length>30)undoLog.shift();
     }
     Mobile.invalidateMemoIndex?.();
     saved=value;data=next;protectedRead=false;
+    Mobile.refreshInsight?.();
     if(!fromCloud)Mobile.sync?.localChange();
     index();
     if(fromCloud)Mobile.renderSynced();
@@ -3555,7 +3593,7 @@ window.Mobile = (() => {
   }
   async function undo(){
     if(!undoLog.length)return false;
-    return change(undoLog.at(-1),'已撤销',{undo:true});
+    return change(undoLog.at(-1).before,'已撤销',{undo:true});
   }
   async function previous(){
     if(!MobileProfiles.current())throw MobileProfiles.fail('stale');
@@ -3769,12 +3807,12 @@ window.Mobile = (() => {
   }
   // Compare the live session as well as its generation. A storage event may
   // still be queued when a suspended tab resumes a fetch or a form submit.
-  async function locked(work,credentials=!!credential){
+  async function locked(work,credentials=!!credential,verify){
     try{
       return await profiles.run(ctx=>{
         if(!currentOnDisk()||(id&&credential&&!DesktopSync.same(ctx.session,credential)))throw fail('stale');
         return work(ctx);
-      },{credentials});
+      },{credentials,verify});
     }catch(e){
       if(e.code==='stale')invalidate();
       throw e;
@@ -3801,11 +3839,14 @@ window.Mobile = (() => {
       return false;
     }finally{update();}
   }
-  async function writePlan(value,{backup,commit,track}){
+  async function writePlan(value,{backup,commit,track,guard,verify}){
     if(switching||broken){M.toast('档案切换中或配置损坏，已暂停写入。');return false;}
+    const {id:profileKey,version:profileEpoch}=profiles,generation=configGeneration;
     try{
       return await locked(ctx=>{
         if(switching||commit&&(!commit.request.current()||M.editing))return false;
+        if(guard&&(profileKey!==profiles.id||profileEpoch!==profiles.version||!profiles.current()||
+            generation!==configGeneration||configuring||broken||!guard()))return false;
         const old=localStorage.getItem(profiles.key);
         if(state.enabled){
           const bytes=new TextEncoder().encode(value).byteLength;
@@ -3817,7 +3858,7 @@ window.Mobile = (() => {
         if(commit)putState(ctx,commit.changes);
         else if(!state.dirty)putState(ctx,{dirty:true});
         return true;
-      });
+      },!!credential,verify);
     }catch(e){
       if(settingsChanged){M.toast(stale);return false;}
       throw e;
@@ -3844,7 +3885,7 @@ window.Mobile = (() => {
     configuring=true;
     update();
     try{return await applyConfiguration(input);}
-    finally{configuring=false;resume();}
+    finally{configuring=false;M.refreshAISettings?.();resume();}
   }
   async function applyConfiguration({enabled,serverUrl,token:legacyToken=''}){
     if(enabled){
@@ -3925,8 +3966,28 @@ window.Mobile = (() => {
     update();
     return true;
   }
+  function oversized(draft,result,request,blocked){
+    // Keep the last validated server copy in memory only. A local edit
+    // retries the three-way merge against the same ancestor and ETag.
+    pending={draft,result,request,blocked};
+    M.refreshInsight?.();
+    update();
+  }
   async function record(result,request){
-    if(!request.current()||await checkAuthorization(result.httpStatus))return;
+    if(!request.current()||await checkAuthorization(result.httpStatus)||!request.current())return;
+    // CloudSync checks the merged body before retrying a 409. Its 413 also
+    // covers invalidly large responses, which are not safe to offer as plans.
+    if(result.httpStatus===413&&result.base&&result.remote&&result.remoteRev&&
+        new TextEncoder().encode(result.remoteText).length<=P.MAX_SYNC_BYTES){
+      try{
+        const remote=DesktopSync.parse(result.remoteText);
+        if(P.planBytes(remote)<=P.MAX_SYNC_BYTES&&P.planBytes(result.local)<=P.MAX_SYNC_BYTES&&
+           P.planBytes(DesktopSync.merge(result.base,result.local,remote))>P.MAX_SYNC_BYTES){
+          oversized(result.base,{plan:remote,rev:result.remoteRev,status:'pulled'},request,result.local);
+          return;
+        }
+      }catch{/* Keep the original HTTP error for an unusable snapshot. */}
+    }
     if(result.code==='Conflict'||result.code==='Incompatible'){
       announced=false;
       await save({lastError:'',conflict:{code:result.code,rev:result.remoteRev??null}},request);
@@ -3970,6 +4031,8 @@ window.Mobile = (() => {
   // Rebase edits made during the request and during a deferred editor save.
   async function apply({draft,result},request){
     if(!request.current())return;
+    request.incoming={draft,result};
+    M.refreshInsight?.();
     const latest=M.data;
     let next=result.plan;
     if(DesktopSync.same(draft,result.plan))next=latest;
@@ -3981,9 +4044,7 @@ window.Mobile = (() => {
       }
     }
     if(next&&P.planBytes(next)>P.MAX_SYNC_BYTES){
-      // Defer until the user changes the local draft. Do not spin in settle().
-      pending={draft,result,request,blocked:latest};
-      storageError=M.limitMessage(P.planBytes(next));
+      oversized(draft,result,request,latest);
       return;
     }
     const base=result.rev===null?null:result.plan;
@@ -3996,7 +4057,7 @@ window.Mobile = (() => {
     const changes={syncBase:base,remoteRev:result.rev,dirty,lastSyncedAt:new Date().toISOString(),
       lastError:'',conflict:null};
     if(next&&!DesktopSync.same(latest,next)){
-      if(!await M.change(next,'',{fromCloud:true,commit:{changes,request}})){
+      if(!await M.change(next,'',{fromCloud:true,commit:{changes,request,discardUndo:!!state.conflict}})){
         if(!request.current()||settingsChanged)return;
         if(M.blocksSyncUpdate)pending={draft,result,request};
         else storageError='云端日程尚未保存到手机，请检查本机存储后重试。';
@@ -4018,8 +4079,10 @@ window.Mobile = (() => {
       const result=await client.sync({base,baseRev,local:draft,signal});
       if(!controller.current()||!currentOnDisk()||authFailed)return;
       if(!result.ok){await record(result,controller);return;}
-      if(M.busy||M.blocksSyncUpdate&&!DesktopSync.same(draft,result.plan))pending={draft,result,request:controller};
-      else await apply({draft,result},controller);
+      if(M.busy||M.blocksSyncUpdate&&!DesktopSync.same(draft,result.plan)){
+        pending={draft,result,request:controller};
+        M.refreshInsight?.();
+      }else await apply({draft,result},controller);
     });
   }
   async function withOperation(work){
@@ -4503,12 +4566,22 @@ window.Mobile = (() => {
   }
 
   M.sync={start,configure,writePlan,localChange,settle,showConflict,request,activateAccount,cancelAccount,currentOnDisk,
-    retry(){if(id&&(authFailed||state.needsLogin))return;authFailed=false;resume();},
+    retry(){
+      if(id&&(authFailed||state.needsLogin))return;
+      if(pending?.blocked&&available())pending=null;
+      authFailed=false;resume();
+    },
+    exportCopy(remote){
+      if(!pending?.blocked||!pending.request.current()||!currentOnDisk())return;
+      return M.exportFile(remote?pending.result.plan:M.data,remote?'cloud':'local');
+    },
     pendingMemo(id,body){
-      const plan=pending?.result.plan;
+      const incoming=pending||operation?.incoming;
+      const plan=incoming?.result.plan;
       if(!plan)return;
       const memo=plan.memos.find(m=>m.id===id);
-      return !memo?'removed':memo.body!==body?'changed':'same';
+      if(!memo)return incoming.draft.memos.some(m=>m.id===id)?'removed':undefined;
+      return memo.body!==body?'changed':'same';
     },
     get enabled(){return state.enabled;},
     get stale(){return settingsChanged||switching||broken;},
@@ -4521,6 +4594,7 @@ window.Mobile = (() => {
     get status(){
       if(settingsChanged)return {kind:'error',text:stale};
       if(configuring)return {kind:'working',text:'正在保存同步设置…'};
+      if(pending?.blocked)return {kind:'error',copies:true,text:'合并后超过云同步上限 2 MiB，已暂停上传。请导出两份副本，精简后再同步。'};
       if(storageError)return {kind:'error',text:storageError};
       if(id&&state.needsLogin)return {kind:'error',text:expired};
       if(legacyCheck&&!state.enabled)return {kind:'off',text:'旧密钥需要验证服务器模式。请手动启用同步。'};
@@ -4847,18 +4921,26 @@ window.Mobile = (() => {
   }
   function scrollAgenda(range){
     const view=$('#view');
+    const task=range?.taskId&&'[data-edit="'+range.taskId+'"]';
+    let target;
     if(S.grid&&!range?.day){
       const grid=$('#timeScroll');
       const y=range?.start?Math.max(0,P.columnOffset(range.start,S.day)-35):P.scrollMinute(M.data.startHour);
       view.scrollTop=!range&&$('.loose')?0:grid.offsetTop+y*(M.data.zoom+22)/60;
-      const block=range?.id&&grid.querySelector('[data-id="'+range.id+'"]');
+      const block=(task&&grid.querySelector('.block'+task))||(range?.id&&grid.querySelector('[data-id="'+range.id+'"]'));
       if(block)grid.scrollLeft=Math.max(0,block.offsetLeft-12);
+      target=block;
     }else{
       const at=range?.start?Math.max(0,P.columnOffset(range.start,S.day)):null;
       const selector=range?.day?'.loose .joint':'.moment[data-at="'+at+'"]';
-      const row=(range?.id&&$(selector+'[data-id="'+range.id+'"]'))||
-        (range?.taskId&&$(selector+' [data-edit="'+range.taskId+'"]'))||$(selector);
+      target=task&&$(selector+' .entry'+task);
+      const row=target||(range?.id&&$(selector+'[data-id="'+range.id+'"]'))||$(selector);
       view.scrollTop=row?Math.max(0,view.scrollTop+row.getBoundingClientRect().top-view.getBoundingClientRect().top-22):0;
+    }
+    if(range?.highlight&&target){
+      target.focus({preventScroll:true});
+      target.classList.add('agenda-target');
+      setTimeout(()=>target.classList.remove('agenda-target'),3000);
     }
   }
   Object.assign(M,{agenda,scrollAgenda,showDeadlines,showMarkers});
@@ -5247,7 +5329,7 @@ window.Mobile = (() => {
   }
   // The version check and replacement stay inside one short IDB transaction.
   // No network operation can hold the profile lock.
-  async function access({v,mutate,internal=false,guard}={}){
+  async function access({v,mutate,internal=false,guard,locked=false,forSettings=false}={}){
     const g=generation;
     const current=()=>{check(g);guard?.();};
     const run=async()=>{
@@ -5274,7 +5356,15 @@ window.Mobile = (() => {
                 row={profileKey,schema:1,configVersion:epoch(),baseUrl,model,customPerspectives,key:next.key};
                 current();store.put(row);
               }
-              const value=validate(row);
+              let value;
+              try{value=validate(row);}
+              catch(e){
+                // A changed sync origin can invalidate a readable row. Only
+                // expose the version for a confirmed reset, never its contents.
+                if(!forSettings||e.code!=='invalid_config')throw e;
+                result={invalid:true,configVersion:row.configVersion};
+                return;
+              }
               result=internal?row:{value,configVersion:row.configVersion};
             }catch(e){error=e;tx.abort();}
           };
@@ -5285,7 +5375,11 @@ window.Mobile = (() => {
     };
     try{
       current();
-      const result=await (navigator.locks?navigator.locks.request('meridian-profiles-v2',run):run());
+      let result;
+      if(!locked&&navigator.locks)result=await navigator.locks.request('meridian-profiles-v2',run);
+      else if(mutate&&!navigator.locks){
+        await profiles.run(()=>true,{verify:async()=>{result=await run();return true;}});
+      }else result=await run();
       current();
       return result;
     }catch(e){fail(Object.hasOwn(messages,e?.code)?e.code:'storage');}
@@ -5312,14 +5406,17 @@ window.Mobile = (() => {
     channel?.postMessage(result.configVersion);
     return result;
   }
-  async function saveConfig({v,config,keyAction},field){
-    const guard=()=>{if(field&&!field.isConnected)fail('stale');};
+  async function saveConfig({v,config,keyAction},field,unchanged){
+    const input=field?.value,endpoint=config?.baseUrl;
+    const guard=()=>{
+      if(config?.baseUrl!==endpoint||field&&(!field.isConnected||field.value!==input)||unchanged&&!unchanged())fail('stale');
+    };
     return replace(v,old=>{
       if(!config||Object.keys(config).length!==3||!['baseUrl','model','customPerspectives'].every(k=>Object.hasOwn(config,k)))fail('invalid_config');
       let key=null;
       if(keyAction==='prompt'){
         if(field?.type!=='password')fail('invalid_config');
-        key=field.value;
+        key=input;
       }else if(keyAction==='keep'){
         const value=validate(old);
         if(value.baseUrl&&value.baseUrl!==validate({...config,key:old.key}).baseUrl)fail('invalid_config');
@@ -5330,7 +5427,7 @@ window.Mobile = (() => {
         if(config.baseUrl.includes(key)||contains(value,key))fail('invalid_config');
       }
       return {...config,key};
-    },guard).then(result=>{if(field)field.value='';return result;});
+    },guard).finally(()=>{if(field)field.value='';});
   }
   async function read(response,secret,signal){
     if(response.status!==200)fail(({401:'unauthorized',403:'forbidden',429:'rate_limited'})[response.status]||'http_error');
@@ -5371,6 +5468,7 @@ window.Mobile = (() => {
       check(g);
       if(active!==job||signal.aborted)fail(job.code||'stale');
       if(!M.sync.currentOnDisk())fail('stale');
+      if(!test&&panel&&!panel.live())fail('stale');
     };
     try{
       const config=await untilAbort(access({v,internal:true,guard}));
@@ -5405,9 +5503,10 @@ window.Mobile = (() => {
   M.bindAISettings=()=>{
     const root=$('#aiSettings'),box=$('#aiConfig');
     if(!supported){box.textContent=messages.unsupported;return;}
-    let version,info,busy=false;
+    let version,info,busy=false,formVersion=0;
     const ui=settings={close(){cancel();wipe();},invalidate(){
-      cancel();wipe();version=null;
+      cancel();wipe();version=null;formVersion++;
+      if(!profiles.current()){box.textContent=messages.stale;return;}
       if(root.isConnected&&root.open){
         if($('[data-ai-test]'))$('[data-ai-test]').disabled=true;
         if($('[data-ai-feedback]'))feedback(messages.stale+'。请重新打开设置。');
@@ -5426,13 +5525,19 @@ window.Mobile = (() => {
       $('[data-ai-custom-list]').append(group);
     }
     function dirty(){
-      ui.dirty=true;cancel();
+      formVersion++;ui.dirty=true;cancel();
       $('[data-ai-test]').disabled=true;
       feedback('请先保存修改，再测试连接。');
     }
     function draw(result){
       info=result.value;version=result.configVersion;
       ui.dirty=false;
+      if(result.invalid){
+        box.innerHTML='<p role="status" data-ai-feedback>本机接口配置已失效，无法使用。清除后可重新设置。</p>'+
+          button('clear','清除本机失效 AI 配置','mv-delete');
+        $('[data-ai-clear]').onclick=handler('clear');
+        return;
+      }
       box.innerHTML=`<p>仅在可信设备和站点使用。密钥仅存本机，本站同源脚本能读取，清理浏览器数据后会丢失。导出不含设置，已存批注会随计划同步。</p>
         <p>直连服务需允许浏览器跨域，回环地址指这台手机。提供商可能留存发送的文字。</p>
         ${field('url','接口地址（例如 https://api.openai.com/v1）','url')}${field('model','模型')}
@@ -5468,34 +5573,43 @@ window.Mobile = (() => {
             }
             if(action==='clear'&&!await M.confirm('清除本机配置？','将移除本机接口、密钥和自定义视角，历史批注与日程保留。','清除'))return;
             if(!box.isConnected||version!==v)return;
-            const config={baseUrl:url.value.trim(),model:model.value.trim(),customPerspectives:
-              Array.from(box.querySelectorAll('fieldset'),g=>({id:g.dataset.customId,title:g.querySelector('input').value,prompt:g.querySelector('textarea').value}))};
-            const keyAction=forget.checked?'remove':key.value?'prompt':info.hasKey?'keep':'remove';
-            const result=action==='clear'?await M.ai.clearConfig({v}):await M.ai.saveConfig({v,config,keyAction},key);
+            let result;
+            if(action==='clear')result=await M.ai.clearConfig({v});
+            else{
+              const submitted=formVersion;
+              const config={baseUrl:url.value.trim(),model:model.value.trim(),customPerspectives:
+                Array.from(box.querySelectorAll('fieldset'),g=>({id:g.dataset.customId,title:g.querySelector('input').value,prompt:g.querySelector('textarea').value}))};
+              const keyAction=forget.checked?'remove':key.value?'prompt':info.hasKey?'keep':'remove';
+              result=await M.ai.saveConfig({v,config,keyAction},key,()=>
+                version===v&&formVersion===submitted&&url.value.trim()===config.baseUrl);
+            }
             wipe();
             if(!box.isConnected)return;
             draw(result);feedback(action==='clear'?'已清除':'已保存到本机');
             M.sync?.settle();
-          }catch(e){if(box.isConnected)feedback(message(e));}
-          finally{busy=false;if(box.isConnected)$('[data-ai-stop]').hidden=true;}
+          }catch(e){if(box.isConnected&&box.querySelector('[data-ai-feedback]'))feedback(message(e));}
+          finally{busy=false;const stop=box.querySelector('[data-ai-stop]');if(stop)stop.hidden=true;}
         };
       }
       for(const action of ['test','clear','store'])$('[data-ai-'+action+']').onclick=handler(action);
     }
-    root.ontoggle=async()=>{
-      if(!root.open){wipe();cancel();return;}
+    ui.reload=root.ontoggle=async()=>{
+      if(!root.open){formVersion++;wipe();cancel();return;}
       if(version||ui.dirty)return;
+      const reading=++formVersion;
       try{
-        const result=await M.ai.getConfig();
-        if(root.isConnected)draw(result);
-      }catch(e){if(root.isConnected)box.textContent=message(e);}
+        const result=await access({forSettings:true});
+        if(root.isConnected&&reading===formVersion)draw(result);
+      }catch(e){if(root.isConnected&&reading===formVersion)box.textContent=message(e);}
     };
   };
+  M.refreshAISettings=()=>{if($('#aiSettings')?.open)settings?.reload();};
+  M.refreshInsight=()=>panel?.live();
   M.openInsight=function(memoId,{month,perspective='comfort'}={}){
     const plan=M.data,source=plan.memos.find(m=>m.id===memoId);
-    if(!source)return;
+    if(!source||!profiles.current())return;
     const byId=new Map(plan.memos.map(m=>[m.id,m]));
-    let index,materials,chosen,config,bound,busy=false,run=0,saving=false;
+    let index,materials,chosen,config,bound,busy=false,run=0,saving=false,manual=false,blocked=false;
     M.sheet({title:'AI 洞察',action:'',onClose:()=>{panel=null;cancel();},
       onCancel:()=>!panel.dirty||M.confirm('放弃这次洞察？','请先复制要保留的回复或自定义内容。','放弃'),
       html:`<div id="aiPanel" class="mv-form">
@@ -5522,10 +5636,33 @@ window.Mobile = (() => {
       <p>保存后，批注会随已启用的计划同步上传。</p></div>`});
     const root=$('#aiPanel'),get=name=>root.querySelector('[data-ai-'+name+']');
     const view=get('view'),reply=get('reply'),custom=get('custom'),preview=get('preview'),status=get('status');
-    const live=()=>root.isConnected&&panel===ui&&profiles.current();
-    const ui=panel={dirty:false,invalidate(){
+    const pending=()=>M.sync?.pendingMemo(memoId,source.body);
+    function live(){
+      if(!root.isConnected||panel!==ui)return false;
+      const switched=!profiles.current()||profiles.id!==id||profiles.version!==version;
+      if(switched&&!manual)reply.value='';
+      if(blocked)return false;
+      const removed=!M.data.memos.some(m=>m.id===memoId)||pending()==='removed';
+      if(!switched&&!removed&&!M.sync?.stale)return true;
+      // A pending pull can delete this card before the sheet is closed.
+      // Invalidate all delayed readers, including the lazy index and clipboard.
+      blocked=true;run++;cancel('stale');wait(false);
+      index=materials=chosen=config=bound=null;
+      byId.clear();preview.value=custom.value=get('month').value='';
+      get('saved').onchange=null;
+      for(const name of ['saved','history','choices','summary','used','host'])get(name).replaceChildren();
+      root.querySelector('.mv-text').replaceChildren();
+      get('work').checked=false;
+      for(const el of root.querySelectorAll('input,button,select,textarea'))el.disabled=el!==reply;
+      reply.readOnly=true;ui.dirty=!!reply.value;
+      status.textContent=(switched?'档案已切换。':removed?'原记录已删除。':messages.stale+'。')+
+        (reply.value?'请复制保留未保存的回复。':'请关闭并刷新页面。');
+      return false;
+    }
+    const ui=panel={dirty:false,live,invalidate(){
+      if(!live())return;
       run++;config=null;get('generate').hidden=true;get('host').textContent='';
-      get('saved').replaceChildren();get('saved').hidden=true;
+      get('saved').onchange=null;get('saved').replaceChildren();get('saved').hidden=true;
       if(bound?.generated)bound.stale=true;
       status.textContent=messages.stale;wait(false);
     }};
@@ -5536,6 +5673,7 @@ window.Mobile = (() => {
     }
     wait(false);get('generate').hidden=true;
     get('copy').disabled=get('only').disabled=get('include').disabled=get('generate').disabled=true;
+    if(!live())return;
     if(!supported)get('host').textContent=messages.unsupported;
     else M.ai.getConfig().then(result=>{
       if(!live())return;
@@ -5597,8 +5735,11 @@ window.Mobile = (() => {
       get('generate').disabled=!materials||busy;
     }
     function rebuild(){
-      if(busy){cancel();run++;wait(false);}
+      if(!live())return;
+      run++;
+      if(busy){cancel();wait(false);}
       build();
+      if(saving)status.textContent=messages.stale;
     }
     function perspectiveChanged(){
       get('custom-wrap').hidden=view.value!=='custom';
@@ -5619,7 +5760,7 @@ window.Mobile = (() => {
       rebuild();
     };
     get('copy').onclick=async()=>{
-      if(!materials)return;
+      if(!live()||!materials||M.sync&&!M.sync.currentOnDisk())return;
       const text=materials.clipboardText;
       try{
         await navigator.clipboard.writeText(text);
@@ -5631,55 +5772,68 @@ window.Mobile = (() => {
       }
     };
     function snapshot(){return {perspective:view.value,prompt:materials?.clipboardText};}
-    const note=()=>P.addMemoAnnotation(M.data,memoId,{text:reply.value,source:'ai',perspective:bound?.perspective||view.value}).plan;
+    const note=(draft,text,angle)=>P.addMemoAnnotation(draft,memoId,{text,source:'ai',perspective:angle}).plan;
     function input(){
       ui.dirty=!!(reply.value||custom.value);
-      M.estimate(get('size'),note);
+      M.estimate(get('size'),()=>note(M.data,reply.value,bound?.perspective||view.value));
     }
     reply.oninput=()=>{
-      if(busy){run++;cancel();wait(false);}
+      if(!live())return;
+      manual=true;run++;
+      if(busy){cancel();wait(false);}
       if(!reply.value)bound=null;
       else if(!bound&&materials)bound=snapshot();
       input();
+      if(saving)status.textContent=messages.stale;
       if(reply.value.length>10000)status.textContent='回复超过 10,000 字，请精简后保存。';
     };
     get('cancel').onclick=()=>cancel();
     get('generate').onclick=async()=>{
-      if(!config||busy||!materials||!live())return;
+      if(!live()||!config||busy||saving||!materials)return;
       const sent=materials,old=reply.value,v=config.configVersion;
       if(old&&!await M.confirm('替换已有回复？','生成成功后将替换当前输入。','继续'))return;
-      if(!live()||sent!==materials||v!==config?.configVersion)return;
+      if(!live()||saving||sent!==materials||reply.value!==old||v!==config?.configVersion)return;
       const token=++run;
       wait(true);status.textContent='正在生成…';
       try{
         const {text}=await M.ai.analyze({v,system:sent.system,user:sent.user});
         if(!live()||token!==run||sent!==materials||reply.value!==old)return;
-        bound={...snapshot(),generated:true,v};reply.value=text;input();status.textContent='已生成，核对后再保存。';
+        bound={...snapshot(),generated:true,v};manual=false;reply.value=text;input();status.textContent='已生成，核对后再保存。';
       }catch(e){if(live()&&token===run)status.textContent=message(e);}
       finally{if(live()&&token===run)wait(false);}
     };
     get('save').onclick=async()=>{
-      if(saving||busy)return;
-      if(!live()||bound?.stale){status.textContent=messages.stale;return;}
+      if(saving||busy||!live())return;
+      if(bound?.stale){status.textContent=messages.stale;return;}
       if(!reply.value.trim()||reply.value.length>10000){status.textContent='请保留 1 至 10,000 字的回复。';return;}
       if(!bound?.prompt&&!materials){status.textContent=messages.invalid_request;return;}
+      // Freeze what was approved before either the review prompt or IDB read.
+      // An edit (even an edit followed by undo) invalidates this submission.
+      const draft=M.data,text=reply.value,binding=bound,sent=materials,angle=binding?.perspective||view.value;
+      const v=binding?.generated?binding.v:null,token=run,g=generation;
+      const changed=pending()==='changed',current=draft.memos.find(m=>m.id===memoId);
+      const guard=()=>live()&&M.data===draft&&run===token&&generation===g&&reply.value===text&&
+        materials===sent&&bound===binding&&!binding?.stale&&(!v||config?.configVersion===v)&&
+        changed===(pending()==='changed');
+      // This second read runs inside the plan's profile lock. A peer's
+      // BroadcastChannel notification can arrive later than its IDB commit.
+      const verify=v?async()=>{
+        try{return guard()&&(await access({v,locked:true})).value.configured;}
+        catch{return false;}
+      }:undefined;
       saving=true;
       try{
-        const checkedVersion=bound?.generated?bound.v:null;
-        const current=M.data.memos.find(m=>m.id===memoId);
-        if(!current||M.sync?.pendingMemo(memoId,source.body)==='removed'){
-          status.textContent='原记录已删除，请复制保留回复。';return;
-        }
-        if((current.body!==source.body||M.sync?.pendingMemo(memoId,source.body)==='changed'||bound&&bound.prompt!==materials?.clipboardText)&&
-           !await M.confirm('复核洞察批注','正文或材料已变化。仍以「'+A.presets.find(p=>p.id===(bound?.perspective||view.value)).label+'」追加这份回复？','追加'))return;
-        if(checkedVersion&&(await M.ai.getConfig()).configVersion!==checkedVersion)fail('stale');
-        if(!live()||bound?.stale)fail('stale');
-        if(await M.change(note(),'已存为洞察批注'))M.close();
-      }catch(e){status.textContent=e.code?message(e):e.message;}
+        if((current.body!==source.body||changed||binding&&binding.prompt!==sent?.clipboardText)&&
+           !await M.confirm('复核洞察批注','正文或材料已变化。仍以「'+A.presets.find(p=>p.id===angle).label+'」追加这份回复？','追加'))return;
+        if(!guard())fail('stale');
+        if(v&&((await M.ai.getConfig()).configVersion!==v||!guard()))fail('stale');
+        if(await M.change(note(draft,text,angle),'已存为洞察批注',{guard,verify}))M.close();
+        else if(live()&&(!guard()||v))status.textContent='未保存。请重新核对回复与接口配置。';
+      }catch(e){if(live())status.textContent=e.code?message(e):e.message;}
       finally{saving=false;}
     };
     M.memoIndex().then(value=>{
-      if(!root.isConnected||!value)return;
+      if(!live()||!value)return;
       index=value;
       get('only').disabled=get('include').disabled=false;
       const suggestion=A.suggest(plan,memoId,{index,month});
@@ -5724,6 +5878,10 @@ window.Mobile = (() => {
         <button id="cloudNow" type="button">立即同步</button>
         <button id="cloudReview" type="button" hidden>查看冲突</button>
       </div>
+      <div id="cloudCopies" class="cloud-footer" hidden>
+        <button id="cloudExportLocal" type="button">导出本机副本</button>
+        <button id="cloudExportRemote" type="button">导出云端副本</button>
+      </div>
       ${account?`<div class="account-actions">
         <button type="button" id="useAccount">${needsLogin?'重新登录':'切换账号'}</button>
         <button type="button" id="verifyAccount" ${needsLogin||emailVerified?'hidden':''}>验证邮箱</button>
@@ -5736,7 +5894,7 @@ window.Mobile = (() => {
   function updateCloudSettings(){
     const status=$('#cloudStatus');
     const sync=M.sync?.status;
-    $('#settings').classList.toggle('has-cloud-conflict',sync?.kind==='conflict');
+    $('#settings').classList.toggle('has-cloud-conflict',sync?.kind==='conflict'||!!sync?.copies);
     if(!status||!sync)return;
     status.dataset.kind=sync.kind;
     if(status.textContent!==sync.text)status.textContent=sync.text;
@@ -5744,6 +5902,7 @@ window.Mobile = (() => {
     const review=sync.kind==='conflict'&&(saved.account||
       $('#cloudServer').value===saved.serverUrl&&$('#cloudToken').value===saved.token);
     $('#cloudReview').hidden=!review;
+    $('#cloudCopies').hidden=!sync.copies;
     $('#cloudNow').hidden=review||!!saved.needsLogin;
     $('#cloudNow').disabled=!saved.enabled||M.locked||sync.kind==='working';
     const saving=M.sync.configuring;
@@ -5784,6 +5943,8 @@ window.Mobile = (() => {
     }
     $('#cloudNow').onclick=async()=>{if(await save())M.sync.retry();};
     $('#cloudReview').onclick=()=>M.sync.showConflict();
+    $('#cloudExportLocal').onclick=()=>M.sync.exportCopy(false);
+    $('#cloudExportRemote').onclick=()=>M.sync.exportCopy(true);
     M.wireAccount();
     updateCloudSettings();
   }
@@ -5884,14 +6045,14 @@ window.Mobile = (() => {
       }
     };
   }
-  async function exportFile(){
-    const value=P.serialize(M.data);
+  async function exportFile(plan=M.data,copy=''){
+    const value=P.serialize(plan);
     try{
       if(native){
         if(await native.postMessage({action:'export',value}))toast('备份已导出');
         return;
       }
-      const file=new File([value],'Meridian-'+P.dateKey()+'.json',{type:'application/json'});
+      const file=new File([value],'Meridian-'+(copy?copy+'-':'')+P.dateKey()+'.json',{type:'application/json'});
       if(location.protocol==='https:'&&navigator.canShare?.({files:[file]})){
         await navigator.share({files:[file]});
         return;
@@ -6921,7 +7082,7 @@ window.Mobile = (() => {
       jump.onclick=()=>{
         $('#toast').hidden=true;
         if(goal){S.month=result.goal.month;S.tab='month';M.render();openGoal(result.goal.id);}
-        else if(when)M.goDay(when.day||P.columnDate(when.start),{...when,id:result.task.id});
+        else if(when)M.goDay(when.day||P.columnDate(when.start),{...when,taskId:result.task.id,highlight:true});
         else editTask({id:result.task.id,day:S.day});
       };
       $('#toast').append(jump);
@@ -6994,7 +7155,11 @@ window.Mobile = (() => {
     if(search)search.value='';
     rendered=walk=tag=date=year=pinned=undefined;
     archived='active';tree=[];results=[];limit=30;
-    if(!stale&&!MobileProfiles.current()&&root.isConnected)root.replaceChildren();
+    if(!MobileProfiles.current()&&compose){
+      suggestions=[];
+      for(const section of root.querySelectorAll('#memoFeed,#memoWalk,#memoFilters,#memoSuggestions'))section.replaceChildren();
+      root.querySelector('#memoBrowse').hidden=false;
+    }
   }
   function flatten(nodes){return nodes.flatMap(n=>[n,...flatten(n.children)]);}
   const tagButton=n=>`<button type="button" data-memo-tag="${esc(n.path)}" aria-pressed="${tag===n.path}">#${esc(n.path)}${n.count?' · '+n.count:''}</button>`;
@@ -7055,14 +7220,15 @@ window.Mobile = (() => {
       (!walk&&results.length>limit?`<button data-memo-more>更多 · 还剩 ${results.length-limit} 条</button>`:'');
   }
   function refresh(reset=false){
-    if(!root.isConnected){rendered=null;return;}
+    if(!root.isConnected||!MobileProfiles.current()){rendered=null;return;}
     rendered=M.data;
     if(reset)limit=30;
     $('[data-memo-walk]').hidden=!!walk;
     $('#memoBrowse').hidden=!!walk;
     $('#memoWalk').hidden=!walk;
     if(walk){
-      const count=U.filter(M.data.memos,{tag:walk.tag}).length;
+      const candidates=U.filter(M.data.memos,{tag:walk.tag}),count=candidates.length;
+      if(!candidates.some(m=>m.id===walk.id))drawWalk(walk.tag);
       $('#memoWalk').innerHTML=`<div class="mv-line"><h2>随机漫步</h2><button data-memo-exit>退出漫步</button></div>
         <p class="mv-sub">范围不受搜索和日期影响。${count===1?'这里只有一条记录。':''}</p>
         <div class="mv-row"><button data-memo-scope="" aria-pressed="${!walk.tag}">全部未归档</button>
@@ -7088,18 +7254,20 @@ window.Mobile = (() => {
     $('#memoSize').innerHTML=M.capacity();
     show();
   }
-  function wander(scope){
-    if(!walk)returnY=$('#view').scrollTop;
+  function drawWalk(scope){
     const {ids,recentIds}=U.sample(M.data.memos,{tag:scope,recentIds:recent.get(scope)});
     recent.set(scope,recentIds);
-    walk={tag:scope,id:ids[0]};refresh();$('#view').scrollTop=0;
+    walk={tag:scope,id:ids[0]};
+  }
+  function wander(scope){
+    if(!MobileProfiles.current())return;
+    if(!walk)returnY=$('#view').scrollTop;
+    drawWalk(scope);refresh();$('#view').scrollTop=0;
   }
   function exit(){
     walk=null;refresh();$('#view').scrollTop=returnY;
   }
-  function suggest(){
-    const box=$('#memoSuggestions');
-    suggestions=[];selected=0;box.replaceChildren();
+  function tagAtCursor(){
     if(composing||compose.selectionStart!==compose.selectionEnd)return;
     const before=compose.value.slice(0,compose.selectionStart);
     const match=before.match(/(?:^|[\s，。！？、；：,;!?(（\[【「『“‘])#([\p{L}\p{N}_/-]*)$/u);
@@ -7107,12 +7275,23 @@ window.Mobile = (() => {
     const q=match[1].normalize('NFKC').toLowerCase();
     const start=before.length-match[1].length-1;
     const end=before.length+compose.value.slice(before.length).match(/^[\p{L}\p{N}_/-]*/u)[0].length;
+    return {start,end,q};
+  }
+  function dismissSuggestions(){
+    suggestions=[];selected=0;$('#memoSuggestions').replaceChildren();
+  }
+  function suggest(){
+    dismissSuggestions();
+    const cursor=tagAtCursor();
+    if(!cursor)return;
+    const {start,end,q}=cursor;
     suggestions=flatten(tree).filter(n=>n.path.startsWith(q)).slice(0,8).map(n=>({...n,start,end}));
-    box.innerHTML=suggestions.map((n,i)=>`<button data-memo-option="${i}" aria-pressed="${!i}">#${esc(n.path)} · ${n.count}</button>`).join('');
+    $('#memoSuggestions').innerHTML=suggestions.map((n,i)=>`<button data-memo-option="${i}" aria-pressed="${!i}">#${esc(n.path)} · ${n.count}</button>`).join('');
   }
   function accept(i){
-    const entry=suggestions[i];
-    if(!entry||composing)return;
+    const entry=suggestions[i],cursor=tagAtCursor();
+    if(!entry||!cursor||cursor.start!==entry.start||cursor.end!==entry.end||
+       !entry.path.startsWith(cursor.q))return dismissSuggestions();
     compose.setRangeText('#'+entry.path+' ',entry.start,entry.end,'end');compose.focus();resize();
   }
   function resize(){
@@ -7158,7 +7337,7 @@ window.Mobile = (() => {
       if((e.ctrlKey||e.metaKey)&&e.key==='Enter'){e.preventDefault();if(!e.repeat)post();return;}
       if(!suggestions.length)return;
       if(e.key==='Enter'){e.preventDefault();accept(selected);}
-      if(e.key==='Escape'){suggestions=[];$('#memoSuggestions').replaceChildren();}
+      if(e.key==='Escape')dismissSuggestions();
       if(['ArrowDown','ArrowUp'].includes(e.key)){
         e.preventDefault();selected=(selected+(e.key==='ArrowDown'?1:-1)+suggestions.length)%suggestions.length;
         Array.from($('#memoSuggestions').children).forEach((b,i)=>b.setAttribute('aria-pressed',i===selected));

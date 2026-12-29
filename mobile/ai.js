@@ -49,7 +49,7 @@
   }
   // The version check and replacement stay inside one short IDB transaction.
   // No network operation can hold the profile lock.
-  async function access({v,mutate,internal=false,guard}={}){
+  async function access({v,mutate,internal=false,guard,locked=false,forSettings=false}={}){
     const g=generation;
     const current=()=>{check(g);guard?.();};
     const run=async()=>{
@@ -76,7 +76,15 @@
                 row={profileKey,schema:1,configVersion:epoch(),baseUrl,model,customPerspectives,key:next.key};
                 current();store.put(row);
               }
-              const value=validate(row);
+              let value;
+              try{value=validate(row);}
+              catch(e){
+                // A changed sync origin can invalidate a readable row. Only
+                // expose the version for a confirmed reset, never its contents.
+                if(!forSettings||e.code!=='invalid_config')throw e;
+                result={invalid:true,configVersion:row.configVersion};
+                return;
+              }
               result=internal?row:{value,configVersion:row.configVersion};
             }catch(e){error=e;tx.abort();}
           };
@@ -87,7 +95,11 @@
     };
     try{
       current();
-      const result=await (navigator.locks?navigator.locks.request('meridian-profiles-v2',run):run());
+      let result;
+      if(!locked&&navigator.locks)result=await navigator.locks.request('meridian-profiles-v2',run);
+      else if(mutate&&!navigator.locks){
+        await profiles.run(()=>true,{verify:async()=>{result=await run();return true;}});
+      }else result=await run();
       current();
       return result;
     }catch(e){fail(Object.hasOwn(messages,e?.code)?e.code:'storage');}
@@ -114,14 +126,17 @@
     channel?.postMessage(result.configVersion);
     return result;
   }
-  async function saveConfig({v,config,keyAction},field){
-    const guard=()=>{if(field&&!field.isConnected)fail('stale');};
+  async function saveConfig({v,config,keyAction},field,unchanged){
+    const input=field?.value,endpoint=config?.baseUrl;
+    const guard=()=>{
+      if(config?.baseUrl!==endpoint||field&&(!field.isConnected||field.value!==input)||unchanged&&!unchanged())fail('stale');
+    };
     return replace(v,old=>{
       if(!config||Object.keys(config).length!==3||!['baseUrl','model','customPerspectives'].every(k=>Object.hasOwn(config,k)))fail('invalid_config');
       let key=null;
       if(keyAction==='prompt'){
         if(field?.type!=='password')fail('invalid_config');
-        key=field.value;
+        key=input;
       }else if(keyAction==='keep'){
         const value=validate(old);
         if(value.baseUrl&&value.baseUrl!==validate({...config,key:old.key}).baseUrl)fail('invalid_config');
@@ -132,7 +147,7 @@
         if(config.baseUrl.includes(key)||contains(value,key))fail('invalid_config');
       }
       return {...config,key};
-    },guard).then(result=>{if(field)field.value='';return result;});
+    },guard).finally(()=>{if(field)field.value='';});
   }
   async function read(response,secret,signal){
     if(response.status!==200)fail(({401:'unauthorized',403:'forbidden',429:'rate_limited'})[response.status]||'http_error');
@@ -173,6 +188,7 @@
       check(g);
       if(active!==job||signal.aborted)fail(job.code||'stale');
       if(!M.sync.currentOnDisk())fail('stale');
+      if(!test&&panel&&!panel.live())fail('stale');
     };
     try{
       const config=await untilAbort(access({v,internal:true,guard}));
@@ -207,9 +223,10 @@
   M.bindAISettings=()=>{
     const root=$('#aiSettings'),box=$('#aiConfig');
     if(!supported){box.textContent=messages.unsupported;return;}
-    let version,info,busy=false;
+    let version,info,busy=false,formVersion=0;
     const ui=settings={close(){cancel();wipe();},invalidate(){
-      cancel();wipe();version=null;
+      cancel();wipe();version=null;formVersion++;
+      if(!profiles.current()){box.textContent=messages.stale;return;}
       if(root.isConnected&&root.open){
         if($('[data-ai-test]'))$('[data-ai-test]').disabled=true;
         if($('[data-ai-feedback]'))feedback(messages.stale+'。请重新打开设置。');
@@ -228,13 +245,19 @@
       $('[data-ai-custom-list]').append(group);
     }
     function dirty(){
-      ui.dirty=true;cancel();
+      formVersion++;ui.dirty=true;cancel();
       $('[data-ai-test]').disabled=true;
       feedback('请先保存修改，再测试连接。');
     }
     function draw(result){
       info=result.value;version=result.configVersion;
       ui.dirty=false;
+      if(result.invalid){
+        box.innerHTML='<p role="status" data-ai-feedback>本机接口配置已失效，无法使用。清除后可重新设置。</p>'+
+          button('clear','清除本机失效 AI 配置','mv-delete');
+        $('[data-ai-clear]').onclick=handler('clear');
+        return;
+      }
       box.innerHTML=`<p>仅在可信设备和站点使用。密钥仅存本机，本站同源脚本能读取，清理浏览器数据后会丢失。导出不含设置，已存批注会随计划同步。</p>
         <p>直连服务需允许浏览器跨域，回环地址指这台手机。提供商可能留存发送的文字。</p>
         ${field('url','接口地址（例如 https://api.openai.com/v1）','url')}${field('model','模型')}
@@ -270,34 +293,43 @@
             }
             if(action==='clear'&&!await M.confirm('清除本机配置？','将移除本机接口、密钥和自定义视角，历史批注与日程保留。','清除'))return;
             if(!box.isConnected||version!==v)return;
-            const config={baseUrl:url.value.trim(),model:model.value.trim(),customPerspectives:
-              Array.from(box.querySelectorAll('fieldset'),g=>({id:g.dataset.customId,title:g.querySelector('input').value,prompt:g.querySelector('textarea').value}))};
-            const keyAction=forget.checked?'remove':key.value?'prompt':info.hasKey?'keep':'remove';
-            const result=action==='clear'?await M.ai.clearConfig({v}):await M.ai.saveConfig({v,config,keyAction},key);
+            let result;
+            if(action==='clear')result=await M.ai.clearConfig({v});
+            else{
+              const submitted=formVersion;
+              const config={baseUrl:url.value.trim(),model:model.value.trim(),customPerspectives:
+                Array.from(box.querySelectorAll('fieldset'),g=>({id:g.dataset.customId,title:g.querySelector('input').value,prompt:g.querySelector('textarea').value}))};
+              const keyAction=forget.checked?'remove':key.value?'prompt':info.hasKey?'keep':'remove';
+              result=await M.ai.saveConfig({v,config,keyAction},key,()=>
+                version===v&&formVersion===submitted&&url.value.trim()===config.baseUrl);
+            }
             wipe();
             if(!box.isConnected)return;
             draw(result);feedback(action==='clear'?'已清除':'已保存到本机');
             M.sync?.settle();
-          }catch(e){if(box.isConnected)feedback(message(e));}
-          finally{busy=false;if(box.isConnected)$('[data-ai-stop]').hidden=true;}
+          }catch(e){if(box.isConnected&&box.querySelector('[data-ai-feedback]'))feedback(message(e));}
+          finally{busy=false;const stop=box.querySelector('[data-ai-stop]');if(stop)stop.hidden=true;}
         };
       }
       for(const action of ['test','clear','store'])$('[data-ai-'+action+']').onclick=handler(action);
     }
-    root.ontoggle=async()=>{
-      if(!root.open){wipe();cancel();return;}
+    ui.reload=root.ontoggle=async()=>{
+      if(!root.open){formVersion++;wipe();cancel();return;}
       if(version||ui.dirty)return;
+      const reading=++formVersion;
       try{
-        const result=await M.ai.getConfig();
-        if(root.isConnected)draw(result);
-      }catch(e){if(root.isConnected)box.textContent=message(e);}
+        const result=await access({forSettings:true});
+        if(root.isConnected&&reading===formVersion)draw(result);
+      }catch(e){if(root.isConnected&&reading===formVersion)box.textContent=message(e);}
     };
   };
+  M.refreshAISettings=()=>{if($('#aiSettings')?.open)settings?.reload();};
+  M.refreshInsight=()=>panel?.live();
   M.openInsight=function(memoId,{month,perspective='comfort'}={}){
     const plan=M.data,source=plan.memos.find(m=>m.id===memoId);
-    if(!source)return;
+    if(!source||!profiles.current())return;
     const byId=new Map(plan.memos.map(m=>[m.id,m]));
-    let index,materials,chosen,config,bound,busy=false,run=0,saving=false;
+    let index,materials,chosen,config,bound,busy=false,run=0,saving=false,manual=false,blocked=false;
     M.sheet({title:'AI 洞察',action:'',onClose:()=>{panel=null;cancel();},
       onCancel:()=>!panel.dirty||M.confirm('放弃这次洞察？','请先复制要保留的回复或自定义内容。','放弃'),
       html:`<div id="aiPanel" class="mv-form">
@@ -324,10 +356,33 @@
       <p>保存后，批注会随已启用的计划同步上传。</p></div>`});
     const root=$('#aiPanel'),get=name=>root.querySelector('[data-ai-'+name+']');
     const view=get('view'),reply=get('reply'),custom=get('custom'),preview=get('preview'),status=get('status');
-    const live=()=>root.isConnected&&panel===ui&&profiles.current();
-    const ui=panel={dirty:false,invalidate(){
+    const pending=()=>M.sync?.pendingMemo(memoId,source.body);
+    function live(){
+      if(!root.isConnected||panel!==ui)return false;
+      const switched=!profiles.current()||profiles.id!==id||profiles.version!==version;
+      if(switched&&!manual)reply.value='';
+      if(blocked)return false;
+      const removed=!M.data.memos.some(m=>m.id===memoId)||pending()==='removed';
+      if(!switched&&!removed&&!M.sync?.stale)return true;
+      // A pending pull can delete this card before the sheet is closed.
+      // Invalidate all delayed readers, including the lazy index and clipboard.
+      blocked=true;run++;cancel('stale');wait(false);
+      index=materials=chosen=config=bound=null;
+      byId.clear();preview.value=custom.value=get('month').value='';
+      get('saved').onchange=null;
+      for(const name of ['saved','history','choices','summary','used','host'])get(name).replaceChildren();
+      root.querySelector('.mv-text').replaceChildren();
+      get('work').checked=false;
+      for(const el of root.querySelectorAll('input,button,select,textarea'))el.disabled=el!==reply;
+      reply.readOnly=true;ui.dirty=!!reply.value;
+      status.textContent=(switched?'档案已切换。':removed?'原记录已删除。':messages.stale+'。')+
+        (reply.value?'请复制保留未保存的回复。':'请关闭并刷新页面。');
+      return false;
+    }
+    const ui=panel={dirty:false,live,invalidate(){
+      if(!live())return;
       run++;config=null;get('generate').hidden=true;get('host').textContent='';
-      get('saved').replaceChildren();get('saved').hidden=true;
+      get('saved').onchange=null;get('saved').replaceChildren();get('saved').hidden=true;
       if(bound?.generated)bound.stale=true;
       status.textContent=messages.stale;wait(false);
     }};
@@ -338,6 +393,7 @@
     }
     wait(false);get('generate').hidden=true;
     get('copy').disabled=get('only').disabled=get('include').disabled=get('generate').disabled=true;
+    if(!live())return;
     if(!supported)get('host').textContent=messages.unsupported;
     else M.ai.getConfig().then(result=>{
       if(!live())return;
@@ -399,8 +455,11 @@
       get('generate').disabled=!materials||busy;
     }
     function rebuild(){
-      if(busy){cancel();run++;wait(false);}
+      if(!live())return;
+      run++;
+      if(busy){cancel();wait(false);}
       build();
+      if(saving)status.textContent=messages.stale;
     }
     function perspectiveChanged(){
       get('custom-wrap').hidden=view.value!=='custom';
@@ -421,7 +480,7 @@
       rebuild();
     };
     get('copy').onclick=async()=>{
-      if(!materials)return;
+      if(!live()||!materials||M.sync&&!M.sync.currentOnDisk())return;
       const text=materials.clipboardText;
       try{
         await navigator.clipboard.writeText(text);
@@ -433,55 +492,68 @@
       }
     };
     function snapshot(){return {perspective:view.value,prompt:materials?.clipboardText};}
-    const note=()=>P.addMemoAnnotation(M.data,memoId,{text:reply.value,source:'ai',perspective:bound?.perspective||view.value}).plan;
+    const note=(draft,text,angle)=>P.addMemoAnnotation(draft,memoId,{text,source:'ai',perspective:angle}).plan;
     function input(){
       ui.dirty=!!(reply.value||custom.value);
-      M.estimate(get('size'),note);
+      M.estimate(get('size'),()=>note(M.data,reply.value,bound?.perspective||view.value));
     }
     reply.oninput=()=>{
-      if(busy){run++;cancel();wait(false);}
+      if(!live())return;
+      manual=true;run++;
+      if(busy){cancel();wait(false);}
       if(!reply.value)bound=null;
       else if(!bound&&materials)bound=snapshot();
       input();
+      if(saving)status.textContent=messages.stale;
       if(reply.value.length>10000)status.textContent='回复超过 10,000 字，请精简后保存。';
     };
     get('cancel').onclick=()=>cancel();
     get('generate').onclick=async()=>{
-      if(!config||busy||!materials||!live())return;
+      if(!live()||!config||busy||saving||!materials)return;
       const sent=materials,old=reply.value,v=config.configVersion;
       if(old&&!await M.confirm('替换已有回复？','生成成功后将替换当前输入。','继续'))return;
-      if(!live()||sent!==materials||v!==config?.configVersion)return;
+      if(!live()||saving||sent!==materials||reply.value!==old||v!==config?.configVersion)return;
       const token=++run;
       wait(true);status.textContent='正在生成…';
       try{
         const {text}=await M.ai.analyze({v,system:sent.system,user:sent.user});
         if(!live()||token!==run||sent!==materials||reply.value!==old)return;
-        bound={...snapshot(),generated:true,v};reply.value=text;input();status.textContent='已生成，核对后再保存。';
+        bound={...snapshot(),generated:true,v};manual=false;reply.value=text;input();status.textContent='已生成，核对后再保存。';
       }catch(e){if(live()&&token===run)status.textContent=message(e);}
       finally{if(live()&&token===run)wait(false);}
     };
     get('save').onclick=async()=>{
-      if(saving||busy)return;
-      if(!live()||bound?.stale){status.textContent=messages.stale;return;}
+      if(saving||busy||!live())return;
+      if(bound?.stale){status.textContent=messages.stale;return;}
       if(!reply.value.trim()||reply.value.length>10000){status.textContent='请保留 1 至 10,000 字的回复。';return;}
       if(!bound?.prompt&&!materials){status.textContent=messages.invalid_request;return;}
+      // Freeze what was approved before either the review prompt or IDB read.
+      // An edit (even an edit followed by undo) invalidates this submission.
+      const draft=M.data,text=reply.value,binding=bound,sent=materials,angle=binding?.perspective||view.value;
+      const v=binding?.generated?binding.v:null,token=run,g=generation;
+      const changed=pending()==='changed',current=draft.memos.find(m=>m.id===memoId);
+      const guard=()=>live()&&M.data===draft&&run===token&&generation===g&&reply.value===text&&
+        materials===sent&&bound===binding&&!binding?.stale&&(!v||config?.configVersion===v)&&
+        changed===(pending()==='changed');
+      // This second read runs inside the plan's profile lock. A peer's
+      // BroadcastChannel notification can arrive later than its IDB commit.
+      const verify=v?async()=>{
+        try{return guard()&&(await access({v,locked:true})).value.configured;}
+        catch{return false;}
+      }:undefined;
       saving=true;
       try{
-        const checkedVersion=bound?.generated?bound.v:null;
-        const current=M.data.memos.find(m=>m.id===memoId);
-        if(!current||M.sync?.pendingMemo(memoId,source.body)==='removed'){
-          status.textContent='原记录已删除，请复制保留回复。';return;
-        }
-        if((current.body!==source.body||M.sync?.pendingMemo(memoId,source.body)==='changed'||bound&&bound.prompt!==materials?.clipboardText)&&
-           !await M.confirm('复核洞察批注','正文或材料已变化。仍以「'+A.presets.find(p=>p.id===(bound?.perspective||view.value)).label+'」追加这份回复？','追加'))return;
-        if(checkedVersion&&(await M.ai.getConfig()).configVersion!==checkedVersion)fail('stale');
-        if(!live()||bound?.stale)fail('stale');
-        if(await M.change(note(),'已存为洞察批注'))M.close();
-      }catch(e){status.textContent=e.code?message(e):e.message;}
+        if((current.body!==source.body||changed||binding&&binding.prompt!==sent?.clipboardText)&&
+           !await M.confirm('复核洞察批注','正文或材料已变化。仍以「'+A.presets.find(p=>p.id===angle).label+'」追加这份回复？','追加'))return;
+        if(!guard())fail('stale');
+        if(v&&((await M.ai.getConfig()).configVersion!==v||!guard()))fail('stale');
+        if(await M.change(note(draft,text,angle),'已存为洞察批注',{guard,verify}))M.close();
+        else if(live()&&(!guard()||v))status.textContent='未保存。请重新核对回复与接口配置。';
+      }catch(e){if(live())status.textContent=e.code?message(e):e.message;}
       finally{saving=false;}
     };
     M.memoIndex().then(value=>{
-      if(!root.isConnected||!value)return;
+      if(!live()||!value)return;
       index=value;
       get('only').disabled=get('include').disabled=false;
       const suggestion=A.suggest(plan,memoId,{index,month});
