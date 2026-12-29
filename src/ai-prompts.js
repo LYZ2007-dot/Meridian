@@ -75,7 +75,8 @@ const AiPrompts = ((P,Month,M)=>{
     return {current,month,byId:new Map(plan.memos.map(m=>[m.id,m]))};
   }
   function matches(plan,index,{current,byId}){
-    const candidates=M.related(index??M.buildIndex(plan.memos),current.id,{olderOnly:true,k:10});
+    if(!M.buildIndex.matches(index,plan.memos))index=M.buildIndex(plan.memos);
+    const candidates=M.related(index,current.id,{olderOnly:true,k:10});
     for(const match of candidates){
       const m=byId.get(match.memoId);
       check(m&&!m.archived&&m.createdAt<current.createdAt);
@@ -108,7 +109,12 @@ const AiPrompts = ((P,Month,M)=>{
     return ids.slice();
   }
   function redact(text){
-    return text.replace(/\bBearer\s+[^\s,，。；;]+|\b(?:sk[-_]|ms_|mw_|mr_|sess-|gh[pousr]_|AIza)[a-z0-9._~+\/=-]+|(?:api[-_ ]?key|access[-_ ]?token|session[-_ ]?(?:token|id)|token|密钥|令牌)["']?\s*[:=：]\s*["']?[a-z0-9._~+\/=-]+|(?<![\w.+-])[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi,'[已隐藏]');
+    // A key/value pass must never consume just the scheme in "token: Bearer ...".
+    const hidden='[已隐藏]';
+    return text
+      .replace(/\b(?:Authorization\s*[:：]\s*)?Bearer\s+\S+/gi,hidden)
+      .replace(/(?:api[-_ ]?key|access[-_ ]?token|session[-_ ]?(?:token|id)|token|secret|(?<![a-z0-9])key|密钥|令牌)["']?\s*[:=：]\s*["']?[^\s"',，。;；\[\]{}]+/gi,hidden)
+      .replace(/\b(?:sk[-_]|re_|ms_|mi_|mw_|mr_|sess-|gh[pousr]_|AIza)[a-z0-9._~+\/=-]+|(?<![\w.+-])[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi,hidden);
   }
   function prefix(s,n){
     return s.slice(0,n).replace(/[\uD800-\uDBFF]$/,'');

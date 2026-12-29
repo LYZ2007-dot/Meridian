@@ -83,6 +83,48 @@ test('malformed responses are distinct from future plans',async()=>{
   }
 });
 
+test('plan reads count BOM bytes, cancel oversize streams and reject malformed UTF-8 on GET and 409',async()=>{
+  const headers={ETag:'"raw"'},limit=Planner.MAX_SYNC_BYTES;
+  const plan=initial(task('utf8',{title:'汉字'}));
+  const prefix=Buffer.from('\uFEFF'+Planner.serialize(plan));
+  const over=Buffer.concat([prefix,Buffer.alloc(limit+1-prefix.length,0x20)]);
+  assert.equal(over.byteLength,2097153);
+  const cut=prefix.indexOf('汉')+1;
+  const corrupt=Buffer.from(prefix);
+  corrupt[cut]=0xff; // A replacement character would still be a valid task title.
+  const sync=(response,options)=>CloudSync.createClient({token,fetchImpl:async()=>response}).sync(options);
+  let cancelled=false;
+  const body=new ReadableStream({
+    start(controller){
+      controller.enqueue(over.subarray(0,cut));
+      controller.enqueue(over.subarray(cut,limit));
+      controller.enqueue(over.subarray(limit));
+    },
+    pull(controller){controller.error(Error('read past the size limit'));},
+    cancel(){cancelled=true;}
+  },{highWaterMark:0});
+  const overflow=await sync(new Response(body,{headers}));
+  assert.equal(overflow.httpStatus,413);
+  assert.ok(cancelled);
+  assert.equal(overflow.remoteText,undefined);
+  for(const stream of [true,false]){
+    const response=(bytes,status=200)=>stream?new Response(new ReadableStream({start(c){
+      c.enqueue(bytes.subarray(0,cut));c.enqueue(bytes.subarray(cut));c.close();
+    }}),{status,headers}):{status,headers:new Headers(headers),arrayBuffer:async()=>Uint8Array.from(bytes).buffer};
+    assert.deepEqual((await sync(response(over.subarray(0,limit)))).plan,plan);
+    assert.equal((await sync(response(over))).httpStatus,413);
+    const clash=await sync(response(prefix),{local:initial(task('local'))});
+    assert.equal(clash.code,'Conflict');
+    assert.equal(clash.remoteText,prefix.toString('utf8'));
+    for(const status of [200,409]){
+      const result=await sync(response(corrupt,status),status===409?{base:initial(),baseRev:'"base"',local:plan}:{});
+      assert.equal(result.code,'InvalidResponse');
+      assert.equal(result.remote,null);
+      assert.equal(result.remoteText,undefined);
+    }
+  }
+});
+
 async function fixture(t) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(),'meridian-sync-'));
   const assetsDir = path.join(root,'public');
@@ -569,7 +611,9 @@ test('every conditional PUT and raw or expanded pull is checked in UTF-8, includ
   for(const raw of [Planner.serialize(over),Planner.serialize(expanded)]){
     const result=await client(200,raw).sync();
     assert.equal(result.httpStatus,413);
-    assert.equal(result.remoteText,raw);
+    // A raw overflow stops before decoding. A valid wire document that
+    // expands past the cap during normalization remains available for review.
+    assert.equal(result.remoteText,Buffer.byteLength(raw)>Planner.MAX_SYNC_BYTES?undefined:raw);
   }
   calls=[];
   const merged=await client(200).sync({base,baseRev,local:remote});

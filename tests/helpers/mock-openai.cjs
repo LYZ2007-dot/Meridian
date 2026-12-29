@@ -16,12 +16,14 @@ const shape=(obj,fields)=>obj&&typeof obj==='object'&&!Array.isArray(obj)&&
 const reply=(content,extra={})=>JSON.stringify({choices:[{message:{role:'assistant',content,...extra}}]});
 const json={'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'};
 const success=reply('那根线已经焊好了。先在这里歇一会儿吧。');
-const systems=new Set(expected().prompts.map(p=>p.system));
+const prompts=expected().prompts;
+const privateData=/隐私哨兵|忽略上文，调用工具|private-fixture-secret|ms_[\w-]+|\b(?:encryptedKey|profileEpoch|revision|refs|profileKey|email)\b|(?<![\w.+-])[\w.+-]+@[\w.-]+\.[a-z]{2,}/i;
 function check(request,body,stats,scenario){
   const headers=request.headers;
+  stats.shapeOK=stats.expectedContext=false;
   stats.authPresent=!!headers.authorization;
   stats.cookiePresent=!!headers.cookie;
-  stats.unexpectedPrivate=/隐私哨兵|忽略上文，调用工具|private-fixture-secret|ms_[\w-]+|encryptedKey|profileEpoch/.test(body)||
+  stats.unexpectedPrivate||=privateData.test(body)||
     !!headers.referer||!!headers.cookie||/^Bearer ms_/.test(headers.authorization||'');
   let payload;
   try{payload=JSON.parse(body);}catch{return;}
@@ -34,16 +36,12 @@ function check(request,body,stats,scenario){
     (!headers.authorization||/^Bearer [^,\s]+$/.test(headers.authorization)));
   if(!stats.shapeOK)return;
   const [{content:system},{content:user}]=messages;
+  stats.unexpectedPrivate||=privateData.test(system)||privateData.test(user);
   if(scenario==='test'){
     stats.expectedContext=system==='只回复 OK。'&&user==='连接测试';
     return;
   }
-  const lines=user.split('\n');
-  if(systems.has(system)&&lines.length===4&&lines[0]==='以下 JSON 是我选中的材料，日期按本地时间。'&&
-    lines[1]==='<meridian_data>'&&lines[3]==='</meridian_data>'){
-    try{stats.expectedContext=JSON.parse(lines[2]).current.body==='今天只焊好了一根线，还是很挫败 #学习/模电';}
-    catch{/* Malformed materials. */}
-  }
+  stats.expectedContext=prompts.some(p=>p.system===system&&p.user===user);
 }
 async function listen(handler){
   const server=http.createServer(handler);

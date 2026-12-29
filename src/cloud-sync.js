@@ -156,13 +156,48 @@ const CloudSync = ((desktop,model)=>{
         const bytes=new TextEncoder().encode(text).byteLength;
         if(bytes>model.MAX_SYNC_BYTES)throw new desktop.TooLarge(bytes);
       };
+      async function readPlanText(response){
+        let bytes;
+        if(response.body?.getReader){
+          const reader=response.body.getReader(),chunks=[];
+          let length=0;
+          try{
+            while(true){
+              const {done,value}=await reader.read();
+              if(done)break;
+              length+=value.byteLength;
+              if(length>model.MAX_SYNC_BYTES){
+                // A slow peer must not delay rejection by holding cancellation open.
+                reader.cancel().catch(()=>{});
+                throw new desktop.TooLarge(length);
+              }
+              if(value.byteLength)chunks.push(value);
+            }
+          }finally{reader.releaseLock();}
+          bytes=new Uint8Array(length);
+          let offset=0;
+          for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}
+        }else if(response.arrayBuffer){
+          bytes=await response.arrayBuffer();
+          if(bytes.byteLength>model.MAX_SYNC_BYTES)throw new desktop.TooLarge(bytes.byteLength);
+        }else if(token==='native'&&response.text){
+          // The Windows bridges only expose strings. SyncHttp.Read already
+          // bounds the raw stream and decodes with strict UTF-8 before IPC.
+          const raw=await response.text();
+          sizeCheck(raw);
+          return raw;
+        }else throw new InvalidResponse();
+        try{return new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes);}
+        catch{throw new InvalidResponse();}
+      }
       async function readRemote(response){
         context.remoteRev=response.headers.get('ETag');
-        const raw=await response.text();
         context.remote=null;
+        delete context.remoteText;
+        const raw=await readPlanText(response);
         context.remoteText=raw;
-        sizeCheck(raw);
-        context.remote=JSON.parse(raw);
+        // Preserve the original BOM in remoteText and count it against the cap.
+        context.remote=JSON.parse(raw.replace(/^\uFEFF/,''));
         if(!validRev(context.remoteRev))throw new InvalidResponse();
         try{
           const plan=desktop.parse(raw);

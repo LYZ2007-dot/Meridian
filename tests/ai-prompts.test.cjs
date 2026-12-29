@@ -49,6 +49,46 @@ test('标签边界、闭合符注入与敏感值只在副本上处理',()=>{
   assert.match(materials(result).angle,/\[已隐藏\]/);
   assert.equal(plan.memos[2].body,body);
 });
+test('Bearer 先于键值整段脱敏，复制与模型消息均不含令牌',()=>{
+  const body='token: Bearer FAKEVALUE\nAuthorization: Bearer SECRET123\n' +
+    'key=KEYVALUE secret: SECRETVALUE api_key: "Bearer QUOTEDVALUE" user@example.test\n' +
+    'sk-one re_two ms_three mi_four mr_five mw_six ghp_seven';
+  const plan=P.updateMemo(F.mixed(),'current',{body}).plan;
+  const result=build({perspective:'custom',customPrompt:'access_token: bearer\tCUSTOMVALUE'},plan);
+  for(const text of [result.user,result.clipboardText]){
+    assert.doesNotMatch(text,/FAKEVALUE|SECRET123|KEYVALUE|SECRETVALUE|QUOTEDVALUE|CUSTOMVALUE|Bearer|user@example/i);
+    assert.doesNotMatch(text,/sk-one|re_two|ms_three|mi_four|mr_five|mw_six|ghp_seven/);
+  }
+  assert.match(materials(result).current.body,/^token: \[已隐藏\]\n\[已隐藏\]\n/);
+  assert.equal(plan.memos[2].body,body);
+});
+test('复用同 ID、同时间戳、等长旧索引时重新计算建议与自动材料，并拒绝过期选择',()=>{
+  for(const stepped of [false,true]){
+    const plan=F.mixed(),old=plan.memos[0],current=plan.memos[2];
+    // Only body changes. Keep tags, object identity, length and timestamp identical.
+    old.body=current.body='radio circuit solder';
+    old.tags=current.tags=[];
+    let index;
+    if(stepped){
+      const steps=M.buildIndex.steps(plan.memos);
+      let step;
+      do{step=steps.next();}while(!step.done);
+      index=step.value;
+    }else index=M.buildIndex(plan.memos);
+    const auto={memoId:'current',related:'auto'},selected={...auto,related:'selected',relatedIds:['old']};
+    assert.deepEqual(AI.build(plan,auto,{index}).used.relatedIds,['old']);
+    assert.deepEqual(AI.build(plan,selected,{index}).used.relatedIds,['old']);
+    old.body='PRIVATE'.padEnd(old.body.length,'x');
+    assert.deepEqual(AI.suggest(plan,'current',{index}).related,[]);
+    const output=AI.build(plan,auto,{index});
+    assert.deepEqual(output.used.relatedIds,[]);
+    assert.doesNotMatch(output.clipboardText,/PRIVATE/);
+    assert.throws(()=>AI.build(plan,selected,{index}),/选中的内容/);
+    plan.memos[1].body=current.body;
+    assert.deepEqual(AI.suggest(plan,'current',{index}).related.map(r=>r.memoId),['period']);
+    assert.deepEqual(AI.build(plan,auto,{index}).used.relatedIds,['period']);
+  }
+});
 test('过量转义依次释放月记、关联、目标并安全裁短主卡，预览和实际材料一致',()=>{
   const plan=F.mixed();
   plan.memos[2].body='😀<&>'.repeat(3800);

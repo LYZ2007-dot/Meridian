@@ -229,6 +229,8 @@ test('identical profiles fence writes, both delete previews, undo and legacy Wri
   assert.ok((await raw('undo_last_change',{revision})).isError);
   assert.equal((await call('list_tasks')).revision,revision);
   assert.ok((await raw('undo_last_change',{revision})).isError);
+  assert.ok((await raw('delete_task',targets[0][1])).isError);
+  assert.equal((await call('list_tasks')).revision,revision);
   for(const [name,args] of targets)assert.ok((await call(name,args)).requiresConfirmation);
   const invoke=(extra,input)=>spawnSync(writer,['--verify',id,...extra],{input,encoding:'utf8',windowsHide:true});
   const ctx=invoke(['--read-context'],'{}');
@@ -348,6 +350,15 @@ test('UTF-8 sync limit blocks oversized commits and historical PUTs but allows e
     });
   });
   enableSync(id,origin);
+  // The original, potentially indented text must also fit when it is
+  // passed back to Finish unchanged. Whitespace alone can cross the cap.
+  const original=fs.readFileSync(file),spaced='{ '+exact.slice(1);
+  fs.writeFileSync(file,spaced);
+  const padded=await call('list_tasks');
+  assert.equal(padded.syncStatus,'too_large');
+  assert.equal(padded.revision,revisionOf(spaced));
+  assert.equal(revisionOf(fs.readFileSync(file)),padded.revision);
+  fs.writeFileSync(file,original);
   const historical=await call('list_tasks');
   assert.equal(historical.revision,offline.revision);
   assert.equal(historical.syncStatus,'too_large');
@@ -389,10 +400,10 @@ test('concurrent task and marker confirmations cannot arm each other, survive a 
     for(const reply of both)assert.ok(reply.requiresConfirmation&&!reply.changed);
   }
   const next=await call('update_task',{taskId:task.id,revision,location:'新地点'});
-  for(const [name,args] of targets){
-    assert.ok((await raw(name,{...args,revision})).isError);
-    assert.ok((await call(name,{...args,revision:next.revision})).requiresConfirmation);
-  }
+  for(const [name,args] of targets)assert.ok((await raw(name,{...args,revision})).isError);
+  assert.ok((await raw('delete_task',{...targets[0][1],revision:next.revision})).isError);
+  assert.equal((await call('list_tasks')).revision,next.revision);
+  for(const [name,args] of targets)assert.ok((await call(name,{...args,revision:next.revision})).requiresConfirmation);
   fs.writeFileSync(clock+'.expired','');
   for(const [name,args] of targets)
     assert.ok((await call(name,{...args,revision:next.revision})).requiresConfirmation);
@@ -986,35 +997,130 @@ test('v21 undo keeps explicit empty arrays and old omission, missing derived tag
   assert.equal(fs.readFileSync(log,'utf8'),before);
 });
 
-test('v21 real Writer CAS rejection consumes the earlier deletion preview, even if bytes later return',async t=>{
+test('v21 304 and undo PUT preserve exact plan bytes, previous file and observed revision',async t=>{
+  const {id,dir,file,call}=await fixture(t);
+  const previous=path.join(dir,'plan.previous.json'),stateFile=path.join(dir,'sync-state.json');
+  const raw=JSON.stringify({memos:[],monthlyGoals:[],...F.legacy()},null,2);
+  const canonical=P.serialize(P.initial()),prior=JSON.stringify(F.mixed());
+  const puts=[];
+  let conditional=0;
+  const origin=await loopback(t,(req,res)=>{
+    const etag='"r'+puts.length+'"';
+    if(req.method==='GET'){
+      if(!req.headers['if-none-match'])return res.writeHead(200,{ETag:etag}).end(canonical);
+      assert.equal(req.headers['if-none-match'],etag);
+      conditional++;
+      return res.writeHead(304,{ETag:etag}).end();
+    }
+    assert.equal(req.headers['if-match'],etag);
+    let text='';
+    req.setEncoding('utf8').on('data',chunk=>text+=chunk).on('end',()=>{
+      puts.push(text);
+      res.writeHead(200,{ETag:'"r'+puts.length+'"'}).end();
+    });
+  });
+  enableSync(id,origin);
+  assert.equal((await call('list_memos')).syncStatus,'synced');
+  fs.writeFileSync(file,raw);
+  fs.writeFileSync(previous,prior);
+  // Expire only the isolated fixture's cooldown.
+  const state=JSON.parse(fs.readFileSync(stateFile));
+  fs.writeFileSync(stateFile,JSON.stringify({...state,lastSyncedAt:null}));
+  const {revision,syncStatus}=await call('list_memos');
+  assert.equal(conditional,1);
+  assert.equal(syncStatus,'synced');
+  assert.equal(revision,revisionOf(raw));
+  assert.equal(fs.readFileSync(file,'utf8'),raw);
+  assert.equal(fs.readFileSync(previous,'utf8'),prior);
+  const added=await call('create_memo',{body:'只改一次',revision});
+  const changed=fs.readFileSync(file,'utf8');
+  assert.equal(added.revision,revisionOf(changed));
+  assert.equal(fs.readFileSync(previous,'utf8'),raw);
+  const undone=await call('undo_last_change',{revision:added.revision});
+  assert.equal(undone.syncStatus,'synced');
+  assert.deepEqual(puts,[changed,canonical]);
+  assert.equal(undone.revision,revision);
+  assert.equal(fs.readFileSync(file,'utf8'),raw);
+  assert.equal(fs.readFileSync(previous,'utf8'),changed);
+  assert.equal(JSON.parse(fs.readFileSync(stateFile)).remoteRev,'"r2"');
+  assert.equal(P.serialize(P.validate(JSON.parse(fs.readFileSync(path.join(dir,'sync-base.json'))))),canonical);
+});
+
+test('v21 a successful boolean Finish reports the actual locked disk revision',async t=>{
+  const {id,dir}=profile();
+  fs.mkdirSync(dir,{recursive:true});
+  const hook=path.join(dir,'format.cjs'),file=path.join(dir,'plan.json');
+  // Exercise the boolean Writer contract with an equivalent on-disk spelling
+  // different from the input. Do not change the production Writer or its IPC.
+  fs.writeFileSync(hook,String.raw`const cp=require('node:child_process'),fs=require('node:fs'),path=require('node:path');
+    const original=cp.spawnSync,file=path.join(__dirname,'plan.json');
+    cp.spawnSync=(exe,args,opts)=>{
+      const result=original(exe,args,opts);
+      if(args.includes('--sync-finish')&&result.stdout==='true'&&fs.existsSync(file))
+        fs.writeFileSync(file,JSON.stringify(JSON.parse(fs.readFileSync(file)),null,2));
+      return result;
+    };`);
+  const {client,call}=await connect(id,{NODE_OPTIONS:'--require="'+hook.replaceAll('\\','/')+'"'});
+  t.after(async()=>{await client.close();fs.rmSync(dir,{recursive:true,force:true});});
+  enableSync(id,await loopback(t,(req,res)=>req.method==='GET'?res.writeHead(404).end():
+    req.resume().on('end',()=>res.writeHead(200,{ETag:'"saved"'}).end())));
+  const saved=await call('create_task',{title:'同语义'});
+  const text=fs.readFileSync(file,'utf8');
+  assert.match(text,/\n/);
+  assert.equal(saved.syncStatus,'synced');
+  assert.equal(saved.revision,revisionOf(text));
+  assert.equal((await call('delete_task',{taskId:saved.task.id,revision:saved.revision})).requiresConfirmation,true);
+});
+
+test('v21 real Writer CAS rejection invalidates all four previews and observation, even if bytes later return',async t=>{
   const {id,dir}=profile();
   fs.mkdirSync(dir,{recursive:true});
   const hook=path.join(dir,'race.cjs'),file=path.join(dir,'plan.json'),log=path.join(dir,'mcp-history.log');
   fs.writeFileSync(hook,String.raw`const cp=require('node:child_process'),fs=require('node:fs'),path=require('node:path');
     const original=cp.spawnSync;
     cp.spawnSync=(exe,args,opts)=>{
-      if(args.length===2&&args[0]==='--verify'&&opts.input?.startsWith('delete_memo\n')){
+      if(args.length===2&&args[0]==='--verify'&&/^(delete_memo|update_monthly_goal|update_task|undo_last_change)\n/.test(opts.input)){
         fs.appendFileSync(path.join(__dirname,'plan.json'),' ');
       }
       return original(exe,args,opts);
     };`);
   const {client,call,raw}=await connect(id,{NODE_OPTIONS:'--require="'+hook.replaceAll('\\','/')+'"'});
   t.after(async()=>{await client.close();fs.rmSync(dir,{recursive:true,force:true});});
-  const text=JSON.stringify(F.mixed());
-  fs.writeFileSync(file,text);
-  const {revision}=await call('list_memos');
-  const input={memoId:'current',revision};
-  const {summary}=await call('delete_memo',input);
-  const confirm={...input,confirmSummary:summary};
-  const failed=await raw('delete_memo',confirm);
-  assert.ok(failed.isError);
-  assert.match(failed.content[0].text,/日程已变化/);
-  assert.equal(fs.readFileSync(file,'utf8'),text+' ');
-  assert.equal(fs.existsSync(log),false);
-  fs.writeFileSync(file,text);
-  assert.ok((await raw('delete_memo',confirm)).isError);
-  await call('list_memos');
-  assert.ok((await call('delete_memo',confirm)).requiresConfirmation);
+  const plan=F.mixed();
+  fs.writeFileSync(file,JSON.stringify(plan));
+  const {revision}=await call('create_task',{title:'产生可撤销的写入'});
+  const text=fs.readFileSync(file,'utf8'),history=fs.readFileSync(log,'utf8');
+  const confirm={memoId:'current',confirmSummary:plan.memos[2].body,revision};
+  async function requireFreshPreviews(){
+    for(const [name,args] of [
+      ['delete_task',{taskId:'A',confirmTitle:plan.tasks[0].title,revision}],
+      ['delete_marker',{markerId:'marker',confirmTitle:plan.markers[0].title,revision}],
+      ['delete_monthly_goal',{goalId:'goal',confirmTitle:plan.monthlyGoals[0].title,revision}],
+      ['delete_memo',confirm]
+    ])assert.ok((await call(name,args)).requiresConfirmation,name);
+  }
+  await requireFreshPreviews();
+  for(const [name,args] of [
+    ['update_monthly_goal',{goalId:'goal',title:'新标题',revision}],
+    ['update_task',{taskId:'A',title:'新标题',revision}],
+    ['undo_last_change',{revision}],
+    ['delete_memo',confirm]
+  ]){
+    const failed=await raw(name,args);
+    assert.ok(failed.isError,name);
+    assert.match(failed.content[0].text,/日程已变化/);
+    assert.equal(fs.readFileSync(file,'utf8'),text+' ');
+    fs.writeFileSync(file,text);
+    // Check observation separately from the slots. The first two iterations
+    // re-read immediately so another rejection cannot hide a surviving slot.
+    if(name==='undo_last_change'||name==='delete_memo'){
+      const replay=await raw('delete_memo',confirm);
+      assert.ok(replay.isError);
+      assert.match(replay.content[0].text,/重新查询/);
+    }
+    assert.equal((await call('list_memos')).revision,revision);
+    await requireFreshPreviews();
+  }
   assert.equal(fs.readFileSync(file,'utf8'),text);
-  assert.equal(fs.existsSync(log),false);
+  assert.equal(fs.readFileSync(log,'utf8'),history);
 });

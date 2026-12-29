@@ -60,6 +60,40 @@ test('固定旧版键序、四主题、历史续排、校历、空集合与精�
   assert.equal(P.serialize(D.parse(text)),text);
   assert.equal(P.planBytes(D.parse(text)),2097152);
 });
+test('回环 mock 逐字核验两条消息，拒绝篡改历史、周期材料和夹带私密字段',async t=>{
+  const mock=await openMock();
+  t.after(()=>mock.close());
+  async function send({system,user}){
+    mock.setScenario('ok');
+    const messages=[{role:'system',content:system},{role:'user',content:user}];
+    const res=await fetch(mock.baseUrl+'/chat/completions',{method:'POST',
+      headers:{'Content-Type':'application/json',Accept:'application/json'},
+      body:JSON.stringify({model:'test-model',messages,stream:false})});
+    await res.json();
+    const counts=mock.counts();
+    assert.ok(counts.shapeOK);
+    return counts;
+  }
+  const {prompts}=F.expected(),{system,user}=prompts[4];
+  for(const prompt of prompts){
+    const counts=await send(prompt);
+    assert.ok(counts.expectedContext&&!counts.unexpectedPrivate);
+  }
+  for(const pair of [
+    {system:system+' ',user},{system:prompts[0].system,user},
+    {system,user:user.replace('十分钟雨声','九分钟雨声')},
+    {system,user:user.replace('终于睡好了','没有睡好')},
+    {system,user:user.replace('"month":','"month": ')}
+  ])assert.equal((await send(pair)).expectedContext,false);
+  for(const extra of [{revision:'fake'},{refs:['private']},{profileKey:'fake'},{email:'user@example.test'},
+    {body:'未选隐私哨兵'}]){
+    const lines=user.split('\n');
+    lines[2]=JSON.stringify({...JSON.parse(lines[2]),...extra});
+    const counts=await send({system,user:lines.join('\n')});
+    assert.equal(counts.expectedContext,false);
+    assert.equal(counts.unexpectedPrivate,true);
+  }
+});
 test('回环 mock 双端口、合成材料、无凭据、失败、重定向、跨域、超时和编码边界',async t=>{
   const mock=await openMock();
   t.after(()=>mock.close());

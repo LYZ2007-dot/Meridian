@@ -13,6 +13,10 @@ const timeZone = new Intl.DateTimeFormat().resolvedOptions().timeZone;
 // Keep the epoch private. A plan digest alone may match several accounts.
 let observed;
 const previews=new Map();
+function invalidateObservation(){
+  previews.clear();
+  observed=undefined;
+}
 const catalog = structuredClone(tools);
 catalog.push({
   name:'undo_last_change',
@@ -88,15 +92,17 @@ async function call(name,args) {
     throw Error('请核对预览中的完整确认文字。');
   // Only a slot present when this request began may be consumed.
   const preview=previews.get(name),seen=observed;
-  const base=await store.read();
+  const base=await store.read().catch(error=>{invalidateObservation();throw error;});
   const {profileEpoch,syncStatus}=base;
-  if(observed&&(observed.profileEpoch!==profileEpoch||observed.revision!==base.revision)){
-    previews.clear();
-    observed=undefined;
-  }
-  if(revision&&(seen?.profileEpoch!==profileEpoch||seen.revision!==revision))
+  if(observed&&(observed.profileEpoch!==profileEpoch||observed.revision!==base.revision))invalidateObservation();
+  if(revision&&(seen?.profileEpoch!==profileEpoch||seen.revision!==revision)){
+    invalidateObservation();
     throw Error('请在本会话中重新查询当前档案，再核对修改。');
-  if(revision&&revision!==base.revision)throw Error('日程版本已变化，请重新查询后核对修改。');
+  }
+  if(revision&&(!observed||revision!==base.revision)){
+    invalidateObservation();
+    throw Error('日程版本已变化，请重新查询后核对修改。');
+  }
   const details=deletion(name,input,base.plan);
   if(details){
     const id=input.taskId??input.markerId??input.goalId??input.memoId;
@@ -110,20 +116,22 @@ async function call(name,args) {
       throw Error(name==='delete_memo'?'确认摘要不符，未删除。':'确认标题不符，未删除。');
     previews.delete(name);
   }
-  const {result,plan,restoreText}=name==='undo_last_change'?store.previous(base):execute(name,input,base.plan);
+  const undo=name==='undo_last_change';
+  let change=undo?null:execute(name,input,base.plan);
   let state;
   try{
+    if(undo)change=store.previous(base);
+    const {plan,restoreText}=change;
     state=plan?await store.commit(name,base,plan,restoreText):{revision:base.revision,syncStatus};
   }catch(error){
-    if(details){
-      previews.clear();
-      observed=undefined;
-    }
+    // Any Writer rejection (including undo) can signal an intervening edit,
+    // even when another process subsequently restores the exact old bytes.
+    invalidateObservation();
     throw error;
   }
   if(state.changed)previews.clear();
   observed={profileEpoch,revision:state.revision};
-  return {...result,...state};
+  return {...change.result,...state};
 }
 
 const server = new Server({name:'zhaomu',version},{

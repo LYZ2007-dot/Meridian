@@ -4,6 +4,7 @@ const { execFile, spawnSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const { isDeepStrictEqual } = require('node:util');
 const P = require('../src/model.js');
+const DesktopSync = require('../src/desktop-sync.js');
 const CloudSync = require('../src/cloud-sync.js');
 const revisionOf = text => createHash('sha256').update(text).digest('hex');
 const writer = path.join(__dirname, 'PlanWriter.exe');
@@ -104,7 +105,8 @@ function storage(args) {
       if(snapshot.profileEpoch!==profileEpoch)return {syncStatus:'pending_retry'};
       const {generation,revision,local,baseline,remoteRev}=snapshot;
       // Never let the automatic sync path normalize a protected local file.
-      if(local&&!parse(local).writable)return {syncStatus:'incompatible'};
+      const disk=parse(local);
+      if(!disk.writable)return {syncStatus:'incompatible'};
       let interrupted;
       const client=CloudSync.createClient({token:'native',fetchImpl:async(_,options)=>{
         const response=await planRequest(snapshot,options);
@@ -114,18 +116,27 @@ function storage(args) {
         }
         return response;
       }});
-      const result=await client.sync({base:baseline?JSON.parse(baseline):null,baseRev:remoteRev,
-        local:local?JSON.parse(local):P.initial(),signal:AbortSignal.timeout(8000)});
+      // The original text can exceed the Writer limit even if its compact
+      // upload would fit. Reject it before sending a PUT we cannot finish.
+      const result=Buffer.byteLength(local,'utf8')>maxSyncBytes?{ok:false,httpStatus:413}:
+        await client.sync({base:baseline?JSON.parse(baseline):null,baseRev:remoteRev,
+          local:disk.plan,signal:AbortSignal.timeout(8000)});
       if(interrupted)return {syncStatus:interrupted};
       if([401,403].includes(result.httpStatus))return {syncStatus:'unauthorized'}; // Writer verified the stop.
       const error=result.ok?null:['Conflict','Incompatible','InvalidState'].includes(result.code)?result.code:
         result.code==='InvalidResponse'?'InvalidState':result.httpStatus===413?'TooLarge':'Offline';
-      const plan=result.ok&&result.rev?P.serialize(result.plan):null;
+      // Finish compares bytes. A 304, an equivalent pull or a successful
+      // upload (notably after undo) must not rotate the previous file.
+      let plan=null;
+      if(result.ok&&result.rev)
+        plan=local&&DesktopSync.same(disk.plan,result.plan)?local:P.serialize(result.plan);
       if(!ipc('--sync-finish',JSON.stringify({generation,profileEpoch,revision,plan,rev:result.rev,error})))
         return {syncStatus:'pending_retry'};
       if(error)return {syncStatus:({Offline:'pending_offline',Conflict:'conflict',Incompatible:'incompatible',
         TooLarge:'too_large'})[error]||'invalid_state'};
-      return {syncStatus:'synced',revision:plan?revisionOf(plan):revision};
+      // Both callers re-read the locked context after Finish, which returns
+      // only a boolean and can preserve a different spelling of the same plan.
+      return {syncStatus:'synced'};
     }catch{
       return {syncStatus:'invalid_state'};
     }
@@ -176,10 +187,11 @@ function storage(args) {
       case 0:
       case 5: {
         const sync=await synchronize(true,base.profileEpoch);
-        if((await readContext()).profileEpoch!==base.profileEpoch)
+        const current=await readContext();
+        if(current.profileEpoch!==base.profileEpoch)
           throw Error('本机操作已保存，但当前档案已切换。请重新查询，勿重复操作。');
         const warning=res.status===5?{warning:'日程已保存，但操作日志未写入。请勿重复操作。'}:{};
-        return {revision,changed:true,...warning,...sync};
+        return {revision:sync.syncStatus==='synced'?revisionOf(current.text):revision,changed:true,...warning,...sync};
       }
       case 3: throw Error('保存期间日程已变化。请重新查询后再操作。');
       case 4: throw Error('请先退出不支持同步的旧版 Meridian（或朝暮）。');

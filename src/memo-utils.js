@@ -161,12 +161,18 @@ const MemoUtils = (()=>{
     }
     return vec;
   }
+  // Retain only the indexed values. Strings are immutable, and the private
+  // snapshot never aliases a mutable memo or tag array, even across yields.
+  const snapshots=new WeakMap();
   // Yield between documents for frame-budgeted construction. Both modes share
   // postings, but the active corpus has its own document frequencies and norms.
   function* indexSteps(memos){
     const docs=[],byId=new Map(),tags=new Map(),words=new Map();
-    const active=memos.reduce((n,m)=>n+Number(!m.archived),0);
-    for(const {id,body,createdAt,archived,tags:paths} of memos){
+    const snapshot=[];
+    let active=0;
+    for(const {id,body,createdAt,updatedAt,archived,tags:paths} of memos){
+      snapshot.push({id,body,createdAt,updatedAt,archived,tags:paths.slice()});
+      if(!archived)active++;
       const weights=tagWeights(paths);
       const doc={id,createdAt,archived,number:docs.length,tags:weights,mass:0,terms:[]};
       docs.push(doc);
@@ -201,7 +207,9 @@ const MemoUtils = (()=>{
       }
       yield;
     }
-    return {docs,byId,tags};
+    const index={docs,byId,tags};
+    snapshots.set(index,snapshot);
+    return index;
   }
   function buildIndex(memos){
     const it=indexSteps(memos);
@@ -210,6 +218,14 @@ const MemoUtils = (()=>{
     return step.value;
   }
   buildIndex.steps=indexSteps;
+  buildIndex.matches=(index,memos)=>{
+    const snapshot=snapshots.get(index);
+    return snapshot?.length===memos.length&&snapshot.every((row,i)=>{
+      const m=memos[i];
+      return row.id===m.id&&row.body===m.body&&row.createdAt===m.createdAt&&row.updatedAt===m.updatedAt&&
+        row.archived===m.archived&&row.tags.length===m.tags.length&&row.tags.every((t,j)=>t===m.tags[j]);
+    });
+  };
   function related({docs,byId,tags},memoId,{k=5,olderOnly=false,includeArchived=false}={}){
     bounded(k,1,10);
     const src=byId.get(memoId);

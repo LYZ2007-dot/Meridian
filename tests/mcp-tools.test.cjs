@@ -775,3 +775,12 @@ test('统计五分支严格区分筛选条件，提示词与浏览器复制内�
     assert.deepEqual(run('build_insight_prompt',scope),{perspective:scope.perspective,...expected});
   });
 });
+test('MCP 生成提示词时完整遮蔽主卡和历史中的 Bearer 凭据',()=>{
+  const plan=F.mixed();
+  plan.memos[2].body+='\ntoken: Bearer FAKEVALUE';
+  plan.memos[0].body+='\nAuthorization: Bearer SECRET123';
+  const result=fixture(plan).run('build_insight_prompt',F.scopes()[0]);
+  assert.deepEqual(result.used.relatedIds,['old']);
+  assert.doesNotMatch(JSON.stringify(result),/FAKEVALUE|SECRET123|Bearer/);
+  assert.equal(result.clipboardText.match(/\[已隐藏\]/g).length,2);
+});
