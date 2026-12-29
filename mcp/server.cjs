@@ -10,6 +10,8 @@ const {nowKey} = require('../src/model.js');
 
 const store = storage(process.argv.slice(2));
 const timeZone = new Intl.DateTimeFormat().resolvedOptions().timeZone;
+// Keep the epoch private. A plan digest alone may match several accounts.
+let observed;
 let deletePreview;
 let deleteMarkerPreview;
 const catalog = structuredClone(tools);
@@ -50,14 +52,18 @@ async function call(name,args) {
   // Only a preview already present at entry may be consumed. Matching the
   // object also rejects previews replaced or spent while the read was pending.
   const preview = name === 'delete_task' ? deletePreview : deleteMarkerPreview;
+  const seen=observed;
   const base = await store.read();
+  const {profileEpoch}=base;
+  if(revision&&(seen?.profileEpoch!==profileEpoch||seen.revision!==revision))
+    throw Error('请在本会话中重新查询当前档案，再核对修改。');
   if (revision && revision !== base.revision) throw Error('日程版本已变化，请重新查询后核对修改。');
   if (name === 'delete_task') {
     const target = base.plan.tasks.find(t=>t.id === input.taskId);
     if (!target) throw Error('找不到待删除的事项。');
     if (confirmTitle === undefined || preview !== deletePreview || deletePreview?.id !== target.id ||
-        deletePreview.revision !== revision || Date.now() >= deletePreview.expires) {
-      deletePreview = {id:target.id,revision,expires:Date.now()+10*60*1000};
+        deletePreview.profileEpoch !== profileEpoch || deletePreview.revision !== revision || Date.now() >= deletePreview.expires) {
+      deletePreview = {id:target.id,profileEpoch,revision,expires:Date.now()+10*60*1000};
       const times = Number(!!target.start)+(base.plan.sessions||[]).filter(s=>s.items.some(i=>i.taskId===target.id)).length;
       return {changed:false,revision:base.revision,requiresConfirmation:true,
         taskId:target.id,title:target.title,placements:times,
@@ -70,8 +76,8 @@ async function call(name,args) {
     const target = (base.plan.markers || []).find(m=>m.id === input.markerId);
     if (!target) throw Error('找不到待删除的时间点。');
     if (confirmTitle === undefined || preview !== deleteMarkerPreview || deleteMarkerPreview?.id !== target.id ||
-        deleteMarkerPreview.revision !== revision || Date.now() >= deleteMarkerPreview.expires) {
-      deleteMarkerPreview = {id:target.id,revision,expires:Date.now()+10*60*1000};
+        deleteMarkerPreview.profileEpoch !== profileEpoch || deleteMarkerPreview.revision !== revision || Date.now() >= deleteMarkerPreview.expires) {
+      deleteMarkerPreview = {id:target.id,profileEpoch,revision,expires:Date.now()+10*60*1000};
       return {changed:false,revision:base.revision,requiresConfirmation:true,
         markerId:target.id,title:target.title,at:target.at,color:target.color,
         message:'尚未删除。请向用户确认是否删除该时间点，确认后再传 confirmTitle。'};
@@ -79,8 +85,9 @@ async function call(name,args) {
     if (confirmTitle !== target.title) throw Error('确认标题不符，未删除。');
     deleteMarkerPreview = undefined;
   }
-  const {result,plan} = name === 'undo_last_change' ? store.previous(revision) : execute(name,input,base.plan);
+  const {result,plan} = name === 'undo_last_change' ? store.previous(base) : execute(name,input,base.plan);
   const state = plan ? await store.commit(name,base,plan) : {revision:base.revision,syncStatus:base.syncStatus};
+  observed={profileEpoch,revision:state.revision};
   return {...result,...state};
 }
 

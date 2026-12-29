@@ -1,5 +1,4 @@
 'use strict';
-const fs = require('node:fs');
 const path = require('node:path');
 const { execFile, spawnSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
@@ -32,25 +31,14 @@ function storage(args) {
   // Environment.SpecialFolder is authoritative, even if Muse filters env vars.
   const root = run(['--folder']);
   if (root.status !== 0 || !path.isAbsolute(root.stdout)) throw Error('请在 Windows 上运行 build.ps1，重新生成 PlanWriter.exe。');
-  const folder = root.stdout;
-  function readFile(name) {
-    try {
-      const target = path.join(folder,name);
-      if (fs.statSync(target).size > 4 * maxChars) throw Error();
-      const text = new TextDecoder('utf-8',{fatal:true}).decode(fs.readFileSync(target));
-      if (!text || text.length > maxChars) throw Error();
-      return text;
-    } catch {
-      throw Error('无法安全读取 Meridian 的 '+name+'，已停止操作。');
-    }
-  }
-  function previous(revision) {
-    const entry = readFile('mcp-history.log').trimEnd().split('\n').pop().split('\t');
-    const [,action,before,after] = entry;
-    if (action === 'undo_last_change' || revision !== after) throw Error('没有可以安全撤销的最后一次 MCP 操作。');
-    const text = before === revisionOf('') ? '' : readFile('plan.previous.json');
-    const old = parse(text);
-    if (!old.writable || before !== old.revision) throw Error('备份已改变，不能安全撤销。');
+  function previous({profileEpoch,revision}) {
+    let old,action;
+    try{
+      const item=ipc('--previous',JSON.stringify({profileEpoch,revision}));
+      old=parse(item.text);
+      action=item.action;
+    }catch{throw Error('没有可以安全撤销的最后一次 MCP 操作。');}
+    if(!old.writable)throw Error('备份已改变，不能安全撤销。');
     return {plan:old.plan,result:{undone:action}};
   }
   function ipc(command,input) {
@@ -64,17 +52,25 @@ function storage(args) {
     let desktopRunning,state,serverOrigin=null;
     try{
       ({desktopRunning,state}=ipc('--sync-info'));
-      if(state.serverUrl)serverOrigin=new URL(state.serverUrl).origin;
-    }catch{desktopRunning=ipc('--desktop');state={lastError:'InvalidState'};}
+      if(state.serverUrl){
+        const url=new URL(state.serverUrl);
+        if(!url.username&&!url.password&&(url.protocol==='https:'||
+           url.protocol==='http:'&&['localhost','127.0.0.1','[::1]'].includes(url.hostname)))serverOrigin=url.origin;
+      }
+    }catch{desktopRunning=false;state={lastError:'InvalidState'};}
+    const authMode=['account','token'].includes(state.authMode)?state.authMode:'none';
+    const username=authMode==='account'&&typeof state.username==='string'&&
+      /^[A-Za-z0-9一-鿿][A-Za-z0-9一-鿿_-]{2,31}$/.test(state.username)?state.username:null;
     const lastError=['Conflict','Incompatible','Offline','Unauthorized','TooLarge','InvalidState'].includes(state.lastError)
       ?state.lastError:null;
     const lastSyncedAt=typeof state.lastSyncedAt==='string'&&/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+Z$/.test(state.lastSyncedAt)
-      ?state.lastSyncedAt:null;
-    return {enabled:state.enabled===true,desktopRunning,serverOrigin,lastSyncedAt,pendingOffline:lastError==='Offline',lastError};
+      &&Number.isFinite(Date.parse(state.lastSyncedAt))?state.lastSyncedAt:null;
+    return {enabled:state.enabled===true,desktopRunning:desktopRunning===true,serverOrigin,lastSyncedAt,pendingOffline:lastError==='Offline',lastError,
+      authMode,username,needsLogin:state.needsLogin===true};
   }
   // Bound the whole child (including proxy discovery, DNS and body reads).
   // The native transport only accepts CAS headers and a fixed plan operation.
-  function planRequest(generation,{body,headers,signal}){
+  function planRequest(generation,profileEpoch,{body,headers,signal}){
     return new Promise((resolve,reject)=>{
       const failed=()=>reject(Error('同步请求失败。'));
       const child=execFile(writer,[...args,'--sync-request'],{
@@ -87,27 +83,29 @@ function storage(args) {
         }catch{failed();}
       });
       child.stdin.on('error',failed);
-      child.stdin.end(JSON.stringify({generation,body,match:headers['If-Match'],none:headers['If-None-Match']}));
+      child.stdin.end(JSON.stringify({generation,profileEpoch,body,match:headers['If-Match'],none:headers['If-None-Match']}));
     });
   }
-  async function synchronize(force){
+  async function synchronize(force,profileEpoch){
     try{
       // Read settings under the same lock as atomic state/base replacements.
-      if(!fs.existsSync(path.join(folder,'sync-state.json')))return {};
       const {desktopRunning,state}=ipc('--sync-info');
+      if(state.needsLogin)return {syncStatus:'unauthorized'};
       if(!state.enabled)return {};
       if(desktopRunning)return {syncStatus:'desktop'};
       if(!force&&Date.now()-Date.parse(state.lastSyncedAt)<3000)return {};
       const snapshot=ipc('--sync-snapshot','snapshot\n');
       if(!snapshot)return {syncStatus:'desktop'};
+      if(snapshot.profileEpoch!==profileEpoch)return {syncStatus:'pending_retry'};
       const {generation,revision,local,baseline,remoteRev}=snapshot;
-      const client=CloudSync.createClient({token:'native',fetchImpl:(_,options)=>planRequest(generation,options)});
+      const client=CloudSync.createClient({token:'native',fetchImpl:(_,options)=>planRequest(generation,profileEpoch,options)});
       const result=await client.sync({base:baseline?JSON.parse(baseline):null,baseRev:remoteRev,
         local:local?JSON.parse(local):P.initial(),signal:AbortSignal.timeout(8000)});
       const error=result.ok?null:['Conflict','Incompatible','InvalidState'].includes(result.code)?result.code:
         result.code==='InvalidResponse'?'InvalidState':[401,403].includes(result.httpStatus)?'Unauthorized':result.httpStatus===413?'TooLarge':'Offline';
+      if(error==='Unauthorized')return {syncStatus:'unauthorized'}; // Writer already stopped this session.
       const plan=result.ok&&result.rev?JSON.stringify(result.plan):null;
-      if(!ipc('--sync-finish',JSON.stringify({generation,revision,plan,rev:result.rev,error})))
+      if(!ipc('--sync-finish',JSON.stringify({generation,profileEpoch,revision,plan,rev:result.rev,error})))
         return {syncStatus:'pending_retry'};
       if(error)return {syncStatus:({Offline:'pending_offline',Conflict:'conflict',Incompatible:'incompatible',
         Unauthorized:'unauthorized',TooLarge:'too_large'})[error]||'invalid_state'};
@@ -116,15 +114,27 @@ function storage(args) {
       return {syncStatus:'invalid_state'};
     }
   }
-  async function read(){
-    const {syncStatus}=await synchronize(false);
-    // Keep stdio responsive during lock contention. Only a missing plan yields ''.
-    const text=await new Promise((resolve,reject)=>{
-      execFile(writer,[...args,'--read-plan'],{
-        windowsHide:true,encoding:'utf8',timeout:15000,maxBuffer:64*1024*1024
-      },(error,stdout)=>error?reject(Error('无法安全读取 Meridian 的 plan.json，已停止操作。')):resolve(stdout));
+  function readContext(){
+    // Capture the profile before any async synchronization, including for a
+    // create without a revision. Never redirect that operation after a switch.
+    return new Promise((resolve,reject)=>{
+      const fail=()=>reject(Error('无法安全读取 Meridian 当前档案，请检查活动档案指针和日程文件。'));
+      const child=execFile(writer,[...args,'--read-context'],{
+        windowsHide:true,encoding:'utf8',timeout:15000,maxBuffer:128*1024*1024
+      },(error,stdout)=>{
+        if(error)return fail();
+        try{resolve(JSON.parse(stdout));}catch{fail();}
+      });
+      child.stdin.on('error',fail);
+      child.stdin.end('{}');
     });
-    return {...parse(text),syncStatus};
+  }
+  async function read(){
+    const first=await readContext();
+    const {syncStatus}=await synchronize(false,first.profileEpoch);
+    const {text,profileEpoch}=syncStatus?await readContext():first;
+    if(profileEpoch!==first.profileEpoch)throw Error('当前档案已切换，请重新查询。');
+    return {...parse(text),profileEpoch,syncStatus};
   }
   async function commit(action,base,plan) {
     if (!base.writable) throw Error('文件包含其他版本的字段。请先核对 Meridian 与 MCP 版本，以免丢失数据。');
@@ -134,10 +144,10 @@ function storage(args) {
     if (base.revision === revision) return {revision,changed:false};
     if (Buffer.byteLength(text,'utf8') > maxSyncBytes && ipc('--sync-info').state.enabled)
       throw Error(syncLimitMessage);
-    const res = run([],action+'\n'+base.revision+'\n'+text);
+    const res = run([],action+'\n'+base.revision+'\n'+base.profileEpoch+'\n'+text);
     switch (res.status) {
-      case 0: return {revision,changed:true,...await synchronize(true)};
-      case 5: return {revision,changed:true,warning:'日程已保存，但操作日志未写入。请勿重复操作。',...await synchronize(true)};
+      case 0: return {revision,changed:true,...await synchronize(true,base.profileEpoch)};
+      case 5: return {revision,changed:true,warning:'日程已保存，但操作日志未写入。请勿重复操作。',...await synchronize(true,base.profileEpoch)};
       case 3: throw Error('保存期间日程已变化。请重新查询后再操作。');
       case 4: throw Error('请先退出不支持同步的旧版 Meridian（或朝暮）。');
       case 6: throw Error(syncLimitMessage);

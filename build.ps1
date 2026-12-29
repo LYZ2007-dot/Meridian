@@ -42,10 +42,10 @@ try{
   node build.js
   if($LASTEXITCODE){throw 'Build failed'}
   $name='Meridian'
-  $files=@("src\Windows.cs","src\PlanFiles.cs")
+  $files=@("src\Windows.cs","src\PlanFiles.cs","src\CloudAccount.cs","src\CloudSocket.cs")
   if($Verify){
     $exe=Join-Path $cache 'verify.exe'
-    $files=@('/define:VERIFY','src\Windows.cs','src\PlanFiles.cs','tests\SmokeTests.cs','tests\SyncTests.cs')
+    $files=@('/define:VERIFY','src\Windows.cs','src\PlanFiles.cs','src\CloudAccount.cs','src\CloudSocket.cs','tests\SmokeTests.cs','tests\SyncTests.cs')
   }
   $options=@('/nologo','/optimize+','/codepage:65001','/target:winexe','/platform:x64',"/out:$exe",'/win32icon:src\Shiyu.ico','/win32manifest:src\Windows.manifest',
     '/reference:System.Net.Http.dll','/reference:System.Security.dll','/reference:System.Web.Extensions.dll',

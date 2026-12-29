@@ -188,6 +188,49 @@ dialog p{font-size:14px;line-height:1.8;color:#52676e;overflow-wrap:anywhere}
 .cloud-entry input{min-width:0;border:1px solid var(--line);background:var(--page,white);color:var(--ink);padding:9px 10px;border-radius:8px}
 #cloudSection .backup{flex-wrap:wrap}
 #cloudClear{margin-left:auto;font-size:13px}
+#cloudNotice:empty,#accountHint:empty{display:none}
+#accountSummary,.auth-links{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+#accountSummary>div{flex:1;min-width:120px;overflow-wrap:anywhere}
+#accountSummary .secondary{font-size:14px}
+#accountOrigin{margin:3px 0;color:var(--ink-soft,var(--muted))}
+.auth-links{justify-content:space-between;font-size:13px}
+.auth-links button,#legacyCloud summary,#accountDialog form>button:not(.primary,.secondary){color:var(--accent);min-height:34px}
+.auth-links button:hover,#legacyCloud summary:hover{text-decoration:underline;text-underline-offset:4px}
+#legacyCloud summary{font-size:14px;cursor:pointer;padding:10px 0 0}
+#accountDialog h2,#accountDialog button,#accountDialog form{white-space:normal;overflow-wrap:anywhere;min-width:0}
+#accountDialog .dialog-top{margin-bottom:4px}
+#accountDialog form{display:grid;grid-template-columns:minmax(0,1fr);gap:14px}
+#accountDialog .auth-origin{color:var(--ink-soft,var(--muted));font-size:13px;margin:0 0 18px}
+.auth-field{display:grid;gap:6px;font-size:14px;min-width:0}
+.auth-field input{border:1px solid var(--line);padding:9px 11px;border-radius:8px;height:42px;color:var(--ink);background:var(--page,white);width:100%}
+.auth-field input:focus{outline:2px solid var(--accent);outline-offset:1px}
+.auth-code{display:grid;align-items:end;grid-template-columns:minmax(0,1fr) auto;gap:10px}
+#accountDialog .auth-code button{font-size:13px;padding-inline:12px}
+#accountDialog form button{min-height:40px;height:auto;padding-block:7px}
+#accountDialog [data-auth=send]:disabled{opacity:1;color:var(--ink-soft,var(--muted))}
+#accountHint{margin-top:12px;font-size:13px}
+#recoveryDisplay{padding:14px;background:var(--wash,var(--soft));border-radius:8px;font:16px/1.6 Consolas,monospace;user-select:all;overflow-wrap:anywhere}
+.auth-check{display:flex;align-items:center;gap:8px;font-size:14px}
+.auth-check input{width:17px;height:17px;accent-color:var(--accent)}
+@media (max-width:420px){
+  #settings .pref,.auth-links{flex-wrap:wrap;gap:6px}
+  #settings .theme-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  #settings .backup{flex-wrap:wrap}
+  #settings .backup button{padding-inline:8px}
+  #accountSummary .secondary{padding-inline:10px}
+  #accountDialog .auth-code button{padding-inline:7px}
+}
+@media (prefers-color-scheme:dark){
+  :root.desktop dialog:is(#settings,#accountDialog,#cloudConflict){
+    color-scheme:dark;--page:#222625;--ink:#f4f3ee;--ink-soft:#b9c3bf;--muted:#b9c3bf;--wash:#363e3c;--line:#4b5551;--accent:#96daca;
+    background:var(--page);border-color:var(--line);color:var(--ink)
+  }
+  :root.desktop :is(#settings,#accountDialog,#cloudConflict) p{color:var(--ink-soft)}
+  :root.desktop :is(#settings,#accountDialog,#cloudConflict) :is(select,.secondary,.done-style-switch button){background:var(--wash);color:var(--ink)}
+  :root.desktop :is(#settings,#accountDialog,#cloudConflict) .primary{background:var(--accent);color:#122621}
+  :root.desktop #settings .toggle-switch:not(:checked){background:#64716d}
+  :root.desktop #settings .danger{color:#ffaca4}
+}
 .cloud-actions{display:grid;gap:10px}
 .cloud-actions button{min-height:38px}
 .backup button{font-size:13px;flex:1}

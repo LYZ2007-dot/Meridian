@@ -33,7 +33,11 @@ function shared() {
 test('MCP 工具声明完整，读取和改动提示明确',()=>{
   assert.equal(tools.length,18);
   assert.equal(new Set(tools.map(t=>t.name)).size,18);
-  assert.equal(tools.find(t=>t.name==='get_sync_status').annotations.readOnlyHint,true);
+  const sync=tools.find(t=>t.name==='get_sync_status');
+  assert.equal(sync.annotations.readOnlyHint,true);
+  assert.deepEqual(sync.inputSchema.properties,{});
+  assert.match(sync.description,/本机.*用户名.*重新登录.*无需联网/);
+  assert.ok(tools.every(t=>!/auth|login|password|ticket|token|admin|email|register/.test(t.name)));
   for (const tool of tools) {
     const {type,properties,required,additionalProperties} = tool.inputSchema;
     assert.equal(type,'object');

@@ -64,7 +64,27 @@ try {
 if(!data) data=initial();
 // The host owns credentials. Only forward CAS headers and the plan body
 // from CloudSync's fetch adapter. No browser requests or persisted secrets.
-let cloudState={enabled:false},cloudStatus='未开启',cloudConflict=null;
+let cloudState={enabled:false,authMode:'none'},cloudStatus='未开启',cloudConflict=null;
+let changingProfile=false,cloudRealtime=true;
+function canSwitchProfile(){
+  return !changingProfile&&!saveFailure&&!drag&&!editor.open&&!manager.open&&!$('#confirmBox').open&&
+    !$('#quickForm input')?.value.trim()&&!cloudConflict&&!$('#cloudConflict')?.open;
+}
+function confirmOfflineCopy(text,username,digest){
+  if(!canSwitchProfile()||new TextEncoder().encode(text).length>2097152)return false;
+  try{
+    const offline=DesktopSync.parse(text);
+    if(new TextEncoder().encode(JSON.stringify(offline)).length>2097152)return false;
+    return window.confirm('将这台设备的离线日程复制到「'+username+'」？\n\n'+
+      '离线日程包含 '+offline.tasks.length+' 条事项，摘要 '+digest+'。原文件会保留，开启同步后副本可能上传。');
+  }catch{return false;}
+}
+function profileReady(notice){
+  openSettings();
+  $('#cloudSection').scrollIntoView({block:'center'});
+  $('#cloudNotice').textContent=notice;
+}
+const loginPrompt=()=>cloudState.authMode==='account'?'请重新登录':'密钥无效';
 let cloudId=0,cloudEpoch=0,cloudTimer,cloudBusy=false,cloudPending=false;
 const cloudReplies=new Map();
 function cloudCall(action,options={}){
@@ -88,21 +108,38 @@ function cloudMessage(state){
   }else if(state?.cloudState){
     cloudEpoch++;
     cloudState=state.cloudState;
+    cloudState.authFailed=cloudState.needsLogin;
+    cloudRealtime=true;
     cloudConflict=null;
     $('#cloudConflict')?.close();
     clearTimeout(cloudTimer);
-    showCloudStatus(cloudState.enabled?'同步中':cloudState.lastError?'配置读取失败':'未开启',true);
+    showCloudStatus(cloudState.lastError==='InvalidState'?'配置读取失败':
+      cloudState.needsLogin?loginPrompt():cloudState.enabled?'同步中':'未开启',true);
     scheduleCloud(0);
   }else if(state?.cloudUnauthorized){
-    cloudState.authFailed=true;
+    cloudEpoch++;
+    cloudState.authFailed=cloudState.needsLogin=true;
+    if(cloudState.authMode==='account')cloudState.enabled=cloudState.hasToken=false;
     clearTimeout(cloudTimer);
-    showCloudStatus('密钥无效');
+    showCloudStatus(loginPrompt(),true);
+  }else if(typeof state?.cloudRealtime==='boolean'){
+    cloudRealtime=state.cloudRealtime;
+    showCloudStatus(cloudStatus);
+  }else if(state?.cloudChanging){
+    changingProfile=true;
+    cloudEpoch++;
+    clearTimeout(cloudTimer);
+    clearTimeout(desktopTimer);
+    clearTimeout(cloudPromptTimer);
+    undoLog=[];
+    cloudConflict=null;
+    document.body.inert=true;
   }else if(state?.cloudWake)scheduleCloud(0);
   else return false;
   return true;
 }
 function scheduleCloud(ms){
-  if(!cloudState.enabled||cloudState.authFailed||cloudConflict)return;
+  if(changingProfile||!cloudState.enabled||cloudState.needsLogin||cloudState.authFailed||cloudConflict)return;
   clearTimeout(cloudTimer);
   // WebView timers may still be throttled just after restoring the window.
   if(ms===0)void syncCloud();
@@ -130,7 +167,7 @@ async function chooseCloud(snapshot,choice,conflict){
   return {ok:true,rev,plan:mine?local:DesktopSync.parse(await response.text())};
 }
 async function syncCloud(choice){
-  if(!cloudState.enabled)return;
+  if(changingProfile||cloudState.needsLogin||cloudState.authFailed||!cloudState.enabled)return;
   if(cloudBusy){cloudPending=true;return;}
   clearTimeout(cloudTimer);
   cloudBusy=true;
@@ -157,20 +194,20 @@ async function syncCloud(choice){
     if(!result){cloudPending=true;return;}
     const error=result.ok?null:['Conflict','Incompatible','InvalidState'].includes(result.code)?result.code:
       result.code==='InvalidResponse'?'InvalidState':[401,403].includes(result.httpStatus)?'Unauthorized':result.httpStatus===413?'TooLarge':'Offline';
-    const reply=await cloudCall('finish',{result:{generation,revision,error,rev:result.rev,
+    const reply=await cloudCall('finish',{result:{generation,profileEpoch:snapshot.profileEpoch,revision,error,rev:result.rev,
       plan:result.ok&&result.rev?JSON.stringify(result.plan):null}});
     if(epoch!==cloudEpoch)return;
     if(!reply.saved){cloudPending=true;return;}
     if(!error){
       cloudState.lastSyncedAt=new Date().toISOString();
-      showCloudStatus(cloudState.authFailed?'密钥无效':'已同步');
+      showCloudStatus(cloudState.authFailed?loginPrompt():'已同步');
       syncDesktop();
     }else if(error==='Conflict'||error==='Incompatible'){
       cloudConflict={code:reply.error,revision:reply.revision,remoteRev:result.remoteRev};
       showCloudStatus(error==='Conflict'?'有冲突需处理':'版本不兼容');
       promptCloudConflict();
     }else{
-      showCloudStatus(({Unauthorized:'密钥无效',TooLarge:'日程超过 2 MiB',InvalidState:result.code==='InvalidResponse'?'日程或服务器响应无效':'同步基准异常'})[error]||'离线待同步');
+      showCloudStatus(({Unauthorized:loginPrompt(),TooLarge:'日程超过 2 MiB',InvalidState:result.code==='InvalidResponse'?'日程或服务器响应无效':'同步基准异常'})[error]||'离线待同步');
       if(error==='Offline')scheduleCloud(10000);
     }
   }catch{

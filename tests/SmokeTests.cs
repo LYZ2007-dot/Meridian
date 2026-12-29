@@ -80,6 +80,10 @@ namespace Shiyu{
       form.WindowState=FormWindowState.Normal;
     }
     internal static async Task Run(WebView2 web,PlanStore storage) {
+      if(Environment.GetCommandLineArgs()[2]=="auth"){
+        await SyncTests.Auth((PlannerWindow)web.FindForm());
+        return;
+      }
       if(Environment.GetCommandLineArgs()[2]=="cloud"){
         await SyncTests.Cloud(web);
         return;

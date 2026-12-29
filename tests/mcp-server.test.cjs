@@ -29,6 +29,95 @@ function enableSync(id,origin){
   assert.equal(result.status,0);
 }
 
+test('identical profiles fence writes, both delete previews, undo and legacy Writer commands',async t=>{
+  const {id,dir,file,call,raw}=await fixture(t);
+  const {task}=await call('create_task',{title:'不得跨档案'});
+  const {marker,revision}=await call('create_marker',{title:'独立标记',at:'2026-12-25T10:00'});
+  const text=fs.readFileSync(file,'utf8');
+  const targets=[
+    ['delete_task',{taskId:task.id,confirmTitle:task.title,revision}],
+    ['delete_marker',{markerId:marker.id,confirmTitle:marker.title,revision}]
+  ];
+  for(const [name,args] of targets)assert.ok((await call(name,args)).requiresConfirmation);
+  const ptr=path.join(dir,'active-profile.json'),profileEpoch='1'.repeat(32);
+  const userId=require('node:crypto').randomUUID(),serverUrl='http://127.0.0.1:1';
+  const profileKey=revisionOf(JSON.stringify([serverUrl,userId]));
+  const account=path.join(dir,'profiles',profileKey);
+  fs.mkdirSync(account,{recursive:true});
+  const config=path.join(account,'sync-state.json');
+  const state={enabled:false,generation:'2'.repeat(32),serverUrl,username:'测试用户',userId,authMode:'account',
+    needsLogin:true,lastError:'Unauthorized',email:'unsafe@example.test',ticket:'sensitive'};
+  fs.writeFileSync(config,JSON.stringify(state));
+  fs.writeFileSync(path.join(account,'plan.json'),text);
+  fs.writeFileSync(ptr,JSON.stringify({profileKey,profileEpoch}));
+  const status=await raw('get_sync_status');
+  const {localNow,timeZone,...info}=status.structuredContent;
+  assert.deepEqual(info,{enabled:false,desktopRunning:false,serverOrigin:serverUrl,lastSyncedAt:null,pendingOffline:false,
+    lastError:'Unauthorized',username:'测试用户',authMode:'account',needsLogin:true});
+  assert.ok(!JSON.stringify(status).includes(userId)&&!JSON.stringify(status).includes(profileKey));
+  assert.doesNotMatch(JSON.stringify(status),/unsafe|@|sensitive|ticket|email|profile|generation|revision|token|password/i);
+  for(const [name,args] of targets)assert.ok((await raw(name,args)).isError);
+  assert.ok((await raw('create_task',{title:'跨档案',revision})).isError);
+  assert.ok((await raw('undo_last_change',{revision})).isError);
+  assert.equal((await call('list_tasks')).revision,revision);
+  assert.ok((await raw('undo_last_change',{revision})).isError);
+  for(const [name,args] of targets)assert.ok((await call(name,args)).requiresConfirmation);
+  const invoke=(extra,input)=>spawnSync(writer,['--verify',id,...extra],{input,encoding:'utf8',windowsHide:true});
+  const ctx=invoke(['--read-context'],'{}');
+  assert.equal(ctx.status,0);
+  assert.deepEqual(JSON.parse(ctx.stdout),{text,profileEpoch});
+  for(const line of ['','0'.repeat(32)+'\n']){
+    const attempt=invoke([],'update_task\n'+revision+'\n'+line+JSON.stringify(P.initial()));
+    assert.equal(attempt.status,3);
+  }
+  assert.notEqual(invoke(['--previous'],JSON.stringify({profileEpoch:'0'.repeat(32),revision})).status,0);
+  assert.notEqual(invoke(['--read-context'],'{"path":"other"}').status,0);
+  assert.equal(fs.readFileSync(file,'utf8'),text);
+  assert.equal(fs.readFileSync(path.join(account,'plan.json'),'utf8'),text);
+  const added=await call('create_task',{title:'独立撤销'});
+  assert.equal((await call('undo_last_change',{revision:added.revision})).revision,revision);
+  for(const change of [{username:'unsafe@example.test'},{serverUrl:'https://secret@fixture.invalid'},{userId:require('node:crypto').randomUUID()}]){
+    fs.writeFileSync(config,JSON.stringify({...state,...change}));
+    const reply=await raw('get_sync_status');
+    assert.equal(reply.structuredContent.lastError,'InvalidState');
+    assert.doesNotMatch(JSON.stringify(reply),/@|secret|unsafe|ticket|sensitive/i);
+  }
+  for(const bad of ['{','{}','null',JSON.stringify({profileEpoch}),JSON.stringify({profileKey:'../',profileEpoch}),
+      JSON.stringify({profileKey:null,profileEpoch:'0'.repeat(32)})]){
+    fs.writeFileSync(ptr,bad);
+    assert.ok((await raw('list_tasks')).isError);
+    assert.ok((await raw('create_task',{title:'禁止静默降级'})).isError);
+    assert.equal((await call('get_sync_status')).lastError,'InvalidState');
+    assert.equal(fs.readFileSync(file,'utf8'),text);
+  }
+  fs.writeFileSync(ptr,JSON.stringify({profileKey:null,profileEpoch:'3'.repeat(32)}));
+  assert.equal(invoke([],'create_task\n'+revision+'\n'+JSON.stringify(P.initial())).status,3);
+  assert.equal((await call('list_tasks')).revision,revision);
+  assert.ok((await raw('undo_last_change',{revision})).isError);
+  assert.equal(fs.readFileSync(file,'utf8'),text);
+});
+
+test('unauthorized plan requests persist a local stop even when the HTTP response is private',async t=>{
+  let hits=0;
+  const origin=await loopback(t,(req,res)=>{hits++;res.writeHead(403).end('sensitive@example.test');});
+  const {id,call,raw,dir}=await fixture(t);
+  enableSync(id,origin);
+  const {generation}=JSON.parse(fs.readFileSync(path.join(dir,'sync-state.json')));
+  for(const extra of [{profileEpoch:'a'.repeat(32)},{url:origin},{Authorization:'bad'}]){
+    const res=spawnSync(writer,['--verify',id,'--sync-request'],{windowsHide:true,input:JSON.stringify({generation,...extra})});
+    assert.notEqual(res.status,0);
+  }
+  assert.equal(hits,0);
+  const result=await raw('list_tasks');
+  assert.equal(result.structuredContent.syncStatus,'unauthorized');
+  assert.doesNotMatch(JSON.stringify(result),/sensitive|example|Bearer/);
+  const state=await call('get_sync_status');
+  assert.ok(state.needsLogin&&state.lastError==='Unauthorized');
+  await call('create_task',{title:'本机继续编辑'});
+  assert.equal((await call('list_tasks')).total,1);
+  assert.equal(hits,1);
+});
+
 test('locked MCP reads never observe the Windows replacement gap during repeated PlanWriter commits',async t=>{
   const {id,dir,file,call}=await fixture(t);
   const day={start:'2026-12-25',end:'2026-12-26'};
@@ -77,6 +166,7 @@ test('UTF-8 sync limit blocks oversized commits and historical PUTs but allows e
   fs.mkdirSync(dir,{recursive:true});
   fs.writeFileSync(file,exact);
   const taskId=plan.tasks[0].id;
+  assert.equal((await call('list_tasks')).revision,revisionOf(exact));
   const offline=await call('update_task',{taskId,revision:revisionOf(exact),location:'x'});
   assert.equal(fs.statSync(file).size,limit+1);
   const puts=[];
@@ -189,7 +279,9 @@ test('MCP syncs when desktop is closed, preserves offline writes and never retur
   assert.deepEqual(await remote.json(),JSON.parse(fs.readFileSync(file)));
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir,'sync-base.json'))),JSON.parse(fs.readFileSync(file)));
   const state=await raw('get_sync_status');
-  assert.doesNotMatch(JSON.stringify(state),/token|secret|encrypted|serverUrl|Bearer/i);
+  assert.equal(state.structuredContent.authMode,'token');
+  assert.equal(state.structuredContent.username,null);
+  assert.doesNotMatch(JSON.stringify(state),/"token":|secret|encrypted|serverUrl|Bearer/i);
   assert.equal(state.structuredContent.enabled,true);
   assert.equal(state.structuredContent.desktopRunning,false);
   assert.equal(state.structuredContent.serverOrigin,origin);
@@ -303,6 +395,8 @@ test('stdio discovery, offline persistence, preview, delete, exact undo and rest
   assert.equal((await call('list_tasks')).total,0);
   const restart = await connect(id);
   t.after(()=>restart.client.close());
+  assert.ok((await restart.raw('undo_last_change',{revision:deleted.revision})).isError);
+  assert.equal((await restart.call('list_tasks')).revision,deleted.revision);
   const undo = await restart.call('undo_last_change',{revision:deleted.revision});
   assert.equal(undo.revision,revision);
   assert.ok((await raw('undo_last_change',{revision})).isError);
@@ -318,6 +412,7 @@ test('separate MCP processes cannot overwrite one another, audit undo rejects an
   const second = await connect(id);
   t.after(()=>second.client.close());
   const {task,revision} = await call('create_task',{title:'并发'});
+  assert.equal((await second.call('list_tasks')).revision,revision);
   const attempts = await Promise.all([raw,second.raw].map((request,i)=>
     request('update_task',{taskId:task.id,revision,location:'房间 '+i})));
   assert.equal(attempts.filter(x=>x.isError).length,1);

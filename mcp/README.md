@@ -15,11 +15,11 @@
 
 **先区分取消一次和删除整项。** 整项删除会一并移除所有日期的进度。删除整项（`delete_task`）和删除时间点（`delete_marker`）均需二次确认。服务先返回标题和摘要预览，Muse 向你确认后，再用同一个会话、同一版本和完整标题（`confirmTitle`）提交。并发发起的请求不能互相确认。日程版本变化或预览超过 10 分钟后须重新预览。此复核由客户端与工具参数配合完成，Windows 不会另弹授权框。保留 Muse 的工具审批设置，只在可信工作区启用。
 
-本地连接使用标准输入输出。Muse 调用工具后，返回的日程内容可能进入所选模型的上下文。操作日志本身只保存时间、操作名和版本摘要，不存标题和备注。
+本地连接使用标准输入输出。Muse 调用工具后，返回的日程内容可能进入所选模型的上下文。操作日志只保存时间、操作名、版本摘要和本机切换代次，不存标题和备注。
 
 ## 数据保护
 
-- Windows 数据位于 `%LOCALAPPDATA%\ShiyuPlanner`。`plan.json` 是当前计划，`plan.previous.json` 是上一次保存的内容。手动导出的备份仍然是 v1 JSON。
+- Windows 数据位于 `%LOCALAPPDATA%\ShiyuPlanner`。原目录保留离线日程和旧密钥配置。账号副本各自位于 `profiles/<profileKey>/`，各有日程、上一版、同步配置、基线和撤销日志。`plan.json` 是当前计划，`plan.previous.json` 是上一次保存的内容。手动导出的备份仍然是 v1 JSON。
 - 窗口关闭时 MCP 直接通过同一个 Windows 写入模块提交。窗口打开时自动刷新。正在编辑或拖动时先保留草稿。两边修改独立字段时自动合并，同一字段发生冲突时会提示，放弃草稿前请复制需要的内容。
 - Ctrl + Z 可以撤销窗口中的修改。撤销外部更新会先提示，一次可能包含连续同步的多笔变化。关闭窗口后，Muse 仍可依据 `mcp-history.log` 撤销最近一笔 MCP 写入，前提是当前版本和备份均吻合。无法连续撤销，也不会用旧备份覆盖后续手动修改。
 - 桌面和 MCP 读写日程时共用 `plan.lock`，即使只查询也可能创建锁文件。正常关闭后仍会存在，无需删除。旧版 Meridian（或朝暮）运行时 MCP 会拒绝写入。
@@ -29,10 +29,16 @@
 
 Muse 可以用 `set_outcome` 指定 `placementId` 来标记可延长或多次安排事项的单次完成状态。启用云同步后，Windows 和手机 PWA 会同步该状态。
 
-默认关闭。按[部署说明](../sync-server/README.md)准备个人服务器，在 Meridian.exe 的「设置与备份」中填入 HTTPS 源地址（例如 `https://plan.example.com`）和同步密钥。只在本机回环测试时允许 HTTP。点击「测试连接」会主动读取服务器验证密钥，不会修改计划。打开「启用云同步」后会同步全部计划和外观设置。修改地址或密钥后点「立即同步」保存，换地址时必须重新输入密钥。
+默认离线。打开设置不联网。点「使用账号」，核对可信服务器地址后连接。可使用用户名或邮箱登录，或通过邀请码注册。服务器开启发信时需要 6 位验证码。注册和两种密码重置都会一次性展示恢复码，请单独保存。邮件验证未启用时注册的账号可在服务开启邮件后到「账号管理」补验。改密会使所有设备重新登录。
+
+登录后核对用户名，再选择打开该账号自己的本机副本。新账号默认从空白开始，云同步仍关闭。仅首次使用这个账号时可以点「复制这台设备的离线日程到此账号」，核对源摘要、事项数和目标用户名后确认。保留离线原件，不带入旧基线。已有云端日程时，建议先用空白副本开启同步，从云端拉取。换号前请保存编辑并处理冲突。切换会清除原授权和窗口撤销记录。
+
+退出本机会清除该账号在本机的授权并返回原离线日程，账号本机副本和基线仍保留。未能连接服务器时只能确认本机已退出。授权失效后停留在当前账号的离线副本，重新登录后再开启同步。Windows 同一用户仍可读取本地明文日程，需要本地保密时请分开使用 Windows 用户。
+
+旧版单人密钥仍可单独使用。按[部署说明](../sync-server/README.md)准备个人服务器，在 Meridian.exe 的「设置与备份」中填入 HTTPS 源地址（例如 `https://plan.example.com`）和同步密钥。只在本机回环测试时允许 HTTP。点击「测试连接」会主动读取服务器验证密钥，不会修改计划。打开「启用云同步」后会同步全部计划和外观设置。修改地址或密钥后点「立即同步」保存，换地址时必须重新输入密钥。
 
 - 关闭开关后停用自动联网，保留配置。清除密钥会同时解除绑定，保留两端日程。同步配置位于 `sync-state.json`，密钥用当前 Windows 用户的 DPAPI 加密。上次同步的日程快照位于 `sync-base.json`。不要分享这两个文件。计划与导出备份不含同步配置。
-- 桌面打开时由宿主监听文件变化并处理上传，使用短期票据订阅 SSE。关闭时，Muse 查询日程前会尝试同步，成功后冷却 3 秒。写入先保存至本机，再尝试同步。单次请求限时 4 秒，含冲突合并重试的一轮联网最多 8 秒。离线时保留本机读写，后续调用或重开桌面会重试。
+- 桌面打开时由宿主监听文件变化并处理上传，账号用一次性票据连接 WebSocket，单人密钥用短期票据订阅 SSE。关闭时，Muse 查询日程前会尝试同步，成功后冷却 3 秒。写入先保存至本机，再尝试同步。单次请求限时 4 秒，含冲突合并重试的一轮联网最多 8 秒。离线时保留本机读写，后续调用或重开桌面会重试。
 - 桌面关闭时，PlanWriter 默认沿用 Windows 系统代理（例如 `127.0.0.1:7890`），未配置代理时直连。Muse 传入的 `HTTPS_PROXY` 优先，其次使用 `HTTP_PROXY`，支持 HTTP 代理（例如 `http://127.0.0.1:7890`）为 HTTPS 建立 CONNECT 隧道。可用 `NO_PROXY` 指定逗号分隔的直连主机或域名，例如 `localhost,127.0.0.1`。
 - 启用云同步后，MCP 保存前会检查整份日程 JSON 的 UTF-8 大小。超过 2 MiB 时拒绝写入，原文件保留。此限制在断网或桌面打开时也有效。未启用云同步时仍按本地 20 × 1024 × 1024 字符上限保存。已有超限日程可继续查询，PlanWriter 会在发出 PUT 前返回 `too_large`。请先备份，再将日程精简至上限以内。
 - 云同步已开启时，触发同步的查询和写入结果中的 `syncStatus` 可为 `desktop`（由桌面接手）、`synced`、`pending_offline`、`pending_retry`、`conflict`、`incompatible`、`unauthorized`、`too_large` 或 `invalid_state`。若 `changed` 为真，本机写入已完成，请勿重复创建。出现错误请检查连接、密钥、2 MiB 容量限制或版本。
@@ -42,7 +48,7 @@ Muse 可以用 `set_outcome` 指定 `placementId` 来标记可延长或多次安
 
 | 工具 | 用途 |
 | --- | --- |
-| `get_sync_status` | 只读本机状态，不触发同步。返回 `enabled`、`desktopRunning`、`serverOrigin`、`lastSyncedAt`、`pendingOffline` 和 `lastError`，不含密钥、路径和票据 |
+| `get_sync_status` | 只读本机状态，不触发同步。返回 `enabled`、`desktopRunning`、`serverOrigin`、`lastSyncedAt`、`pendingOffline`、`lastError`、`authMode`（none / token / account）、`username`、`needsLogin`。不验证在线有效性，不含邮箱、密钥、路径和票据 |
 | `list_groups`、`list_tasks` | 查分组、待办、可延长状态、进度、单次完成/红叉（`placements[].outcome`/`done`/`incomplete`）、整项状态（`taskOutcome`）、逾期和重点。指定 `taskId` 可取完整备注 |
 | `get_schedule`、`find_free_time`、`check_conflicts` | 查日期范围（`get_schedule` 一并返回区间内 `markers` 及 `academicWeek`/`academicWeeks`）、最短空档和重叠区间。共用时段只占用一次，只定日期、截止时间和独立时间点均不占时间 |
 | `list_markers`、`create_marker`、`update_marker`、`delete_marker` | 查、增、改、删独立时间点标记（支持 `at` 或 `date`+`time`，默认紫色 `#7d4ec2` 及 6 预设色/自定义 `#rrggbb`）。删除需预览确认，所有改动支持 `undo_last_change` 与桌面实时同步 |
@@ -54,7 +60,7 @@ Muse 可以用 `set_outcome` 指定 `placementId` 来标记可延长或多次安
 
 查询范围含起点、不含终点。时刻使用本机当地时间 `YYYY-MM-DDTHH:mm`，日期用 `YYYY-MM-DD`。按日期查一天时终点传次日，默认零点换日，`plannerDay: true` 则以 Meridian 的早上 6 点换日。返回中有本机时间 `localNow` 和时区 `timeZone`。
 
-修改已有事项、时间点或校历时传入最新查询结果中的 `revision`。创建事项（`create_task`）或创建时间点（`create_marker`）也可以指定版本，例如先查空档再安排时，以免查询后日程已变。版本变化后需重新查询并核对，避免盲目重试。时间重叠与桌面版一样允许保存。
+修改已有事项、时间点或校历时传入本次会话当前档案最近查询或保存返回的 `revision`。新会话、换号或退出后请重新查询。即使日程内容相同也须重新获取删除预览，撤销只核对当前档案的历史。账号操作仅限桌面，Muse 不提供登录、发信、密码重置或获取凭据的工具。创建事项（`create_task`）或创建时间点（`create_marker`）也可以指定版本，例如先查空档再安排时，以免查询后日程已变。版本变化后需重新查询并核对，避免盲目重试。时间重叠与桌面版一样允许保存。
 
 ### 新增能力用法示例
 
@@ -99,6 +105,8 @@ muse mcp add zhaomu --user -- (Get-Command node.exe).Source (Resolve-Path .\mcp\
 
 桌面与 MCP 共用 `src/cloud-sync.js` 的条件请求和冲突处理。桌面只通过宿主访问网络。MCP 仅在桌面关闭且已启用同步时由 Node 调用 PlanWriter 子进程的固定日程请求，凭据仅在子进程内解密，HTTP 请求禁止重定向。不得将管道内容、请求或原始错误写入日志或工具返回。
 
+根目录 `plan.lock` 保护活动指针和各档案的读写。`active-profile.json` 缺省为原根，损坏时须恢复指针，不能删除后继续同步。`--read-context` 与 `--previous` 仅使用双向管道。内部 `profileEpoch` 随每次切换变化，提交、同步和删除确认均需匹配。对外 `revision` 仍为计划原文 SHA-256。不得同时运行不识别账号档案的旧程序。
+
 添加持久字段时同步更新模型、校验和备份往返测试。不兼容的结构需升级版本并提供迁移。桌面和 MCP 会保护未知字段，避免自动覆盖。iOS 构建使用自己的 `build-ios.js`，无需引入 Node 服务或 Windows 程序。
 
 以下测试使用隔离计划，不改真实日程。`muse-probe.cjs` 运行已安装的 Muse CLI，模型回应由本机临时回环服务提供，使用单独配置和固定测试指令。
@@ -107,6 +115,8 @@ muse mcp add zhaomu --user -- (Get-Command node.exe).Source (Resolve-Path .\mcp\
 .\build.ps1 -Verify
 node tests/mcp-desktop.cjs
 node tests/cloud-sync-desktop.cjs
+node tests/auth-desktop.cjs
+node tests/auth-desktop.cjs --visual
 node --test tests/cloud-sync.test.cjs
 node --test tests/model.test.js tests/desktop-sync.test.cjs tests/mcp-tools.test.cjs tests/mcp-server.test.cjs tests/festivals.test.js tests/academic-weeks.test.js tests/muse-probe.cjs
 ```

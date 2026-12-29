@@ -9,6 +9,9 @@ using System.Windows.Forms;
 using System.Drawing;
 using System.Linq;
 using System.Net;
+using System.Net.NetworkInformation;
+using System.Collections.Generic;
+using System.Text.RegularExpressions;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using Microsoft.Web.WebView2.Core;
@@ -77,7 +80,7 @@ namespace Shiyu {
   }
   [ComVisible(true), ClassInterface(ClassInterfaceType.None), ComDefaultInterface(typeof(IPlanStore))]
   public sealed class PlanStore:IPlanStore {
-    readonly PlanFiles files=new PlanFiles(Program.Folder);
+    internal readonly PlanFiles files=new PlanFiles(Program.Folder);
     public string Read(){return files.ReadLocked();}
     public bool CompareWrite(string expectedRaw,string nextText){
       bool logged;
@@ -91,25 +94,46 @@ namespace Shiyu {
   }
   // The page runs the shared merge/CAS algorithm. All sockets, destinations,
   // authorization and stream tickets stay in this host.
-  internal sealed class CloudHost:IDisposable {
-    readonly PlanFiles files=new PlanFiles(Program.Folder);
+  internal sealed partial class CloudHost:IDisposable {
+    readonly PlanFiles files;
+    readonly Func<string,Task<string>> script;
+    readonly Action<string> reload;
     readonly Action<object> post;
-    readonly HttpClient http;
+    readonly HttpClient http,accountHttp;
     CancellationTokenSource session=new CancellationTokenSource();
     CancellationTokenSource events;
     PlanFiles.SyncState configuration;
-    bool paused,authFailed;
+    bool paused,authFailed,offline;
+    internal void Availability(bool connected){
+      if(retired||!files.Account||configuration==null||configuration.serverUrl==null||
+         new Uri(configuration.serverUrl).IsLoopback||connected==!offline)return;
+      offline=!connected;
+      if(offline)StopEvents();
+      else if(!paused&&configuration.enabled&&!authFailed){
+        post(new {cloudWake=true});
+        StartEvents();
+      }
+    }
     internal string PulledHash;
-    internal CloudHost(Action<object> notify) {
+    internal CloudHost(PlanFiles store,Action<object> notify,Func<string,Task<string>> execute,Action<string> refresh) {
+      files=store;
+      script=execute;
+      reload=refresh;
       ServicePointManager.DefaultConnectionLimit=Math.Max(ServicePointManager.DefaultConnectionLimit,16);
       post=notify;
       try{ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12|(SecurityProtocolType)12288;}
       catch(NotSupportedException){ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;}
-      http=new HttpClient(new HttpClientHandler{AllowAutoRedirect=false,UseCookies=false,UseProxy=true}){
+      http=Client();
+      // A pending conditional GET must not block a manual account switch
+      // behind it in the Framework HTTP/1.1 connection group.
+      accountHttp=Client();
+    }
+    static HttpClient Client(){
+      return new HttpClient(new HttpClientHandler{AllowAutoRedirect=false,UseCookies=false,UseProxy=true}){
         Timeout=TimeSpan.FromSeconds(12),MaxResponseContentBufferSize=2*1024*1024
       };
     }
-    public void Dispose(){StopEvents();session.Cancel();session.Dispose();http.Dispose();}
+    public void Dispose(){retired=true;candidate=null;StopEvents();session.Cancel();session.Dispose();http.Dispose();accountHttp.Dispose();}
     public sealed class Command {
       public int id {get;set;}
       public string action {get;set;}
@@ -124,32 +148,36 @@ namespace Shiyu {
     }
     internal void Start(){
       try{Activate(files.State());}
-      catch{post(new {cloudState=new {enabled=false,lastError="InvalidState"}});}
+      catch{post(new {cloudState=new {authMode=files.Account?"account":"none",enabled=false,lastError="InvalidState",needsLogin=files.Account}});}
     }
     void StopEvents(){
+      StopFallback();
       if(events==null)return;
       events.Cancel();
       events.Dispose();
       events=null;
     }
     void StartEvents(){
-      if(paused||authFailed||configuration==null||!configuration.enabled)return;
+      if(retired||events!=null||paused||offline||authFailed||configuration==null||!configuration.enabled)return;
       events=new CancellationTokenSource();
-      Listen(configuration,events.Token);
+      if(files.Account)ListenWs(configuration,events.Token);
+      else Listen(configuration,events.Token);
     }
     internal void PauseEvents(bool value){
       if(paused==value)return;
       paused=value;
       if(paused)StopEvents();
-      else if(configuration!=null&&configuration.enabled&&!authFailed){
+      else if(!offline&&configuration!=null&&configuration.enabled&&!authFailed){
         post(new {cloudWake=true});
         StartEvents();
       }
     }
     void Activate(PlanFiles.SyncState state){
       StopEvents();
+      candidate=null;
       configuration=state;
-      authFailed=false;
+      offline=files.Account&&!new Uri(state.serverUrl).IsLoopback&&!NetworkInterface.GetIsNetworkAvailable();
+      authFailed=state.needsLogin;
       PulledHash=null;
       session.Cancel();
       session.Dispose();
@@ -168,9 +196,10 @@ namespace Shiyu {
       switch(cmd.action) {
         case "configure":
         case "clear":
+          if(files.Account&&(cmd.token!=null||cmd.url!=null))throw new InvalidDataException();
           Activate(files.Configure(cmd.enabled,cmd.url,cmd.token,cmd.action=="clear"));
           return true;
-        case "snapshot":return files.Snapshot(false);
+        case "snapshot":return authFailed?null:files.Snapshot(false);
         case "finish":{
           bool saved=files.Finish(cmd.result,false);
           if(saved&&cmd.result.error==null&&cmd.result.rev!=null){
@@ -180,6 +209,7 @@ namespace Shiyu {
           return new {saved,error=saved?cmd.result.error:null,revision=cmd.result.revision};
         }
         case "test":
+          if(files.Account||Regex.IsMatch(cmd.token??"",PlanFiles.ReservedKey))throw new InvalidDataException();
           var url=PlanFiles.Endpoint(cmd.url);
           string token=cmd.token;
           if(String.IsNullOrEmpty(token)){
@@ -192,38 +222,71 @@ namespace Shiyu {
         case "plan":
           var stop=session.Token;
           var state=files.State();
-          if(!state.enabled||cmd.generation!=state.generation)throw new InvalidOperationException();
+          if(!state.enabled||state.needsLogin||authFailed||cmd.generation!=state.generation)throw new InvalidOperationException();
+          if(cmd.body!=null&&PlanFiles.Utf8.GetByteCount(cmd.body)>PlanFiles.MaxSyncBytes)return new {status=413};
           using(var req=Request(state.serverUrl,"plan",state.Secret(),cmd.body)){
             if(cmd.match!=null)req.Headers.IfMatch.Add(EntityTagHeaderValue.Parse(cmd.match));
             if(cmd.none!=null)req.Headers.IfNoneMatch.Add(cmd.none=="*"?EntityTagHeaderValue.Any:EntityTagHeaderValue.Parse(cmd.none));
             using(var response=await http.SendAsync(req,stop)){
               stop.ThrowIfCancellationRequested();
               if(Rejected(response,stop))return new {status=(int)response.StatusCode};
-              return new {status=(int)response.StatusCode,rev=response.Headers.ETag==null?null:response.Headers.ETag.ToString(),
-                text=PlanFiles.Utf8.GetString(await response.Content.ReadAsByteArrayAsync())};
+              int status=(int)response.StatusCode;
+              string text=status==200&&cmd.body==null||status==409?
+                PlanFiles.Utf8.GetString(await response.Content.ReadAsByteArrayAsync()):"";
+              stop.ThrowIfCancellationRequested();
+              if(authFailed||files.State().generation!=cmd.generation)throw new InvalidOperationException();
+              return new {status,rev=response.Headers.ETag==null?null:response.Headers.ETag.ToString(),text};
             }
           }
         default:throw new InvalidOperationException();
       }
     }
     internal async void Receive(string json) {
-      Command cmd;
-      try{cmd=PlanFiles.Json().Deserialize<Command>(json);}
+      if(retired)return;
+      Dictionary<string,object> message;
+      try{message=PlanFiles.Json().Deserialize<Dictionary<string,object>>(json);}
       catch{return;}
+      if(message==null||!(Field(message,"id") is int)||!(Field(message,"action") is string))return;
+      int id=(int)message["id"];
+      string action=(string)message["action"];
+      bool auth=AuthRoutes.ContainsKey(action)||action=="activateAccount"||action=="cancelAccount";
       try{
-        var value=await Handle(cmd);
-        post(new {cloudReply=cmd.id,value});
-      }catch{post(new {cloudReply=cmd.id,error=true});}
+        if(switching||accountBusy&&(auth||action=="configure"||action=="clear"))throw new InvalidOperationException();
+        object value;
+        if(auth){
+          accountBusy=true;
+          try{value=await AccountAction(action,message);}
+          finally{accountBusy=false;}
+        }else{
+          if(action=="configure"&&files.Account&&(!Exact(message,"id","action","enabled")||!(message["enabled"] is bool)))
+            throw new InvalidDataException();
+          value=await Handle(PlanFiles.Json().Deserialize<Command>(json));
+        }
+        if(!retired){
+          post(new {cloudReply=id,value});
+          if(pendingReload!=null){retired=true;reload(pendingReload);}
+        }
+      }catch{
+        if(retired)return;
+        if(auth)post(new {cloudReply=id,value=Failure("invalid_state",0,null)});
+        else post(new {cloudReply=id,error=true});
+      }
     }
     sealed class Ticket {public string ticket {get;set;}}
     sealed class Update {public string rev {get;set;}}
     bool Rejected(HttpResponseMessage response,CancellationToken stop){
       if(stop.IsCancellationRequested)return true;
       if(response.StatusCode!=HttpStatusCode.Unauthorized&&response.StatusCode!=HttpStatusCode.Forbidden)return false;
+      Unauthorized();
+      return true;
+    }
+    void Unauthorized(){
+      if(retired||authFailed)return;
       authFailed=true;
       StopEvents();
+      try{files.Reject(files.Epoch,null,configuration.encryptedToken);}
+      catch{/* Stop locally even if the state cannot be replaced. */}
       post(new {cloudUnauthorized=true});
-      return true;
     }
     async void Listen(PlanFiles.SyncState state,CancellationToken stop){
       int delay=1000;
@@ -281,9 +344,12 @@ namespace Shiyu {
     }
   }
   internal sealed class PlannerWindow:Form {
-    readonly CloudHost cloud;
-    readonly WebView2 web=new WebView2();
-    readonly PlanStore storage=new PlanStore();
+    CloudHost cloud;
+    WebView2 web;
+    PlanStore storage;
+    internal WebView2 Page {get{return web;}}
+    string notice;
+    bool reloading;
     readonly FileSystemWatcher watcher=new FileSystemWatcher(Program.Folder,"plan.json");
     readonly System.Windows.Forms.Timer syncTimer=new System.Windows.Forms.Timer{Interval=180};
     readonly System.Windows.Forms.Timer minimizeTimer=new System.Windows.Forms.Timer{Interval=60000};
@@ -314,39 +380,33 @@ namespace Shiyu {
         Size=new Size(Math.Min((int)(1440*scale),room.Width*95/100),Math.Min((int)(940*scale),room.Height*94/100));
         if(room.Width<1520*scale||room.Height<980*scale)WindowState=FormWindowState.Maximized;
       }
-      web.Dock=DockStyle.Fill;
-      web.DefaultBackgroundColor=BackColor;
-      Controls.Add(web);
 #if VERIFY
       Opacity=0;ShowInTaskbar=false;
       minimizeTimer.Interval=350; // Exercise idle suspension in the isolated WebView test.
 #endif
-      cloud=new CloudHost(value=>{
-        if(loaded&&!closing&&!web.IsDisposed)web.CoreWebView2.PostWebMessageAsJson(PlanFiles.Json().Serialize(value));
-      });
       Shown+=Start;
       FormClosing+=BeforeClose;
       watcher.Changed+=PlanChanged;
       watcher.Created+=PlanChanged;
       watcher.Renamed+=PlanChanged;
       watcher.Error+=delegate{Interlocked.Exchange(ref dirty,1);};
-      watcher.EnableRaisingEvents=true;
-      // Establish the baseline before navigation. Keep notifications that
-      // arrive while WebView is loading, even after its initial plan read.
-      try{lastWrite=File.GetLastWriteTimeUtc(Path.Combine(Program.Folder,"plan.json"));}
-      catch(IOException){Interlocked.Exchange(ref dirty,1);}
-      catch(UnauthorizedAccessException){Interlocked.Exchange(ref dirty,1);}
       syncTimer.Tick+=CheckPlan;
-      FormClosed+=delegate{cloud.Dispose();syncTimer.Dispose();minimizeTimer.Dispose();watcher.Dispose();};
+      NetworkChange.NetworkAvailabilityChanged+=Availability;
+      FormClosed+=delegate{NetworkChange.NetworkAvailabilityChanged-=Availability;if(cloud!=null)cloud.Dispose();syncTimer.Dispose();minimizeTimer.Dispose();watcher.Dispose();};
       minimizeTimer.Tick+=delegate{
         minimizeTimer.Stop();
-        if(WindowState==FormWindowState.Minimized)cloud.PauseEvents(true);
+        if(cloud!=null&&WindowState==FormWindowState.Minimized)cloud.PauseEvents(true);
       };
       Resize+=delegate{
         SendWindowState();
         if(WindowState==FormWindowState.Minimized)minimizeTimer.Start();
-        else{minimizeTimer.Stop();cloud.PauseEvents(false);}
+        else{minimizeTimer.Stop();if(cloud!=null)cloud.PauseEvents(false);}
       };
+    }
+    void Availability(object sender,NetworkAvailabilityEventArgs e){
+      if(!IsHandleCreated)return;
+      try{BeginInvoke((Action)delegate{if(loaded&&!closing)cloud.Availability(e.IsAvailable);});}
+      catch(InvalidOperationException){/* Window closed. */}
     }
     void PlanChanged(object sender,FileSystemEventArgs e){Interlocked.Exchange(ref dirty,1);}
     void CheckPlan(object sender,EventArgs args){
@@ -356,7 +416,7 @@ namespace Shiyu {
         bool notified=Interlocked.Exchange(ref dirty,0)!=0;
         if(!notified && ++idleTicks<15)return;
         idleTicks=0;
-        DateTime stamp=File.GetLastWriteTimeUtc(Path.Combine(Program.Folder,"plan.json"));
+        DateTime stamp=File.GetLastWriteTimeUtc(Path.Combine(storage.files.Folder,"plan.json"));
         if(!notified && lastWrite==stamp)return;
         lastWrite=stamp;
         bool echo=cloud.PulledHash!=null&&cloud.PulledHash==PlanFiles.Revision(storage.Read());
@@ -371,9 +431,10 @@ namespace Shiyu {
     }
     void WindowCommand(object sender,CoreWebView2WebMessageReceivedEventArgs e){
       string command=e.TryGetWebMessageAsString();
-      if(closing||IsDisposed)return;
+      if(closing||IsDisposed||!loaded||sender!=web.CoreWebView2)return;
+      var owner=cloud;
       BeginInvoke((Action)delegate{
-        if(closing||IsDisposed)return;
+        if(closing||IsDisposed||owner!=cloud||!loaded)return;
         if(command.StartsWith("cloud:")){cloud.Receive(command.Substring(6));return;}
         switch(command){
           case "minimize":WindowState=FormWindowState.Minimized;break;
@@ -382,9 +443,33 @@ namespace Shiyu {
         }
       });
     }
+    void Reload(string message){
+      loaded=false;
+      syncTimer.Stop();
+      watcher.EnableRaisingEvents=false;
+      notice=message;
+      BeginInvoke((Action)delegate{
+        if(closing||IsDisposed)return;
+        reloading=true;
+        cloud.Dispose();
+        Controls.Remove(web);
+        web.Dispose();
+        Start(null,EventArgs.Empty);
+      });
+    }
     async void Start(object sender,EventArgs args){
       try {
-        CoreWebView2Environment.SetLoaderDllFolderPath(Program.Lib);
+        storage=new PlanStore();
+        watcher.Path=storage.files.Folder;
+        Interlocked.Exchange(ref dirty,0);
+        watcher.EnableRaisingEvents=true;
+        lastWrite=File.GetLastWriteTimeUtc(Path.Combine(storage.files.Folder,"plan.json"));
+        web=new WebView2{Dock=DockStyle.Fill,DefaultBackgroundColor=BackColor};
+        Controls.Add(web);
+        cloud=new CloudHost(storage.files,value=>{
+          if(loaded&&!closing&&!web.IsDisposed)web.CoreWebView2.PostWebMessageAsJson(PlanFiles.Json().Serialize(value));
+        },web.ExecuteScriptAsync,Reload);
+        if(!reloading)CoreWebView2Environment.SetLoaderDllFolderPath(Program.Lib);
         var runtime=await CoreWebView2Environment.CreateAsync(null,Path.Combine(Program.Folder,"WebView"),null);
         await web.EnsureCoreWebView2Async(runtime);
         var view=web.CoreWebView2;
@@ -398,7 +483,8 @@ namespace Shiyu {
         view.Settings.IsNonClientRegionSupportEnabled=true;
         view.WebMessageReceived+=WindowCommand;
         view.NewWindowRequested+=(o,e)=>e.Handled=true;
-        view.NavigationStarting+=(o,e)=>{ if(loaded || !(e.Uri=="about:blank" || e.Uri.StartsWith("data:text/html", StringComparison.OrdinalIgnoreCase))) e.Cancel=true; };
+        bool navigated=false;
+        view.NavigationStarting+=(o,e)=>{ if(navigated || loaded || !(e.Uri=="about:blank" || e.Uri.StartsWith("data:text/html", StringComparison.OrdinalIgnoreCase))) e.Cancel=true; else navigated=true; };
         view.DownloadStarting+=SaveBackup;
         view.AddHostObjectToScript("planStore",storage);
         view.NavigationCompleted+=PageReady;
@@ -432,10 +518,15 @@ namespace Shiyu {
         if(!args.IsSuccess)throw new Exception(args.WebErrorStatus.ToString());
         loaded=true;
         syncTimer.Start();
+        if(WindowState==FormWindowState.Minimized)cloud.PauseEvents(true);
         cloud.Start();
         SendWindowState();
         var state=await web.ExecuteScriptAsync("document.querySelectorAll('.column').length");
         if(state!="7" && state!="3")throw new InvalidOperationException("日历载入失败。");
+        if(reloading){
+          await web.ExecuteScriptAsync("profileReady("+PlanFiles.Json().Serialize(notice)+")");
+          return;
+        }
 #if VERIFY
         await SmokeTests.Run(web,storage);
         closing=true;
