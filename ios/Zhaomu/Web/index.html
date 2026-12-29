@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; manifest-src 'self'; worker-src 'self'; connect-src 'self' https:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; manifest-src 'self'; worker-src 'self'; connect-src 'self' https: wss: ws://127.0.0.1:* ws://localhost:*; base-uri 'none'; form-action 'none'">
 <meta name="theme-color" content="#faf7ef">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -595,6 +595,59 @@ h1,h2,h3,.brand{font-family:var(--serif)}
 .cloud-choices button+button{border-top:1px solid var(--line)}
 #cloudExport{color:var(--accent)}
 #cloudKeepLocal{color:var(--danger)}
+.cloud-settings{grid-template-columns:minmax(0,1fr);overflow-wrap:anywhere}
+.cloud-settings h3{font-size:15px;padding-top:12px;border-top:1px solid var(--line)}
+.account-primary,#accountForm button,.account-actions button{
+  min-height:44px;padding:8px 10px;color:var(--accent);font-weight:600;font-size:15px;border-radius:10px
+}
+.cloud-settings .account-primary,#accountForm .account-primary{color:var(--surface);background:var(--accent)}
+.account-actions{display:flex;gap:4px;flex-wrap:wrap;justify-content:space-between;border-top:1px solid var(--line);padding-top:6px}
+.account-actions button{font-size:14px;padding-inline:5px}
+#logout,#logoutAll{color:var(--danger)}
+.account-identity{padding:12px;background:var(--paper);border-radius:12px}
+.account-identity strong{display:block;margin-bottom:3px;font-size:17px}
+.account-server{display:flex;gap:8px;align-items:center;font-size:13px;color:var(--muted)}
+.account-server svg{color:var(--accent)}
+#accountForm{max-width:480px;margin:0 auto;gap:14px;padding:18px}
+#accountForm p{line-height:1.6;font-size:14px}
+#accountForm .cloud-field{font-weight:550;gap:5px}
+#accountForm input{font-weight:400;min-height:46px;scroll-margin-block:16px}
+#accountForm .code-line{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:end}
+#accountForm #authSend{background:var(--tint);font-size:14px;min-height:46px}
+#accountForm #authSend:disabled{opacity:1;color:var(--muted)}
+#authNotice{color:var(--muted)}
+#authNotice.auth-error{color:var(--danger)}
+#recoveryCode{
+  display:block;padding:14px;background:var(--tint);border-radius:10px;color:var(--ink);
+  font:600 16px/1.7 ui-monospace,monospace;word-break:break-all;-webkit-user-select:all;user-select:all
+}
+@media(max-width:350px),(max-height:450px){
+  #accountForm{padding:12px;gap:9px}
+  #sheetBody:has(#accountForm){padding:10px 10px calc(10px + var(--bottom))}
+}
+@media(prefers-color-scheme:dark){
+  #sheetForm:has(.cloud-settings),#cloudConflict,#sheet:has(.cloud-settings)+#prompt{
+    color-scheme:dark;--paper:#211f1d;--surface:#2e2a27;--line:#554d45;--ink:#fff8ef;
+    --muted:#c8bbad;--accent:#ffb798;--tint:#543929;--danger:#ff9d91;--green:#90d4af;color:var(--ink)
+  }
+}
+#profileNotice{font-size:13px;line-height:1.5;color:var(--accent)}
+#sheetForm:has(#recoveryCode) #sheetCancel{visibility:hidden}
+#sheetForm:has(#recoveryCode) #sheetTitle{grid-column:2}
+@media(max-width:350px){
+  #accountForm[data-mode=register]{padding:10px;gap:6px}
+  #accountForm[data-mode=register] input,#accountForm #authSend{min-height:42px}
+  #accountForm[data-mode=register] .cloud-field{gap:2px}
+  #accountForm[data-mode=register] p{font-size:13px}
+}
+@media(min-width:590px) and (max-height:460px){
+  #accountForm[data-mode=register]{max-width:none;grid-template-columns:repeat(2,minmax(0,1fr));align-items:end}
+  #accountForm[data-mode=register] .account-server{grid-column:1/-1}
+  #accountForm[data-mode=register] #authSubmit{grid-column:1/-1}
+  #accountForm[data-mode=register] .cloud-field{gap:2px}
+  #accountForm[data-mode=register] p{font-size:13px}
+  #accountForm[data-mode=register] input,#accountForm #authSend{min-height:42px}
+}
 </style>
 </head>
 <body>
@@ -1685,6 +1738,119 @@ const CloudSync = ((desktop,model)=>{
   const normalize=plan=>desktop.parse(JSON.stringify(plan));
   const failure=(code,message,context)=>({ok:false,code,message,...context});
 
+
+  const apiErrors=new Set((
+    'invalid_json invalid_request invalid_username invalid_email weak_password invalid_code invalid_reset '+
+    'invalid_plan invalid_precondition invalid_upgrade unauthorized invalid_credentials invalid_ticket '+
+    'invalid_invite forbidden_origin legacy_read_only realtime_forbidden admin_forbidden not_found empty '+
+    'method_not_allowed registration_unavailable email_disabled already_verified bootstrap_unavailable '+
+    'state_changed payload_too_large unsupported_media_type upgrade_required precondition_required '+
+    'rate_limited internal_error unavailable too_many_streams'
+  ).split(' '));
+  function apiFailure(code,httpStatus=0,retryAfter=null){
+    return Object.assign(new Error(code),{code,httpStatus,retryAfter});
+  }
+  function origin(baseUrl){
+    try{
+      const value=baseUrl||globalThis.location?.origin;
+      const url=new URL(value);
+      if(value===url.origin||value===url.origin+'/'){
+        if(url.protocol==='https:'||url.protocol==='http:'&&['localhost','127.0.0.1','[::1]'].includes(url.hostname))
+          return url.origin;
+      }
+    }catch{/* Do not include an invalid endpoint in an error. */}
+    throw apiFailure('invalid_request');
+  }
+  const exact=(object,...keys)=>object&&typeof object==='object'&&!Array.isArray(object)&&
+    Object.keys(object).length===keys.length&&keys.every(k=>Object.prototype.hasOwnProperty.call(object,k));
+  const iso=value=>typeof value==='string'&&/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(value)&&
+    Number.isFinite(Date.parse(value))&&new Date(value).toISOString()===value;
+  function validAddress(value){
+    if(typeof value!=='string'||value.length>254)return false;
+    const [local,domain,...extra]=value.split('@');
+    return !extra.length&&/^[a-z0-9._%+-]{1,64}$/.test(local)&&!/^\.|\.\.|\.$/.test(local)&&
+      domain?.includes('.')&&domain.split('.').every(part=>/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(part));
+  }
+  const validUser=u=>exact(u,'id','username','email','emailVerified')&&typeof u.id==='string'&&
+    /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(u.id)&&
+    typeof u.username==='string'&&/^[A-Za-z0-9一-鿿][A-Za-z0-9一-鿿_-]{2,31}$/.test(u.username)&&
+    validAddress(u.email)&&typeof u.emailVerified==='boolean';
+  const recovery=value=>typeof value==='string'&&/^mr_[\w-]{32}$/.test(value);
+  function validResponse(path,v){
+    if(!v||typeof v!=='object')return false;
+    switch(path){
+      case 'health':
+        return v.ok===true&&v.service==='meridian-sync'&&(exact(v,'ok','service')||
+          exact(v,'ok','service','protocolVersion','authMode','emailVerification','realtime')&&v.protocolVersion===2&&
+          typeof v.emailVerification==='boolean'&&(v.authMode==='token'?v.realtime==='sse'&&!v.emailVerification:
+            ['account','hybrid'].includes(v.authMode)&&v.realtime==='ws'));
+      case 'ws-ticket':return exact(v,'ticket','expiresIn')&&v.expiresIn===30&&typeof v.ticket==='string'&&/^mw_[\w-]{42}[AEIMQUYcgkosw048]$/.test(v.ticket);
+      case 'login':
+      case 'register':return (path==='login'?exact(v,'user','token'):exact(v,'user','token','recoveryCode')&&recovery(v.recoveryCode))&&
+        validUser(v.user)&&typeof v.token==='string'&&/^ms_[\w-]{42}[AEIMQUYcgkosw048]$/.test(v.token);
+      case 'me':return exact(v,'user','expiresAt')&&validUser(v.user)&&iso(v.expiresAt);
+      case 'verify-email':return exact(v,'user')&&validUser(v.user)&&v.user.emailVerified;
+      case 'reset-password':return exact(v,'ok','recoveryCode')&&v.ok===true&&recovery(v.recoveryCode);
+      default:return path.startsWith('send-')?exact(v,'ok','retryAfter')&&v.ok===true&&v.retryAfter===60:
+        exact(v,'ok')&&v.ok===true;
+    }
+  }
+  function authRequest(root,fetchImpl,token){
+    return async(path,body,{signal}={})=>{
+      const authorized=['me','logout','logout-all','change-password','send-verify-code','verify-email','ws-ticket'].includes(path);
+      if(authorized&&(!token||typeof token!=='string'))throw apiFailure('missing_token');
+      const endpoint=path==='health'||path==='ws-ticket'?path:'auth/'+path;
+      const get=path==='health'||path==='me';
+      const headers=authorized?{Authorization:'Bearer '+token}:{};
+      let response;
+      try{
+        if(!get)headers['Content-Type']='application/json';
+        response=await fetchImpl(root+'/api/'+endpoint,{
+          method:get?'GET':'POST',headers,signal,cache:'no-store',credentials:'omit',redirect:'error',
+          ...(get?{}:{body:JSON.stringify(body)})
+        });
+      }catch(e){throw apiFailure(signal?.aborted||e?.name==='AbortError'?'aborted':'network_error');}
+      const status=response?.status??0;
+      const header=response?.headers?.get?.('Retry-After');
+      const retry=/^\d+$/.test(header)&&Number.isSafeInteger(Number(header))?Number(header):null;
+      let value;
+      try{value=await response.json();}
+      catch(e){throw apiFailure(signal?.aborted||e?.name==='AbortError'?'aborted':'invalid_response',status,retry);}
+      if(status>=400&&exact(value,'error')&&apiErrors.has(value.error))throw apiFailure(value.error,status,retry);
+      const expected=path==='register'?201:path.startsWith('send-')?202:200;
+      if(status!==expected||!validResponse(path,value))throw apiFailure('invalid_response',status,retry);
+      return value;
+    };
+  }
+  function createAuthClient({baseUrl,fetchImpl=globalThis.fetch,token}={}){
+    const request=authRequest(origin(baseUrl),fetchImpl,token);
+    return {
+      health:options=>request('health',null,options),
+      sendRegisterCode:(body,options)=>request('send-register-code',body,options),
+      register:(body,options)=>request('register',body,options),
+      login:(body,options)=>request('login',body,options),
+      me:options=>request('me',null,options),
+      logout:options=>request('logout',{},options),
+      logoutAll:options=>request('logout-all',{},options),
+      changePassword:(body,options)=>request('change-password',body,options),
+      sendResetCode:(body,options)=>request('send-reset-code',body,options),
+      resetPassword:(body,options)=>request('reset-password',body,options),
+      sendVerifyCode:options=>request('send-verify-code',{},options),
+      verifyEmail:(body,options)=>request('verify-email',body,options)
+    };
+  }
+  function parseSocketMessage(text){
+    if(text==='pong')return {type:'pong'};
+    if(typeof text!=='string'||text.length>8192||new TextEncoder().encode(text).length>8192)return null;
+    try{
+      const value=JSON.parse(text);
+      if(exact(value,'type','rev','updatedAt')&&value.type==='plan_updated'&&typeof value.rev==='string'&&
+        /^"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:[1-9]\d*"$/.test(value.rev)&&
+        iso(value.updatedAt))return value;
+    }catch{/* Ignore non-protocol messages. */}
+    return null;
+  }
+
   function createClient({baseUrl='',token,fetchImpl=globalThis.fetch}={}){
     if(typeof token!=='string'||!token)throw new TypeError('A sync token is required.');
     const root=baseUrl.replace(/\/$/,'');
@@ -1775,7 +1941,12 @@ const CloudSync = ((desktop,model)=>{
       if(typeof ticket!=='string'||!ticket)throw new Error('The sync server omitted the SSE ticket.');
       return `${root}/api/events?ticket=${encodeURIComponent(ticket)}`;
     }
-    return {sync,openEvents,eventSourceUrl};
+    async function webSocketUrl(options){
+      const base=origin(baseUrl);
+      const {ticket}=await authRequest(base,fetchImpl,token)('ws-ticket',{},options);
+      return base.replace(/^http/,'ws')+'/api/ws?ticket='+encodeURIComponent(ticket);
+    }
+    return {sync,openEvents,eventSourceUrl,webSocketUrl};
   }
 
   // Feed decoded UTF-8 chunks. Handle comments, split CRLF and multiline data.
@@ -1811,7 +1982,7 @@ const CloudSync = ((desktop,model)=>{
     const ceiling=Math.min(maxMs,initialMs*2**Math.max(0,attempt));
     return Math.round(ceiling*(0.5+0.5*random()));
   }
-  return {createClient,createEventParser,reconnectDelay};
+  return {createClient,createAuthClient,parseSocketMessage,createEventParser,reconnectDelay};
 })(typeof module==='object'?require('./desktop-sync'):DesktopSync,
    typeof module==='object'?require('./model'):Planner);
 if(typeof module==='object')module.exports=CloudSync;
@@ -2136,6 +2307,135 @@ const Festivals = (() => {
 if (typeof module === 'object') module.exports = Festivals;
 
 'use strict';
+// A document owns exactly one profile. Only a reload may change its keys,
+// in-memory plan, undo history and editing surface.
+const MobileProfiles=(()=>{
+  const root='shiyu.planner.v1',prefix='shiyu.planner.v2.',pointer=prefix+'active';
+  const defaults={profileKey:null,profileEpoch:'0'.repeat(32)};
+  const keyFor=id=>id===null?root:prefix+id;
+  const hex=bytes=>Array.from(bytes,n=>n.toString(16).padStart(2,'0')).join('');
+  const epoch=()=>hex(crypto.getRandomValues(new Uint8Array(16)));
+  const digest=async text=>hex(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text))));
+  const identity=userId=>digest(JSON.stringify([location.origin,userId]));
+  const fail=code=>Object.assign(new Error(code),{code});
+  const web=!window.__ZHAOMU_IOS__&&!window.webkit?.messageHandlers?.planner&&/^https?:$/.test(location.protocol);
+  let raw=null,profile=defaults,invalid=false;
+  if(web)try{
+    raw=localStorage.getItem(pointer);
+    if(raw!==null){
+      const value=JSON.parse(raw);
+      if(!value||Object.keys(value).length!==2||
+         !(value.profileKey===null||typeof value.profileKey==='string'&&/^[a-f0-9]{64}$/.test(value.profileKey))||
+         typeof value.profileEpoch!=='string'||!/^[a-f0-9]{32}$/.test(value.profileEpoch))throw fail('invalid_state');
+      profile=value;
+    }
+  }catch{invalid=true;}
+  const {profileKey:id,profileEpoch:version}=profile;
+  const key=keyFor(id);
+  function current(){
+    try{return !invalid&&(!web||localStorage.getItem(pointer)===raw);}
+    catch{return false;}
+  }
+
+  let connection;
+  function database(){
+    if(!connection)connection=new Promise((resolve,reject)=>{
+      const request=indexedDB.open('meridian-auth-v2',1);
+      request.onupgradeneeded=()=>request.result.createObjectStore('sessions',{keyPath:'profileKey'});
+      request.onerror=request.onblocked=()=>reject(fail('storage'));
+      request.onsuccess=()=>{
+        const db=request.result;
+        db.onversionchange=()=>{db.close();connection=null;};
+        resolve(db);
+      };
+    }).catch(error=>{connection=null;throw error;});
+    return connection;
+  }
+
+  // All mutators are synchronous. With no Web Locks, the readwrite transaction
+  // itself serializes the pointer check and localStorage writes across tabs.
+  // Publish the pointer last. Roll back earlier writes on quota/IDB failure.
+  function run(work,{credentials=!!id}={}){
+    const execute=async()=>{
+      const before=new Map(),after=new Map(),rollback=[];
+      function set(name,value){
+        if(!before.has(name))before.set(name,localStorage.getItem(name));
+        if(value===null)localStorage.removeItem(name);
+        else localStorage.setItem(name,value);
+        after.set(name,value);
+      }
+      function commit(store,session){
+        if(!current())throw fail('stale');
+        const result=work({store,session,set,onAbort:fn=>rollback.push(fn)});
+        if(result?.then)throw fail('invalid_state');
+        return result;
+      }
+      try{
+        if(!credentials&&navigator.locks)return commit();
+        const db=await database();
+        return await new Promise((resolve,reject)=>{
+          const tx=db.transaction('sessions','readwrite');
+          const store=tx.objectStore('sessions');
+          const get=store.get(id||'root');
+          let result,error;
+          get.onsuccess=()=>{
+            try{result=commit(store,get.result);}
+            catch(e){error=e;tx.abort();}
+          };
+          tx.oncomplete=()=>resolve(result);
+          tx.onabort=()=>reject(error||fail('storage'));
+        });
+      }catch(error){
+        for(const [name,value] of [...after].reverse())try{
+          if(localStorage.getItem(name)!==value)continue;
+          const old=before.get(name);
+          if(old===null)localStorage.removeItem(name);
+          else localStorage.setItem(name,old);
+        }catch{/* A partially prepared destination is always disabled. */}
+        for(const restore of rollback.reverse())restore();
+        throw error;
+      }
+    };
+    return navigator.locks?navigator.locks.request('meridian-profiles-v2',execute):execute();
+  }
+
+  function snapshot(target){
+    const name=keyFor(target);
+    return [name,name+'.previous',name+'.cloud'].map(k=>localStorage.getItem(k));
+  }
+  async function offline(){
+    const source=localStorage.getItem(root);
+    if(!source)return null;
+    const plan=DesktopSync.parse(source);
+    if(new TextEncoder().encode(source).length>2097152)throw fail('payload_too_large');
+    return {source,count:plan.tasks.length,summary:(await digest(source)).slice(0,12)};
+  }
+  function activate({set,store},session,preview,copy,config){
+    const target=session?.profileKey??null;
+    const next={profileKey:target,profileEpoch:epoch()};
+    if(session){
+      const name=keyFor(target);
+      if(!DesktopSync.same(snapshot(target),preview))throw fail('state_changed');
+      if(copy&&(preview.some(v=>v!==null)||localStorage.getItem(root)!==copy.source))throw fail('state_changed');
+      store.put(session);
+      set(name+'.cloud',JSON.stringify({...config,enabled:false,needsLogin:false,sessionEpoch:next.profileEpoch}));
+      if(preview[0]===null)set(name,copy?.source??JSON.stringify(Planner.initial()));
+    }
+    if(id&&id!==target)store.delete(id);
+    if(!id||!target){
+      // Never resume the old key automatically when returning from an account.
+      const legacy=localStorage.getItem(root+'.cloud');
+      if(legacy!==null){
+        const old=JSON.parse(legacy);
+        if(old.enabled||old.token)set(root+'.cloud',JSON.stringify({...old,enabled:false,token:''}));
+      }
+    }
+    set(pointer,JSON.stringify(next));
+  }
+  return {key,keyFor,id,version,invalid,current,run,identity,offline,activate,snapshot,pointer,fail};
+})();
+
+'use strict';
 window.Mobile = (() => {
   const P=Planner, $=s=>document.querySelector(s);
   const icon=(name,size=20)=>`<svg viewBox="0 0 24 24" width="${size}" height="${size}" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none" aria-hidden="true">${ICONS[name]}</svg>`;
@@ -2146,7 +2446,7 @@ window.Mobile = (() => {
     pretty(s.start)+' '+short(s.start)+'–'+(s.end.slice(0,10)===s.start.slice(0,10)?'':pretty(s.end)+' ')+short(s.end);
   const native=window.webkit?.messageHandlers?.planner;
   const missingBridge=!!window.__ZHAOMU_IOS__&&!native;
-  const key='shiyu.planner.v1', prevKey=key+'.previous';
+  const key=MobileProfiles.key, prevKey=key+'.previous';
   const state={tab:'agenda',day:P.columnDate(),grid:false,query:'',filter:'any',folded:new Set(),showOld:false};
   const tasks=new Map(),groups=new Map(),history=new Map();
   const undoLog=[];
@@ -2165,7 +2465,11 @@ window.Mobile = (() => {
     $('meta[name="theme-color"]').content=getComputedStyle(document.documentElement).getPropertyValue('--paper').trim();
   }
   async function load(){
-    if(missingBridge){protectedRead=true;index();return;}
+    if(missingBridge||MobileProfiles.invalid){
+      protectedRead=true;index();
+      if(!missingBridge)$('#readError').textContent='本机档案指针损坏，已暂停读取和写入。请检查浏览器存储。';
+      return;
+    }
     try{
       saved=native?await native.postMessage({action:'read'}):localStorage.getItem(key);
       if(saved!==null&&!(native&&saved===''))data=DesktopSync.parse(saved);
@@ -2175,7 +2479,8 @@ window.Mobile = (() => {
     }
     index();
   }
-  async function change(plan,message,{restore=false,undo=false,fromCloud=false}={}){
+  async function change(plan,message,{restore=false,undo=false,fromCloud=false,commit}={}){
+    if(MobileProfiles.invalid){toast('本机档案指针损坏，已暂停写入。');return false;}
     if(writing){toast('正在保存，请稍后再试');return false;}
     if(missingBridge){toast('无法连接本机存储，请重新载入');return false;}
     if(protectedRead&&!restore){toast('无法读取原数据，请先在设置中恢复备份');return false;}
@@ -2185,7 +2490,16 @@ window.Mobile = (() => {
     const value=JSON.stringify(next);
     try{
       if(native)await native.postMessage({action:'write',value});
-      else{
+      else if(Mobile.sync){
+        // Update the exact snapshot with the localStorage write. A heartbeat
+        // may arrive before the surrounding IndexedDB transaction completes.
+        const track=ctx=>{
+          const old=saved;
+          saved=value;
+          ctx.onAbort(()=>{saved=old;});
+        };
+        if(!await Mobile.sync.writePlan(value,{backup:!protectedRead,commit,track}))return false;
+      }else{
         const old=localStorage.getItem(key);
         if(!restore&&old!==saved){toast('另一窗口已改动数据，请刷新后再编辑');return false;}
         // A second copy may exceed the quota. Prefer saving the current plan.
@@ -2198,7 +2512,12 @@ window.Mobile = (() => {
     }catch(e){
       toast('未保存，请检查本机空间或存储权限后重试');
       return false;
-    }finally{writing=false;}
+    }finally{
+      writing=false;
+      // A reply can arrive while a direct toggle is waiting for the profile
+      // lock. Rebase only after this turn has installed and rendered the draft.
+      if(!fromCloud)queueMicrotask(()=>Mobile.sync?.settle());
+    }
     if(fromCloud){
       undoLog.length=0;
       notice.querySelector('button')?.remove();
@@ -2220,6 +2539,7 @@ window.Mobile = (() => {
     return change(undoLog.at(-1),'已撤销',{undo:true});
   }
   async function previous(){
+    if(!MobileProfiles.current())throw MobileProfiles.fail('stale');
     return native?native.postMessage({action:'readPrevious'}):localStorage.getItem(prevKey);
   }
   function toggle(id,slotId=null,scope='occurrence'){
@@ -2327,188 +2647,347 @@ window.Mobile = (() => {
     get data(){return data;},get canUndo(){return !!undoLog.length;},
     get locked(){return protectedRead;},get busy(){return writing;},
     get blocksSyncUpdate(){return writing||!prompt.hidden||(activeSheet&&!activeSheet.allowSync);},
-    currentOnDisk:()=>localStorage.getItem(key)===saved,
+    get editing(){return !prompt.hidden||!!(activeSheet&&!activeSheet.allowSync);},
+    currentOnDisk:()=>MobileProfiles.current()&&localStorage.getItem(key)===saved,
     load,change,previous,undo,toggle,defaultTime,toast,sheet,close,confirm};
 })();
 
 'use strict';
-((M,P)=> {
-  if(M.native||M.missingBridge||!/^https?:$/.test(location.protocol))return;
+((M,P,profiles)=> {
+  if(M.native||M.missingBridge||!/^https?:$/.test(location.protocol)||profiles.invalid)return;
   const {$}=M;
-  const key='shiyu.planner.v1.cloud';
-  const defaults={enabled:false,serverUrl:'',token:'',syncBase:null,remoteRev:null,
-    dirty:false,lastSyncedAt:null,lastError:'',conflict:null};
-  let state={...defaults};
-  try{state={...defaults,...JSON.parse(localStorage.getItem(key))};}catch{}
-
+  const {id,fail}=profiles, key=profiles.key+'.cloud';
+  const defaults={enabled:false,syncBase:null,remoteRev:null,dirty:false,lastSyncedAt:null,lastError:'',conflict:null};
+  const legacy={...defaults,serverUrl:'',token:''};
+  const revoked={enabled:false,needsLogin:true,lastError:''};
+  const quota='无法保存云同步设置或基准，请检查本机存储空间。';
+  const stale='另一窗口已修改档案或日程，请先保留草稿，再刷新页面。';
+  const expired='账号授权已失效，请重新登录。本机日程仍可编辑。';
+  let state=id?{...defaults,needsLogin:true}:{...legacy},stored,credential;
   let active=true,operation,pending,timer=null,refreshQueued=false,settingsChanged=false;
-  let stream,opened=false,authFailed=false,retryTimer,attempt=0;
-  let announced=false,storageError='';
-
+  let stream,opened=false,authFailed=false,retryTimer,attempt=0,pollTimer,connectAfter=0,checkAfter=0;
+  let announced=false,storageError='',switching=false,broken=false;
+  let configuring=false,configGeneration=0;
+  const dialog=$('#cloudConflict');
+  let defaultServer='';
+  try{defaultServer=serverOrigin('');}catch{/* HTTP LAN previews are offline by default. */}
+  const server=()=>id?location.origin:state.serverUrl||defaultServer;
+  const sessionPattern=/^ms_[\w-]{43}$/;
+  let legacyCheck=false;
+  const token=()=>id?credential?.token:state.token;
   function serverOrigin(value){
-    const server=new URL(value.trim()||location.origin);
-    if(server.username||server.password||server.pathname!=='/'||server.search||server.hash||
-       (server.origin!==location.origin&&server.protocol!=='https:'))
-      throw new Error('请输入服务器的同源地址或 HTTPS 根地址。');
-    return server.origin;
+    const url=new URL(value.trim()||location.origin);
+    if(url.username||url.password||url.pathname!=='/'||url.search||url.hash||
+       (url.protocol!=='https:'&&!(url.origin===location.origin&&url.protocol==='http:'&&
+         ['localhost','127.0.0.1','[::1]'].includes(url.hostname))))throw fail('invalid_request');
+    return url.origin;
+  }
+  function decode(raw,account){
+    if(raw===null&&!account)return {...legacy};
+    const value=JSON.parse(raw);
+    const offline=value?.enabled===false&&value.serverUrl==='';
+    if(typeof value?.enabled!=='boolean'||(value.syncBase===null)!==(value.remoteRev===null)||
+       (value.syncBase!==null&&!/^"[\x21\x23-\x7e]+"$/.test(value.remoteRev))||
+       (account&&(Object.hasOwn(value,'token')||Object.hasOwn(value,'serverUrl')||
+         !/^[a-f0-9]{32}$/.test(value.sessionEpoch)))||
+       (!account&&(typeof value.token!=='string'||(value.enabled&&!value.token)||
+         (!offline&&serverOrigin(value.serverUrl)!==(value.serverUrl||location.origin)))))throw fail('invalid_state');
+    if(value.syncBase!==null)DesktopSync.parse(JSON.stringify(value.syncBase));
+    if(value.conflict!==null&&(!['Conflict','Incompatible'].includes(value.conflict?.code)||
+        !(value.conflict.rev===null||/^"[\x21\x23-\x7e]+"$/.test(value.conflict.rev))))throw fail('invalid_state');
+    return value;
   }
   function available(){
-    return active&&!document.hidden&&navigator.onLine!==false&&state.enabled&&!M.locked&&!settingsChanged;
+    return active&&(!id||!authFailed)&&!document.hidden&&navigator.onLine!==false&&state.enabled&&!state.needsLogin&&
+      !M.locked&&!settingsChanged&&!switching&&!configuring&&!broken&&!!token();
   }
-  function update(){
-    M.updateCloudSettings?.();
+  function update(){M.updateCloudSettings?.();}
+  function invalidate(){
+    if(settingsChanged)return;
+    settingsChanged=true;
+    credential=null;
+    if(!switching)cancelAccount();
+    pause();
+    pending=null;
+    if(dialog.open)dialog.close();
+    M.toast(stale);
+    update();
   }
-  function save(changes){
-    const next={...state,...changes};
+  function currentOnDisk(){
     try{
-      localStorage.setItem(key,JSON.stringify(next));
-      state=next;
-      storageError='';
+      if(!settingsChanged&&M.currentOnDisk()){
+        const raw=localStorage.getItem(key);
+        if(raw===stored)return true;
+        // Another tab may process the same 4401/4403 first. Accept only that
+        // exact transition on this plan and epoch. locked() still checks IDB.
+        if(id&&raw===JSON.stringify({...state,...revoked})){
+          stored=raw;state={...state,...revoked};
+          authFailed=true;
+          reset();
+          return true;
+        }
+      }
+    }catch{}
+    invalidate();
+    return false;
+  }
+  // Compare the live session as well as its generation. A storage event may
+  // still be queued when a suspended tab resumes a fetch or a form submit.
+  async function locked(work,credentials=!!credential){
+    try{
+      return await profiles.run(ctx=>{
+        if(!currentOnDisk()||(id&&credential&&!DesktopSync.same(ctx.session,credential)))throw fail('stale');
+        return work(ctx);
+      },{credentials});
+    }catch(e){
+      if(e.code==='stale')invalidate();
+      throw e;
+    }
+  }
+  function putState(ctx,changes){
+    const next={...state,...changes};
+    const text=JSON.stringify(next);
+    if(text!==stored)ctx.set(key,text);
+    const previous=state,raw=stored;
+    ctx.onAbort(()=>{state=previous;stored=raw;});
+    state=next;stored=text;storageError='';
+  }
+  async function save(changes,request){
+    const generation=configGeneration;
+    try{
+      await locked(ctx=>{
+        if(generation!==configGeneration||(request&&!request.current())||switching||broken)throw fail('aborted');
+        putState(ctx,changes);
+      });
       return true;
-    }catch{
-      storageError='无法保存云同步设置或基准，请检查本机存储空间。';
+    }catch(e){
+      if(!settingsChanged&&e.code!=='aborted')storageError=quota;
       return false;
     }finally{update();}
   }
+  async function writePlan(value,{backup,commit,track}){
+    if(switching||broken){M.toast('档案切换中或配置损坏，已暂停写入。');return false;}
+    try{
+      return await locked(ctx=>{
+        if(switching||commit&&(!commit.request.current()||M.editing))return false;
+        const old=localStorage.getItem(profiles.key);
+        if(old&&backup){
+          try{ctx.set(profiles.key+'.previous',old);}catch{/* Keep the previous working copy. */}
+        }
+        ctx.set(profiles.key,value);
+        track(ctx);
+        if(commit)putState(ctx,commit.changes);
+        else if(!state.dirty){
+          // Saving the draft takes priority. On restart recompute dirty from the base.
+          try{putState(ctx,{dirty:true});}catch{state.dirty=true;storageError=quota;}
+        }
+        return true;
+      });
+    }catch(e){
+      if(settingsChanged){M.toast(stale);return false;}
+      throw e;
+    }
+  }
   function stopEvents(){
-    clearTimeout(retryTimer);
-    retryTimer=null;
+    clearTimeout(retryTimer);clearInterval(pollTimer);
+    retryTimer=pollTimer=null;
     stream?.abort();
     opened=false;
     stream=null;
   }
-  function configure({enabled,serverUrl,token}){
-    if(settingsChanged)return '另一窗口已修改云同步设置，请重新载入此页面。';
-    let origin;
-    try{origin=serverOrigin(serverUrl);}
-    catch(error){return error.message;}
-    token=token.trim();
-    if((enabled&&!token)||/[^\x21-\x7e]|,/.test(token))
-      return '请输入服务器配置的同步密钥（不含空格或逗号）。';
-    if(enabled===state.enabled&&origin===(state.serverUrl||location.origin)&&token===state.token)return '';
-    const reset=origin!==(state.serverUrl||location.origin);
-    const metadata=reset?{...defaults,dirty:!DesktopSync.same(M.data,P.initial())}:{};
-    if(!save({...metadata,enabled,serverUrl:origin,token,lastError:''}))return storageError;
-    operation?.abort();
-    operation=null;
-    pending=null;
-    announced=false;
-    clearTimeout(timer);
-    timer=null;
-    refreshQueued=false;
-    stopEvents();
-    attempt=0;
+  function reset(){
+    configGeneration++;
+    pause();
+    pending=null;refreshQueued=false;announced=false;
+    attempt=connectAfter=checkAfter=0;
+    if(dialog.open)dialog.close();
+  }
+  async function configure(input){
+    if(settingsChanged)return stale;
+    if(configuring||switching||broken||M.busy)return '请先完成当前保存或检查档案状态。';
+    configuring=true;
+    update();
+    try{return await applyConfiguration(input);}
+    finally{configuring=false;resume();}
+  }
+  async function applyConfiguration({enabled,serverUrl,token:legacyToken=''}){
+    let changes={enabled,lastError:''};
+    if(id){
+      if(!credential||state.needsLogin||authFailed)return expired;
+    }else{
+      let origin;
+      try{origin=!enabled&&!serverUrl.trim()?defaultServer:serverOrigin(serverUrl);}
+      catch{return '请使用 HTTPS 根地址或本机回环地址。';}
+      let secret=legacyToken.trim();
+      if(sessionPattern.test(secret))return '请使用账号登录，不能将会话当作同步密钥。';
+      // A pre-v2 deployment could already have chosen a key with the new
+      // prefix. Keep it masked until an explicit opt-in confirms pure token mode.
+      if(!secret&&origin===server()&&sessionPattern.test(state.token)){
+        if(enabled&&legacyCheck){
+          let health;
+          try{health=await CloudSync.createAuthClient({baseUrl:origin}).health({signal:AbortSignal.timeout(12000)});}
+          catch{return '无法确认旧密钥服务器的模式，请检查网络后重试。';}
+          if(health.authMode&&health.authMode!=='token')return '此服务器已启用账号，请使用账号登录。';
+          legacyCheck=false;
+        }
+        secret=state.token;
+      }
+      if((enabled&&!secret)||/[^\x21-\x7e]|,/.test(secret))return '请输入服务器配置的同步密钥（不含空格或逗号）。';
+      if(origin!==server()){
+        if(M.blocksSyncUpdate||state.conflict)return '请先处理草稿或同步冲突。';
+        if(!await M.confirm('更换同步服务器？','将清除旧同步基准。启用后，本机离线日程可能上传到 '+origin+'。','确认更换'))return '已取消更换。';
+        changes={...legacy,...changes,dirty:!DesktopSync.same(M.data,P.initial())};
+      }
+      changes={...changes,serverUrl:origin,token:secret};
+    }
+    if(enabled===state.enabled&&(id||changes.serverUrl===server()&&changes.token===state.token))return '';
+    if(!id&&!sessionPattern.test(changes.token))legacyCheck=false;
+    reset();
+    if(!await save(changes))return settingsChanged?stale:quota;
     authFailed=false;
-    resume();
     return '';
   }
   function errorText(result){
     if(result.code==='HTTP'){
-      if(result.httpStatus===401||result.httpStatus===403)return '同步密钥未通过验证，请检查后重试。';
+      if(result.httpStatus===401||result.httpStatus===403)return id?expired:'同步密钥未通过验证，请检查后重试。';
       if(result.httpStatus===413)return '日程超过同步服务器的大小限制。';
       return '服务器返回错误（HTTP '+result.httpStatus+'）。';
     }
     if(result.code==='RetryLimit')return '云端正在连续更新，请稍后重试。';
     if(result.code==='InvalidState'||result.code==='InvalidResponse')return '同步版本信息无效，请检查服务器。';
     if(navigator.onLine===false)return '';
-    return '无法连接同步服务器，请检查网络和服务器地址。';
+    return '无法连接同步服务器，本机仍可编辑。请检查网络和服务器地址。';
   }
-  function checkAuthorization(status){
-    if(status!==401&&status!==403)return;
+  async function checkAuthorization(status){
+    if(status!==401&&status!==403)return false;
     authFailed=true;
     stopEvents();
+    if(id){
+      pause();pending=null;refreshQueued=false;
+      if(dialog.open)dialog.close();
+      // Publish needsLogin with the durable flag. The UI may reload the
+      // moment it sees this state, while the IDB lock is still being acquired.
+      if(!await save(revoked)){
+        state.enabled=false;state.needsLogin=true;
+      }
+      M.toast(expired);
+    }
     update();
+    return true;
   }
-  function record(result){
-    checkAuthorization(result.httpStatus);
+  async function record(result,request){
+    if(!request.current()||await checkAuthorization(result.httpStatus))return;
     if(result.code==='Conflict'||result.code==='Incompatible'){
       announced=false;
-      save({lastError:'',conflict:{code:result.code,rev:result.remoteRev??null}});
-    }else save({lastError:errorText(result)});
-    update();
+      await save({lastError:'',conflict:{code:result.code,rev:result.remoteRev??null}},request);
+    }else await save({lastError:errorText(result)},request);
   }
   function schedule(delay=0,refresh=false){
     refreshQueued ||= refresh;
     clearTimeout(timer);
-    if(available()&&!authFailed&&!state.conflict)timer=setTimeout(run,delay);
+    if(available()&&!authFailed&&!state.conflict)timer=setTimeout(run,Math.max(delay,checkAfter-Date.now()));
     update();
   }
   function localChange(){
-    if(settingsChanged)return;
-    save({dirty:true});
     if(state.enabled)schedule(300);
   }
-  function createClient(){
-    return CloudSync.createClient({baseUrl:state.serverUrl||location.origin,token:state.token});
+  function retryAfter(response){
+    const value=response.headers.get('Retry-After');
+    return [429,503].includes(response.status)&&/^\d+$/.test(value)?Number(value)*1000:0;
   }
-  function currentOnDisk(){
-    if(M.currentOnDisk())return true;
-    save({lastError:'另一窗口已保存日程，请重新载入此页面再同步。'});
-    return false;
+  // Keep the original generation through every CAS retry, deferred result
+  // and lock acquisition, even if a transport ignores abort().
+  function syncRequest(){
+    const generation=configGeneration,controller=new AbortController();
+    return {signal:controller.signal,abort:reason=>controller.abort(reason),
+      current:()=>generation===configGeneration&&!controller.signal.aborted};
   }
-  // Keep the checked plan and its ETag together. Rebase edits made while the
-  // request was in flight, including the contents of a sheet saved afterwards.
-  async function apply({draft,result},controller){
+  async function checkedFetch(request,url,options){
+    if(!request.current())throw fail('aborted');
+    await locked(()=>{});
+    if(!request.current()||!available()||new URL(url).origin!==serverOrigin(server()))throw fail('aborted');
+    const response=await fetch(url,options);
+    if(!request.current())throw fail('aborted');
+    if(new URL(url).pathname==='/api/plan'&&retryAfter(response)){
+      checkAfter=Date.now()+retryAfter(response);
+      schedule(0,true);
+    }
+    return response;
+  }
+  function createClient(request){
+    return CloudSync.createClient({baseUrl:server(),token:token(),fetchImpl:(url,options)=>checkedFetch(request,url,options)});
+  }
+  // Rebase edits made during the request and during a deferred editor save.
+  async function apply({draft,result},request){
+    if(!request.current())return;
     const latest=M.data;
     let next=result.plan;
     if(DesktopSync.same(draft,result.plan))next=latest;
     else if(result.plan&&latest!==draft){
       try{next=DesktopSync.merge(draft,latest,result.plan);}
       catch(error){
-        record({code:error instanceof DesktopSync.Incompatible?'Incompatible':'Conflict',remoteRev:result.rev});
+        await record({code:error instanceof DesktopSync.Incompatible?'Incompatible':'Conflict',remoteRev:result.rev},request);
         return;
       }
     }
-    if(next&&!DesktopSync.same(latest,next)){
-      if(!await M.change(next,'',{fromCloud:true})){
-        save({lastError:'云端日程尚未保存到手机，请检查本机存储后重试。'});
-        return;
-      }
-    }
-    if(controller.signal.aborted)return;
     const base=result.rev===null?null:result.plan;
-    const dirty=!DesktopSync.same(M.data,base??P.initial());
-    save({syncBase:base,remoteRev:result.rev,dirty,lastSyncedAt:new Date().toISOString(),
-      lastError:'',conflict:null});
-    if(dirty)schedule(300);
+    const dirty=!DesktopSync.same(next??latest,base??P.initial());
+    // A 304 in a second tab should not invalidate another open editor.
+    if(['empty','unchanged'].includes(result.status)&&!dirty&&!state.dirty&&!state.lastError&&!state.conflict&&state.lastSyncedAt){
+      storageError='';
+      return;
+    }
+    const changes={syncBase:base,remoteRev:result.rev,dirty,lastSyncedAt:new Date().toISOString(),
+      lastError:'',conflict:null};
+    if(next&&!DesktopSync.same(latest,next)){
+      if(!await M.change(next,'',{fromCloud:true,commit:{changes,request}})){
+        if(!request.current()||settingsChanged)return;
+        if(M.blocksSyncUpdate)pending={draft,result,request};
+        else storageError='云端日程尚未保存到手机，请检查本机存储后重试。';
+        return;
+      }
+    }else if(!await save(changes,request))return;
+    if(request.current()&&dirty)schedule(300);
   }
   async function run(){
     timer=null;
     if(operation||pending){refreshQueued=true;return;}
     if(!available()||authFailed||state.conflict||!currentOnDisk())return;
+    if(checkAfter>Date.now()){schedule();return;}
     refreshQueued=false;
     const draft=M.data;
     await withOperation(async(controller,signal)=>{
-      const client=createClient();
+      const client=createClient(controller);
       const {syncBase:base,remoteRev:baseRev}=state;
       const result=await client.sync({base,baseRev,local:draft,signal});
-      if(controller.signal.aborted)return;
-      if(!result.ok){record(result);return;}
-      if(M.blocksSyncUpdate&&!DesktopSync.same(draft,result.plan))pending={draft,result};
-      else if(currentOnDisk())await apply({draft,result},controller);
+      if(!controller.current()||!currentOnDisk()||authFailed)return;
+      if(!result.ok){await record(result,controller);return;}
+      if(M.busy||M.blocksSyncUpdate&&!DesktopSync.same(draft,result.plan))pending={draft,result,request:controller};
+      else await apply({draft,result},controller);
     });
   }
   async function withOperation(work){
-    const controller=new AbortController();
+    const controller=syncRequest();
     operation=controller;
     const timeout=setTimeout(()=>controller.abort('timeout'),12000);
+    controller.signal.addEventListener('abort',()=>clearTimeout(timeout),{once:true});
     update();
     try{await work(controller,controller.signal);}
     catch(error){
-      if(!controller.signal.aborted)
-        record(error instanceof DesktopSync.Incompatible?{code:'Incompatible',remoteRev:state.conflict?.rev}:{code:'SyncError'});
+      if(controller.current())
+        await record(error instanceof DesktopSync.Incompatible?{code:'Incompatible',remoteRev:state.conflict?.rev}:{code:'SyncError'},controller);
     }finally{
       clearTimeout(timeout);
       if(operation===controller){
         operation=null;
-        if(controller.signal.reason==='timeout')save({lastError:'连接超时，请稍后重试。'});
+        if(controller.signal.reason==='timeout')await save({lastError:'连接超时，请稍后重试。'});
         settle();
       }
     }
   }
   function settle(){
     update();
-    if(settingsChanged||operation||!active||document.hidden||M.blocksSyncUpdate)return;
+    if(settingsChanged||operation||!active||document.hidden||M.blocksSyncUpdate||switching||configuring||authFailed)return;
     if(state.conflict){
       if(state.enabled&&!announced)showConflict();
       return;
@@ -2516,68 +2995,126 @@ window.Mobile = (() => {
     if(pending){
       const outcome=pending;
       pending=null;
-      if(currentOnDisk())void withOperation(controller=>apply(outcome,controller));
+      if(currentOnDisk()&&outcome.request.current())void withOperation(controller=>apply(outcome,controller));
       return;
     }
     if(refreshQueued&&timer===null)schedule();
   }
-  function reconnect(){
-    if(available())retryTimer=setTimeout(()=>{
-      retryTimer=null;
-      void connect();
-    },CloudSync.reconnectDelay(attempt++));
+
+  function reconnect(delay=0){
+    if(!available()||authFailed||retryTimer)return;
+    connectAfter=Math.max(connectAfter,Date.now()+delay);
+    const wait=Math.max(connectAfter-Date.now(),CloudSync.reconnectDelay(attempt++));
+    if(id&&attempt>=3&&!pollTimer)pollTimer=setInterval(()=>schedule(0,true),300000);
+    retryTimer=setTimeout(()=>{retryTimer=null;void connect();},wait);
+    update();
+  }
+  // The socket carries revision hints only. Each attempt exchanges a new
+  // single-use ticket, including after an opaque browser handshake failure.
+  async function socket(controller,ready){
+    const {signal}=controller;
+    const url=await createClient(controller).webSocketUrl({signal});
+    if(!controller.current()||!available()||stream!==controller||!currentOnDisk())return;
+    const endpoint=new URL(url);
+    if(endpoint.host!==location.host||endpoint.protocol!==(location.protocol==='https:'?'wss:':'ws:'))throw fail('invalid_state');
+    return new Promise(resolve=>{
+      const ws=new WebSocket(url);
+      let heartbeat,watchdog;
+      function finish(code){
+        clearInterval(heartbeat);clearTimeout(watchdog);
+        ws.onclose=ws.onopen=ws.onmessage=null;
+        if(ws.readyState<2)ws.close();
+        resolve(code);
+      }
+      signal.addEventListener('abort',()=>finish(),{once:true});
+      const alive=()=>{
+        clearTimeout(watchdog);
+        watchdog=setTimeout(()=>finish(),60000);
+      };
+      ws.onopen=()=>{
+        if(signal.aborted||stream!==controller||!available()||!currentOnDisk())return finish();
+        alive();
+        heartbeat=setInterval(()=>{
+          if(!available()||stream!==controller||!currentOnDisk())return finish();
+          try{ws.send('ping');}catch{finish();}
+        },25000);
+        ready();
+      };
+      ws.onmessage=event=>{
+        if(signal.aborted||stream!==controller||!available()||!currentOnDisk())return;
+        const message=CloudSync.parseSocketMessage(event.data);
+        if(!message)return;
+        alive();
+        if(message.type==='pong')attempt=0;
+        else if(message.rev!==state.remoteRev)schedule(100,true);
+      };
+      // Browsers deliver close after error. Only close has an authorization code.
+      ws.onclose=event=>finish(event.code);
+    });
+  }
+  async function events(controller,ready){
+    const {signal}=controller;
+    const url=await createClient(controller).eventSourceUrl({signal});
+    if(!controller.current()||!available())return;
+    const response=await checkedFetch(controller,url,{signal,headers:{Accept:'text/event-stream'},
+      cache:'no-store',credentials:'omit',redirect:'error'});
+    if(!response.ok)throw Object.assign(new Error(),{httpStatus:response.status,retryAfter:retryAfter(response)/1000});
+    if(signal.aborted||!response.headers.get('Content-Type')?.startsWith('text/event-stream'))return;
+    const reader=response.body.getReader(),decoder=new TextDecoder();
+    const parser=CloudSync.createEventParser({onEvent(event){
+      if(event.type!=='plan_updated'||signal.aborted||stream!==controller)return;
+      let rev;
+      try{({rev}=JSON.parse(event.data));}catch{return;}
+      attempt=0;
+      if(typeof rev==='string'&&rev!==state.remoteRev)schedule(100,true);
+    }});
+    ready();
+    let watchdog;
+    signal.addEventListener('abort',()=>clearTimeout(watchdog),{once:true});
+    while(!signal.aborted){
+      clearTimeout(watchdog);
+      watchdog=setTimeout(()=>controller.abort(),45000);
+      const {done,value}=await reader.read();
+      if(done)break;
+      parser.push(decoder.decode(value,{stream:true}));
+    }
   }
   async function connect(){
-    if(!available()||authFailed||stream||retryTimer)return;
-    const controller=new AbortController();
+    if(!available()||authFailed||stream||retryTimer||!currentOnDisk())return;
+    if(Date.now()<connectAfter){
+      retryTimer=setTimeout(()=>{retryTimer=null;void connect();},connectAfter-Date.now());
+      return;
+    }
+    const controller=syncRequest();
     const {signal}=controller;
     stream=controller;
-    let openedAt;
-    let timeout=setTimeout(()=>controller.abort(),12000);
-    try{
-      const url=await createClient().eventSourceUrl({signal});
-      if(signal.aborted||!available())return;
-      // EventSource hides HTTP status. Read the ticketed stream with fetch so
-      // an authorization failure can stop retries at either stage.
-      const response=await fetch(url,{signal,headers:{Accept:'text/event-stream'},
-        cache:'no-store',credentials:'omit',redirect:'error'});
-      if(!response.ok)throw Object.assign(new Error(),{httpStatus:response.status});
-      if(signal.aborted||!response.headers.get('Content-Type')?.startsWith('text/event-stream'))return;
-      const reader=response.body.getReader(),decoder=new TextDecoder();
-      const parser=CloudSync.createEventParser({onEvent(event){
-        if(event.type!=='plan_updated'||signal.aborted)return;
-        let rev;
-        try{({rev}=JSON.parse(event.data));}catch{return;}
-        attempt=0;
-        if(typeof rev==='string'&&rev!==state.remoteRev)schedule(100,true);
-      }});
-      opened=true;
-      openedAt=Date.now();
+    let openedAt,delay=0;
+    const timeout=setTimeout(()=>controller.abort(),12000);
+    signal.addEventListener('abort',()=>clearTimeout(timeout),{once:true});
+    function ready(){
+      clearTimeout(timeout);clearInterval(pollTimer);pollTimer=null;
+      opened=true;openedAt=Date.now();
       schedule(0,true);
-      while(!signal.aborted){
-        clearTimeout(timeout);
-        timeout=setTimeout(()=>controller.abort(),45000);
-        const {done,value}=await reader.read();
-        if(done)break;
-        parser.push(decoder.decode(value,{stream:true}));
-      }
+    }
+    try{
+      const code=await (id?socket:events)(controller,ready);
+      if(stream===controller&&controller.current()&&(code===4401||code===4403))await checkAuthorization(code-4000);
     }catch(error){
-      if(!signal.aborted)checkAuthorization(error.httpStatus);
+      if(controller.current()&&stream===controller){
+        if([429,503].includes(error.httpStatus))delay=(error.retryAfter||0)*1000;
+        await checkAuthorization(error.httpStatus);
+      }
     }finally{
-      clearTimeout(timeout);
       controller.abort();
       if(stream===controller){
-        stream=null;
-        opened=false;
+        stream=null;opened=false;
         if(Date.now()-openedAt>=15000)attempt=0;
-        if(!authFailed)reconnect();
+        reconnect(delay);
       }
     }
   }
   function resume(){
-    if(available()){
-      // Give a new stream a short head start so the first pull also covers
-      // its registration window. The check still runs if the stream is slow.
+    if(available()&&!authFailed&&currentOnDisk()){
       schedule(opened?0:200,true);
       void connect();
     }
@@ -2594,38 +3131,62 @@ window.Mobile = (() => {
     timer=null;
     update();
   }
-  function start(){
-    // The plan is saved before its dirty bit. A reload after a partial save can
-    // recover the pending edit by comparing the plan with the last synced base.
-    if(state.enabled&&!M.locked){
-      const dirty=!DesktopSync.same(M.data,state.syncBase??P.initial());
-      if(dirty!==state.dirty)save({dirty});
+  async function start(){
+    try{
+      stored=localStorage.getItem(key);
+      state=decode(stored,id);
+      if(id){
+        serverOrigin(location.origin);
+        if(localStorage.getItem(profiles.key)===null)throw fail('invalid_state');
+        let session;
+        try{session=await locked(ctx=>ctx.session,true);}catch{}
+        if(session?.profileKey===id&&session.serverUrl===location.origin&&session.username===state.username&&
+           /^ms_[\w-]{42}[AEIMQUYcgkosw048]$/.test(session.token)&&state.sessionEpoch===profiles.version&&
+           await profiles.identity(session.userId)===id){
+          credential=session;
+        }else{
+          state.enabled=false;state.needsLogin=true;
+          await save({enabled:false,needsLogin:true});
+        }
+      }
+      if(!id&&sessionPattern.test(state.token)){
+        legacyCheck=true;
+        state.enabled=false;
+      }
+      if(state.enabled&&!M.locked){
+        const dirty=!DesktopSync.same(M.data,state.syncBase??P.initial());
+        if(dirty!==state.dirty)await save({dirty});
+      }
+    }catch{
+      broken=true;
+      storageError='同步档案损坏，已暂停写入，请导出本机备份。';
     }
     window.addEventListener('online',resume);
     window.addEventListener('offline',pause);
     window.addEventListener('pageshow',()=>{active=true;resume();});
     window.addEventListener('pagehide',()=>{active=false;pause();});
     window.addEventListener('storage',event=>{
-      if(event.key!==key&&event.key!==null)return;
-      let current;
-      try{current=JSON.parse(event.newValue);}catch{}
-      if(['enabled','serverUrl','token'].every(field=>(current??defaults)[field]===state[field]))return;
-      settingsChanged=true;
-      operation?.abort();
-      operation=null;
-      pending=null;
-      if(dialog.open)dialog.close();
-      pause();
+      if(event.key===key||event.key===profiles.key||event.key===profiles.pointer||event.key===null)currentOnDisk();
     });
     document.addEventListener('visibilitychange',()=>{
       if(document.hidden)pause();
       else{active=true;resume();}
     });
     resume();
+    let note;
+    try{note=sessionStorage.getItem('meridian-profile-notice');}catch{}
+    if(note){
+      sessionStorage.removeItem('meridian-profile-notice');
+      M.settings();
+      const message=document.createElement('p');
+      message.id='profileNotice';message.setAttribute('role','status');
+      message.textContent=note;
+      $('#cloudHeading').after(message);
+      $('.cloud-settings').scrollIntoView({block:'start'});
+    }
   }
-  const dialog=$('#cloudConflict');
   function showConflict(){
-    if(settingsChanged||!state.enabled||!state.conflict||M.blocksSyncUpdate||dialog.open)return;
+    if($('#accountForm')||settingsChanged||!state.enabled||!state.conflict||M.blocksSyncUpdate||dialog.open)return;
     announced=true;
     $('#cloudConflictNote').textContent=state.conflict.code==='Incompatible'
       ?'云端日程含有此版本无法读取的数据。请更新 Meridian 后再尝试采用云端，或选择用手机日程替换云端。'
@@ -2647,8 +3208,8 @@ window.Mobile = (() => {
       signal.addEventListener('abort',()=>buttons.forEach(button=>button.disabled=false),{once:true});
       let result;
       if(useRemote){
-        result=await createClient().sync({signal});
-        if(signal.aborted)return;
+        result=await createClient(controller).sync({signal});
+        if(!controller.current())return;
         if(result.ok&&!result.plan){
           showResolutionError('云端暂无日程。可以保留手机日程并上传。');
           return;
@@ -2657,17 +3218,17 @@ window.Mobile = (() => {
         // An explicit replacement still uses CAS, even if this client cannot
         // parse the cloud plan. A new revision requires a new confirmation.
         const match=conflict.rev;
-        const response=await fetch((state.serverUrl||location.origin)+'/api/plan',{
+        const response=await checkedFetch(controller,server()+'/api/plan',{
           method:'PUT',signal,cache:'no-store',credentials:'omit',redirect:'error',
-          headers:{Authorization:'Bearer '+state.token,'Content-Type':'application/json',
+          headers:{Authorization:'Bearer '+token(),'Content-Type':'application/json',
             ...(match===null?{'If-None-Match':'*'}:{'If-Match':match})},
           body:JSON.stringify(draft)
         });
-        if(signal.aborted)return;
+        if(!controller.current())return;
         const rev=response.headers.get('ETag');
         const validRev=/^"[\x21\x23-\x7e]+"$/.test(rev||'');
         if(response.status===404||(response.status===409&&validRev)){
-          save({conflict:{code:conflict.code,rev:response.status===404?null:rev}});
+          await save({conflict:{code:conflict.code,rev:response.status===404?null:rev}},controller);
           showResolutionError('云端日程在处理期间有更新，请重新选择。');
           return;
         }
@@ -2675,13 +3236,13 @@ window.Mobile = (() => {
           ?(validRev?{ok:true,plan:draft,rev}:{code:'InvalidResponse'})
           :{code:'HTTP',httpStatus:response.status};
       }
-      if(controller.signal.aborted)return;
+      if(!controller.current())return;
       if(!result.ok){
         if(result.code==='Incompatible'){
-          record(result);
+          await record(result,controller);
           showResolutionError('请更新 Meridian 后再采用这份云端日程。');
         }else{
-          checkAuthorization(result.httpStatus);
+          await checkAuthorization(result.httpStatus);
           showResolutionError(errorText(result));
         }
         return;
@@ -2710,17 +3271,176 @@ window.Mobile = (() => {
   dialog.addEventListener('cancel',event=>{if(operation)event.preventDefault();});
   dialog.addEventListener('close',()=>{announced=true;});
 
-  M.sync={start,configure,localChange,settle,showConflict,
-    retry(){authFailed=false;attempt=0;resume();},
-    get settings(){return {enabled:state.enabled,serverUrl:state.serverUrl||location.origin,token:state.token};},
+
+  // Session tokens never leave this closure through settings or an auth reply.
+  // A candidate can only bind to the authenticated user on this origin.
+  let candidate,expiry;
+  const auth=session=>CloudSync.createAuthClient({baseUrl:location.origin,token:session?.token});
+  async function revoke(session,action='logout'){
+    if(!session)return false;
+    try{await auth(session)[action]({signal:AbortSignal.timeout(8000)});return true;}
+    catch{return false;}
+  }
+  function cancelAccount(){
+    clearTimeout(expiry);
+    if(candidate)void revoke(candidate.session);
+    candidate=null;
+  }
+  function requireCandidate(){
+    if(!candidate||Date.now()>=candidate.until){
+      cancelAccount();
+      throw fail('candidate_expired');
+    }
+    return candidate;
+  }
+  function checkSwitch(target,keepConflict=false){
+    if(!currentOnDisk())throw fail('stale');
+    if(M.busy||M.editing||M.locked||configuring||dialog.open||
+       (state.conflict&&!(id&&state.needsLogin&&(target===id||keepConflict))))
+      throw fail('draft');
+  }
+  async function switchProfile(next,copy,action,payload){
+    const target=next?.session.profileKey??null;
+    const logout=action==='logout'||action==='logoutAll';
+    const keepConflict=logout&&id&&state.needsLogin&&!!state.conflict;
+    if(keepConflict&&!await M.confirm('保留冲突副本并退出？',
+      '账号授权已失效，暂时无法解决同步冲突。冲突副本和未同步修改将保留在原账号下，重新登录该账号后可继续处理。',
+      '保留副本并退出'))return;
+    if(switching)throw fail('draft');
+    checkSwitch(target,keepConflict);
+    switching=true;
+    reset();
+    let message='已登录，请确认账号后手动开启同步。';
+    let passwordChanged=false;
+    try{
+      if(action==='changePassword'){
+        await locked(()=>{},true);
+        await auth(credential).changePassword(payload,{signal:AbortSignal.timeout(12000)});
+        passwordChanged=true;
+        message='密码已修改，请重新登录。';
+      }
+      // Commit local sign-out before the server can notify other tabs. Only
+      // the validated old session survives in memory for the revocation call.
+      const previous=await locked(ctx=>{
+        checkSwitch(target,keepConflict);
+        const session=credential;
+        if(id&&target!==id&&state.enabled)ctx.set(key,JSON.stringify({...state,enabled:false}));
+        if(next){
+          if(requireCandidate()!==next)throw fail('candidate_expired');
+          const preview=profiles.snapshot(target);
+          if(next.exists!==preview.some(v=>v!==null))throw fail('state_changed');
+          const config=next.exists?decode(preview[2],true):{...defaults,dirty:!!copy};
+          if(next.exists)DesktopSync.parse(preview[0]);
+          profiles.activate(ctx,next.session,preview,copy,{...config,lastError:'',
+            username:next.session.username,emailVerified:next.emailVerified});
+        }else profiles.activate(ctx,null);
+        return session;
+      },true);
+      clearTimeout(expiry);candidate=null;credential=null;
+      if(logout){
+        const confirmed=await revoke(previous,action);
+        message=!confirmed?'本机已退出，远端注销未确认。':
+          action==='logoutAll'?'已退出全部设备。':'已退出当前设备。';
+      }else if(next)await revoke(previous);
+      try{sessionStorage.setItem('meridian-profile-notice',message);}catch{}
+      M.close();
+      if(navigator.onLine===false&&!navigator.serviceWorker?.controller){
+        // A first visit may go offline before the app shell is cached.
+        const notice=document.createElement('p');
+        notice.id='profileNotice';notice.setAttribute('role','status');
+        notice.textContent=message+' 联网后将重新载入本机日程。';
+        $('#phone').hidden=true;
+        document.body.append(notice);
+        window.addEventListener('online',()=>location.reload(),{once:true});
+        return;
+      }
+      location.reload();
+    }catch(error){
+      switching=false;
+      if(passwordChanged||error.code==='unauthorized')await checkAuthorization(401);
+      else resume();
+      throw error;
+    }
+  }
+  async function request(action,payload){
+    if(switching||configuring||!currentOnDisk())throw fail('stale');
+    if(['logout','logoutAll','changePassword'].includes(action))return switchProfile(null,null,action,payload);
+    if(!['health','login','register','sendRegisterCode','sendResetCode','resetPassword','sendVerifyCode','verifyEmail','me'].includes(action))
+      throw fail('invalid_state');
+    const authorized=['me','sendVerifyCode','verifyEmail'].includes(action);
+    if(authorized)await locked(()=>{});
+    const client=auth(authorized?credential:null),options={signal:AbortSignal.timeout(12000)};
+    let result;
+    try{
+      result=await (payload===undefined?client[action](options):client[action](payload,options));
+    }catch(error){
+      if(authorized&&[401,403].includes(error.httpStatus))await checkAuthorization(error.httpStatus);
+      throw error;
+    }
+    // The server has already rotated the only recovery code. Local profile
+    // changes may veto activation, but must never suppress that response.
+    if(action==='resetPassword')return {recoveryCode:result.recoveryCode,stale:!currentOnDisk()};
+    if(action==='register'||action==='login'){
+      const {user,token,recoveryCode}=result;
+      cancelAccount();
+      try{
+        const profileKey=await profiles.identity(user.id);
+        if(!currentOnDisk())throw fail('stale');
+        const session={profileKey,userId:user.id,username:user.username,serverUrl:location.origin,token};
+        const exists=profiles.snapshot(profileKey).some(v=>v!==null);
+        candidate={session,until:Date.now()+300000,exists,emailVerified:user.emailVerified};
+        expiry=setTimeout(cancelAccount,300000);
+        return {username:user.username,exists,recoveryCode};
+      }catch(error){
+        void revoke({token});
+        if(recoveryCode)return {recoveryCode,stale:true};
+        throw error;
+      }
+    }
+    if(!currentOnDisk())throw fail('stale');
+    if(result.user){
+      if(result.user.id!==credential.userId)throw fail('invalid_state');
+      await save({emailVerified:result.user.emailVerified});
+      return {emailVerified:result.user.emailVerified};
+    }
+    return result;
+  }
+  async function activateAccount(copyOffline){
+    const next=requireCandidate();
+    checkSwitch(next.session.profileKey);
+    let copy;
+    if(copyOffline){
+      if(next.exists)throw fail('invalid_state');
+      copy=await profiles.offline();
+      if(!copy)throw fail('empty');
+      if(!await M.confirm('确认复制离线日程？','将本机离线日程中的 '+copy.count+' 件事项复制到「'+
+        next.session.username+'」。源摘要 '+copy.summary+'。原日程保留，不复制同步基准。','确认复制'))return;
+    }
+    if(!id&&state.token&&!await M.confirm('停用旧密钥？','切换到账号将关闭原日程的同步并清除本机旧密钥，日程仍保留。','继续'))return;
+    if(next!==requireCandidate())throw fail('candidate_expired');
+    await switchProfile(next,copy);
+  }
+
+  M.sync={start,configure,writePlan,localChange,settle,showConflict,request,activateAccount,cancelAccount,currentOnDisk,
+    retry(){if(id&&(authFailed||state.needsLogin))return;authFailed=false;resume();},
+    get configuring(){return configuring;},
+    get settings(){
+      return id?{account:true,enabled:state.enabled,username:state.username,emailVerified:state.emailVerified,
+        needsLogin:!!state.needsLogin,serverUrl:location.origin}
+        :{enabled:state.enabled,serverUrl:server(),token:sessionPattern.test(state.token)?'':state.token};
+    },
     get status(){
+      if(settingsChanged)return {kind:'error',text:stale};
+      if(configuring)return {kind:'working',text:'正在保存同步设置…'};
       if(storageError)return {kind:'error',text:storageError};
-      if(settingsChanged)return {kind:'error',text:'另一窗口已修改云同步设置，请重新载入此页面。'};
+      if(id&&state.needsLogin)return {kind:'error',text:expired};
+      if(legacyCheck&&!state.enabled)return {kind:'off',text:'旧密钥需要验证服务器模式。请手动启用同步。'};
       if(!state.enabled)return {kind:'off',text:'云同步未启用'};
       if(M.locked)return {kind:'error',text:'手机日程读取失败，请恢复备份后再同步。'};
       if(state.conflict)return {kind:'conflict',text:'冲突待处理'};
       if(navigator.onLine===false)return {kind:'offline',text:state.dirty?'离线待同步':'当前离线'};
-      if(authFailed)return {kind:'error',text:'同步密钥未通过验证，请检查后重试。'};
+      if(authFailed)return {kind:'error',text:id?expired:'同步密钥未通过验证，请检查后重试。'};
+      if(id&&!opened&&attempt>=3)return {kind:'error',text:'实时连接不可用，前台每 5 分钟检查一次。'};
       if(operation)return {kind:'working',text:'同步中…'};
       if(state.lastError)return {kind:'error',text:state.lastError};
       if(pending)return {kind:'pending',text:'云端有更新，关闭当前编辑后应用。'};
@@ -2728,7 +3448,7 @@ window.Mobile = (() => {
       return {kind:'ready',text:'已同步 · '+new Date(state.lastSyncedAt).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'})};
     }
   };
-})(Mobile,Planner);
+})(Mobile,Planner,MobileProfiles);
 
 'use strict';
 ((M,P)=>{
@@ -3155,6 +3875,230 @@ window.Mobile = (() => {
 })(Mobile,Planner);
 
 'use strict';
+((M)=>{
+  if(!M.sync)return;
+  const {$,esc}=M;
+  const messages={
+    invalid_request:'请检查填写内容和服务器地址。',invalid_username:'用户名须为 3–32 位汉字、字母、数字、下划线或连字符，首位须为文字或数字。',
+    invalid_email:'请填写有效的邮箱地址。',weak_password:'新密码须有 15–128 个字符，不能全为空格。',
+    invalid_code:'验证码有误或已失效，请检查后重试。',invalid_reset:'找回信息有误或已失效，请重新核对。',
+    invalid_credentials:'账号或密码有误，或账号已停用。',invalid_invite:'邀请码无效、已过期或与邮箱不符。',
+    registration_unavailable:'注册未成功，请更换用户名或邮箱后重试。',email_disabled:'服务器未开启邮件验证，请使用恢复码找回密码。',
+    already_verified:'邮箱已经验证。',unauthorized:'账号已过期或停用，请重新登录。',missing_token:'请重新登录。',
+    invalid_response:'服务器响应不完整，请核对服务版本。',forbidden_origin:'服务器不允许此站点访问。',
+    token_only:'此服务器仅支持单人密钥，请返回设置。',empty:'本机还没有可复制的离线日程。',
+    candidate_expired:'登录确认已过期，请返回并重新登录。',draft:'请先保存编辑并处理同步冲突。',
+    payload_too_large:'离线日程超过 2 MiB，请缩减后重试。',state_changed:'日程已有变化，请重新确认。',
+    stale:'另一窗口已修改本机档案，请保留草稿后刷新。',invalid_state:'本机档案不完整，已保护原数据。',
+    storage:'无法写入本机档案，请检查可用空间和浏览器存储权限。'
+  };
+  function errorText(e,action){
+    if(e.retryAfter)return '请求过于频繁或服务繁忙，请在 '+e.retryAfter+' 秒后重试。';
+    if(e.name==='QuotaExceededError'||e.name==='SecurityError')return messages.storage;
+    if(e instanceof DesktopSync.Incompatible)return e.message;
+    if(['network_error','aborted','invalid_response'].includes(e.code)){
+      if(action==='register')return '无法确认注册结果，请先尝试登录。如未收到恢复码，请联系站长。';
+      if(action==='resetPassword')return '无法确认重置结果，请先尝试新密码。如未收到恢复码，请联系站长。';
+    }
+    return messages[e.code]||'暂时无法完成请求，请检查网络或服务状态。本机日程仍可编辑。';
+  }
+  const button=(id,text)=>`<button type="button" id="${id}">${text}</button>`;
+  const field=(name,label,type='text',extra='')=>`<label class="cloud-field">${label}
+    <input id="auth-${name}" type="${type}" autocapitalize="off" spellcheck="false" autocorrect="off" ${extra} required></label>`;
+  const email=field('email','邮箱','email','autocomplete="email"');
+  const identifier=field('identifier','用户名或邮箱','text','autocomplete="username"');
+  const password=(name,label,kind)=>field(name,label,'password','autocomplete="'+kind+'-password"');
+  const newPassword=name=>password(name,'新密码 · 15–128 个字符','new');
+  const code=`<div class="code-line">${field('code','邮箱验证码','text',
+    'inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" placeholder="6 位数字"')}
+    ${button('authSend','发送验证码')}</div>`;
+  const titles={login:'账号登录',register:'邀请码注册',resetEmail:'邮箱找回',resetRecovery:'恢复码找回',
+    verify:'验证邮箱',change:'修改密码',recovery:'保存恢复码',activate:'选择本机日程'};
+  const actions={login:'登录',register:'注册',resetEmail:'重置密码',resetRecovery:'重置密码',
+    verify:'确认验证',change:'修改并重新登录',recovery:'我已保存恢复码'};
+  const operations={login:'login',register:'register',resetEmail:'resetPassword',resetRecovery:'resetPassword',
+    verify:'verifyEmail',change:'changePassword'};
+  const sendActions={register:'sendRegisterCode',resetEmail:'sendResetCode',verify:'sendVerifyCode'};
+
+  function accountUI(mode,mail,info={},hint=''){
+    let content='',links='',busy=false,timer;
+    switch(mode){
+      case 'login':
+        content=identifier+password('password','当前密码','current');
+        links=button('authRegister','邀请码注册')+button('authReset','忘记密码？');
+        break;
+      case 'register':
+        content=field('username','用户名 · 3–32 位','text','autocomplete="username"')+email+
+          field('inviteCode','邀请码','password','autocomplete="off"')+(mail?code:'')+newPassword('password');
+        if(!mail)hint='服务器未开启邮件验证。请妥善保存注册后显示的恢复码。';
+        break;
+      case 'verify':
+        content=code;
+        hint='验证码将发送到当前账号的注册邮箱。';
+        break;
+      case 'resetEmail':
+        content=email+code+newPassword('newPassword');
+        links=button('authRecovery','改用恢复码');
+        break;
+      case 'resetRecovery':
+        content=identifier+field('recoveryCode','恢复码','password','autocomplete="off"')+newPassword('newPassword');
+        if(mail)links=button('authEmail','改用邮箱验证码');
+        break;
+      case 'change':
+        content=password('currentPassword','当前密码','current')+newPassword('newPassword');
+        hint='修改成功后，所有设备都需要重新登录。';
+        break;
+      case 'recovery':
+        if(info.stale)hint='本机档案已变化。请先保存恢复码并确认，再刷新页面登录。';
+        content=`<h2>仅显示这一次</h2><p>请将恢复码保存在安全的地方，找回密码时可以使用。请勿分享给他人。</p>
+          <code id="recoveryCode" tabindex="0"></code>`;
+        break;
+      case 'activate':
+        content=`<h2 id="candidateName">${esc(info.username)}</h2>
+          <p>${info.exists?'将打开这个账号在本机保存的日程。':'空白开始后，可在设置中开启同步，拉取此账号的云端日程。'}</p>
+          <p class="cloud-note">登录不会自动上传日程。请在 5 分钟内确认。</p>
+          <button type="button" class="account-primary" id="activateAccount">${info.exists?'打开本机副本':'空白开始'}</button>
+          ${info.exists?'':button('copyOffline','复制本机离线日程到此账号')}`;
+        break;
+    }
+    const backToLogin=['register','resetEmail','resetRecovery'].includes(mode);
+    M.sheet({title:titles[mode],allowSync:true,action:'',onCancel(){
+      if(busy)return false;
+      if(mode==='recovery'){notice('请先保存恢复码并确认。',true);return false;}
+      clearInterval(timer);
+      M.sync.cancelAccount();
+      if(backToLogin)accountUI('login',mail);
+      else{M.settings();M.sync.settle();}
+      return false;
+    },onSubmit:()=>run(submit,operations[mode]),html:`
+      <section data-mode="${mode}" id="accountForm" class="cloud-settings" aria-labelledby="sheetTitle">
+        <p class="account-server">${M.icon('CloudCheck',18)}<span>${esc(location.host)}</span></p>
+        ${content}
+        <p id="authNotice" role="status" aria-live="polite" ${hint?'':'hidden'}>${esc(hint)}</p>
+        ${actions[mode]?`<button type="submit" class="account-primary" id="authSubmit">${actions[mode]}</button>`:''}
+        ${links?`<div class="account-actions">${links}</div>`:''}
+      </section>`});
+    $('#sheetCancel').textContent='返回';
+    $('#sheetCancel').disabled=mode==='recovery';
+    const box=$('#accountForm'),send=$('#authSend'),status=$('#authNotice');
+    if(mode==='recovery'){
+      $('#recoveryCode').textContent=info.recoveryCode;
+      delete info.recoveryCode;
+    }
+    function notice(text,error=false){
+      status.textContent=text;status.hidden=!text;status.classList.toggle('auth-error',error);
+      if(text)status.scrollIntoView({block:'nearest'});
+    }
+    function show(next,data,message){
+      clearInterval(timer);
+      $('#sheetCancel').disabled=false;
+      accountUI(next,mail,data,message);
+    }
+    function countdown(seconds){
+      if(!send)return;
+      clearInterval(timer);
+      const end=Date.now()+seconds*1000;
+      function tick(){
+        const left=Math.ceil((end-Date.now())/1000);
+        send.textContent=left>0?left+' 秒后重发':'重新发送';
+        if(left<=0||!box.isConnected){clearInterval(timer);timer=null;}
+        send.disabled=busy||left>0;
+      }
+      timer=setInterval(tick,500);tick();
+    }
+    async function run(work,action){
+      if(busy||!box.isConnected)return;
+      busy=true;notice('');
+      const controls=box.querySelectorAll('input,button');
+      controls.forEach(el=>el.disabled=true);
+      try{await work();}
+      catch(e){
+        if(action&&action===sendActions[mode]&&e.retryAfter)countdown(e.retryAfter);
+        notice(errorText(e,action),true);
+      }finally{
+        busy=false;
+        controls.forEach(el=>el.disabled=false);
+        if(send&&timer)send.disabled=true;
+      }
+    }
+    const value=name=>$('#auth-'+name).value;
+    async function submit(){
+      if(mode==='recovery'){
+        $('#recoveryCode').textContent='';
+        if(info.stale||!M.sync.currentOnDisk()){
+          M.sync.cancelAccount();
+          show('login',{},'本机档案已变化，请刷新页面后重新登录。');
+        }else if(info.username)show('activate',info);
+        else show('login',{},'密码已重置，请重新登录。');
+        return;
+      }
+      if(!operations[mode])return;
+      const body={};
+      for(const input of box.querySelectorAll('input')){
+        const key=input.id.slice(5);
+        body[key]=['inviteCode','recoveryCode'].includes(key)?input.value.trim():input.value;
+      }
+      if(mode==='resetEmail')body.method='email';
+      if(mode==='resetRecovery')body.method='recovery';
+      const result=await M.sync.request(operations[mode],body);
+      if(!box.isConnected)return;
+      if(result?.recoveryCode)show('recovery',result);
+      else if(mode==='login')show('activate',result);
+      else if(mode==='verify'){
+        clearInterval(timer);
+        M.settings();M.toast('邮箱已验证');
+      }
+    }
+    if(send)send.onclick=()=>run(async()=>{
+      const payload=mode==='verify'?undefined:{email:value('email')};
+      if(mode==='register')payload.inviteCode=value('inviteCode').trim();
+      const result=await M.sync.request(sendActions[mode],payload);
+      countdown(result.retryAfter);
+      notice(mode==='resetEmail'?'如该邮箱可用于找回，我们会发送验证码。':'请查看邮箱，验证码 10 分钟内有效。');
+    },sendActions[mode]);
+    for(const [id,next] of Object.entries({authRegister:'register',authReset:mail?'resetEmail':'resetRecovery',
+      authRecovery:'resetRecovery',authEmail:'resetEmail'})){
+      if($('#'+id))$('#'+id).onclick=()=>show(next);
+    }
+    if(mode==='activate'){
+      $('#activateAccount').onclick=()=>run(()=>M.sync.activateAccount(false));
+      if($('#copyOffline'))$('#copyOffline').onclick=()=>run(()=>M.sync.activateAccount(true));
+    }
+  }
+
+  M.wireAccount=()=>{
+    const error=$('#cloudConfigError');
+    let busy=false;
+    for(const action of ['useAccount','verifyAccount','changePassword','logout','logoutAll']){
+      const button=$('#'+action);
+      if(!button)continue;
+      button.onclick=async()=>{
+        if(busy)return;
+        busy=true;button.disabled=true;
+        try{
+          if(action==='logout'||action==='logoutAll'){
+            const all=action==='logoutAll';
+            if(await M.confirm(all?'退出全部设备？':'退出当前设备？','将返回本机离线日程。此账号的本机副本和未同步修改仍保留。','确认退出'))
+              await M.sync.request(action);
+          }else if(action==='changePassword')accountUI('change',false);
+          else{
+            if($('#cloudToken'))$('#cloudToken').value='';
+            const health=await M.sync.request('health');
+            if(!button.isConnected)return;
+            if(!health.authMode||health.authMode==='token')throw MobileProfiles.fail('token_only');
+            if(action==='verifyAccount'&&!health.emailVerification)throw MobileProfiles.fail('email_disabled');
+            accountUI(action==='useAccount'?'login':'verify',health.emailVerification);
+          }
+        }catch(e){
+          error.textContent=errorText(e,action);error.hidden=false;
+          error.scrollIntoView({block:'nearest'});
+        }finally{button.disabled=false;busy=false;}
+      };
+    }
+  };
+})(Mobile);
+
+'use strict';
 ((M,P)=>{
   const {$,state:S,icon,esc,native,sheet,close,toast}=M;
   const option=(key,value,name)=>`<option value="${key}" ${key===value?'selected':''}>${esc(name)}</option>`;
@@ -3163,18 +4107,34 @@ window.Mobile = (() => {
   const localCount=()=>`本机数据 · ${M.data.tasks.length} 件事项${M.data.markers?.length?' · '+M.data.markers.length+' 个时间点':''}`;
 
   function cloudSettings(){
+    const {account,username,emailVerified,needsLogin}=M.sync.settings;
+    const identity=account?`
+      <div class="account-identity"><strong id="accountName">${esc(username||'本机账号')}</strong>
+        <p class="cloud-note">${needsLogin?'当前为离线副本':emailVerified?'邮箱已验证':'邮箱尚未验证'} · ${esc(location.host)}</p>
+      </div>`:`
+      <button type="button" class="account-primary" id="useAccount">使用账号</button>
+      <p class="cloud-note">默认离线。登录后可选择日程，再开启同步。</p>
+      <h3>单人密钥模式</h3>`;
     return `<section class="cloud-settings" aria-labelledby="cloudHeading">
       <h2 id="cloudHeading">${icon('CloudCheck',21)}云同步</h2>
+      ${identity}
       <label class="cloud-toggle"><span>启用云同步</span><input id="cloudEnabled" type="checkbox"></label>
-      <label class="cloud-field">服务器地址<input id="cloudServer" type="url" inputmode="url" autocapitalize="off" spellcheck="false"></label>
+      ${account?'':`<label class="cloud-field">服务器地址<input id="cloudServer" type="url" inputmode="url" autocapitalize="off" spellcheck="false"></label>
       <label class="cloud-field">同步密钥<input id="cloudToken" type="password" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
-      <p class="cloud-note">同步密钥仅存于此设备。跨域 HTTPS 服务器需允许此页面访问，并公开 ETag 响应头。</p>
+      <p class="cloud-note">密钥仅保存在此设备。跨域 HTTPS 服务器需允许此页面访问，并公开 ETag 响应头。</p>`}
       <p id="cloudConfigError" class="cloud-note" role="status" hidden></p>
       <div class="cloud-footer">
         <p id="cloudStatus" role="status"></p>
         <button id="cloudNow" type="button">立即同步</button>
         <button id="cloudReview" type="button" hidden>查看冲突</button>
       </div>
+      ${account?`<div class="account-actions">
+        <button type="button" id="useAccount">${needsLogin?'重新登录':'切换账号'}</button>
+        <button type="button" id="verifyAccount" ${needsLogin||emailVerified?'hidden':''}>验证邮箱</button>
+        <button type="button" id="changePassword" ${needsLogin?'hidden':''}>修改密码</button>
+        <button type="button" id="logout">退出当前设备</button>
+        <button type="button" id="logoutAll" ${needsLogin?'hidden':''}>退出全部设备</button>
+      </div>`:''}
     </section>`;
   }
   function updateCloudSettings(){
@@ -3185,43 +4145,50 @@ window.Mobile = (() => {
     status.dataset.kind=sync.kind;
     if(status.textContent!==sync.text)status.textContent=sync.text;
     const saved=M.sync.settings;
-    const review=sync.kind==='conflict'&&$('#cloudServer').value===saved.serverUrl&&$('#cloudToken').value===saved.token;
+    const review=sync.kind==='conflict'&&(saved.account||
+      $('#cloudServer').value===saved.serverUrl&&$('#cloudToken').value===saved.token);
     $('#cloudReview').hidden=!review;
-    $('#cloudNow').hidden=review;
-    $('#cloudNow').disabled=!M.sync.settings.enabled||M.locked||sync.kind==='working';
-    $('#cloudEnabled').disabled=M.locked;
+    $('#cloudNow').hidden=review||!!saved.needsLogin;
+    $('#cloudNow').disabled=!saved.enabled||M.locked||sync.kind==='working';
+    const saving=M.sync.configuring;
+    $('#cloudEnabled').disabled=saving||M.locked||!!saved.needsLogin;
+    if(!saving)$('#cloudEnabled').checked=saved.enabled;
+    $('#cloudReview').disabled=saving;
+    if(!saved.account)$('#cloudServer').disabled=$('#cloudToken').disabled=saving;
+    if(saved.needsLogin){
+      $('#cloudEnabled').checked=false;
+      $('#useAccount').textContent='重新登录';
+      for(const id of ['verifyAccount','changePassword','logoutAll'])$('#'+id).hidden=true;
+    }
   }
   function wireCloudSettings(){
     const toggle=$('#cloudEnabled'),server=$('#cloudServer'),token=$('#cloudToken');
     const saved=M.sync.settings, error=$('#cloudConfigError');
-    server.value=saved.serverUrl;
-    token.value=saved.token;
     toggle.checked=saved.enabled;
-    function save(){
-      const message=M.sync.configure({enabled:toggle.checked,serverUrl:server.value,token:token.value});
+    async function save(){
+      const message=await M.sync.configure({enabled:toggle.checked,serverUrl:server?.value,token:token?.value});
+      if(!toggle.isConnected)return false;
       error.textContent=message;
       error.hidden=!message;
       toggle.checked=M.sync.settings.enabled;
-      if(!message)server.value=M.sync.settings.serverUrl;
+      if(!message&&server)server.value=M.sync.settings.serverUrl;
       updateCloudSettings();
       return !message;
     }
-    const applyFields=()=>{
-      if(M.sync.settings.enabled){
-        if(server.value===M.sync.settings.serverUrl&&token.value===M.sync.settings.token)return;
-        // Keep active credentials stable until the user requests a sync.
-        error.textContent='点「立即同步」应用新的服务器地址或密钥。';
-        error.hidden=false;
-      }else save();
-    };
     toggle.onchange=save;
-    server.oninput=token.oninput=()=>{
-      updateCloudSettings();
-      error.hidden=true;
-    };
-    server.onchange=token.onchange=applyFields;
-    $('#cloudNow').onclick=()=>{if(save())M.sync.retry();};
+    if(!saved.account){
+      server.value=saved.serverUrl;
+      token.value=saved.token;
+      server.oninput=token.oninput=event=>{
+        if(event.target===server)token.value='';
+        updateCloudSettings();
+        error.hidden=!M.sync.settings.enabled;
+        error.textContent='点「立即同步」应用新的服务器地址或密钥。';
+      };
+    }
+    $('#cloudNow').onclick=async()=>{if(await save())M.sync.retry();};
     $('#cloudReview').onclick=()=>M.sync.showConflict();
+    M.wireAccount();
     updateCloudSettings();
   }
   function refreshSettingsPlan(){
@@ -4392,12 +5359,12 @@ window.Mobile = (() => {
     $('#app').inert=true;
     await M.load();
     S.day=P.columnDate();
-    $('#app').inert=false;
     render(true);fit();
     setInterval(tick,15000);
     document.addEventListener('visibilitychange',tick);
     if(!M.native&&!M.missingBridge&&/^https?:$/.test(location.protocol))setupWebApp();
-    M.sync?.start();
+    await M.sync?.start();
+    $('#app').inert=!$('#sheet').hidden;
   }
   start();
 })(Mobile,Planner);

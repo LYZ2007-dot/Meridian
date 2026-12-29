@@ -7,18 +7,34 @@
   const localCount=()=>`本机数据 · ${M.data.tasks.length} 件事项${M.data.markers?.length?' · '+M.data.markers.length+' 个时间点':''}`;
 
   function cloudSettings(){
+    const {account,username,emailVerified,needsLogin}=M.sync.settings;
+    const identity=account?`
+      <div class="account-identity"><strong id="accountName">${esc(username||'本机账号')}</strong>
+        <p class="cloud-note">${needsLogin?'当前为离线副本':emailVerified?'邮箱已验证':'邮箱尚未验证'} · ${esc(location.host)}</p>
+      </div>`:`
+      <button type="button" class="account-primary" id="useAccount">使用账号</button>
+      <p class="cloud-note">默认离线。登录后可选择日程，再开启同步。</p>
+      <h3>单人密钥模式</h3>`;
     return `<section class="cloud-settings" aria-labelledby="cloudHeading">
       <h2 id="cloudHeading">${icon('CloudCheck',21)}云同步</h2>
+      ${identity}
       <label class="cloud-toggle"><span>启用云同步</span><input id="cloudEnabled" type="checkbox"></label>
-      <label class="cloud-field">服务器地址<input id="cloudServer" type="url" inputmode="url" autocapitalize="off" spellcheck="false"></label>
+      ${account?'':`<label class="cloud-field">服务器地址<input id="cloudServer" type="url" inputmode="url" autocapitalize="off" spellcheck="false"></label>
       <label class="cloud-field">同步密钥<input id="cloudToken" type="password" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
-      <p class="cloud-note">同步密钥仅存于此设备。跨域 HTTPS 服务器需允许此页面访问，并公开 ETag 响应头。</p>
+      <p class="cloud-note">密钥仅保存在此设备。跨域 HTTPS 服务器需允许此页面访问，并公开 ETag 响应头。</p>`}
       <p id="cloudConfigError" class="cloud-note" role="status" hidden></p>
       <div class="cloud-footer">
         <p id="cloudStatus" role="status"></p>
         <button id="cloudNow" type="button">立即同步</button>
         <button id="cloudReview" type="button" hidden>查看冲突</button>
       </div>
+      ${account?`<div class="account-actions">
+        <button type="button" id="useAccount">${needsLogin?'重新登录':'切换账号'}</button>
+        <button type="button" id="verifyAccount" ${needsLogin||emailVerified?'hidden':''}>验证邮箱</button>
+        <button type="button" id="changePassword" ${needsLogin?'hidden':''}>修改密码</button>
+        <button type="button" id="logout">退出当前设备</button>
+        <button type="button" id="logoutAll" ${needsLogin?'hidden':''}>退出全部设备</button>
+      </div>`:''}
     </section>`;
   }
   function updateCloudSettings(){
@@ -29,43 +45,50 @@
     status.dataset.kind=sync.kind;
     if(status.textContent!==sync.text)status.textContent=sync.text;
     const saved=M.sync.settings;
-    const review=sync.kind==='conflict'&&$('#cloudServer').value===saved.serverUrl&&$('#cloudToken').value===saved.token;
+    const review=sync.kind==='conflict'&&(saved.account||
+      $('#cloudServer').value===saved.serverUrl&&$('#cloudToken').value===saved.token);
     $('#cloudReview').hidden=!review;
-    $('#cloudNow').hidden=review;
-    $('#cloudNow').disabled=!M.sync.settings.enabled||M.locked||sync.kind==='working';
-    $('#cloudEnabled').disabled=M.locked;
+    $('#cloudNow').hidden=review||!!saved.needsLogin;
+    $('#cloudNow').disabled=!saved.enabled||M.locked||sync.kind==='working';
+    const saving=M.sync.configuring;
+    $('#cloudEnabled').disabled=saving||M.locked||!!saved.needsLogin;
+    if(!saving)$('#cloudEnabled').checked=saved.enabled;
+    $('#cloudReview').disabled=saving;
+    if(!saved.account)$('#cloudServer').disabled=$('#cloudToken').disabled=saving;
+    if(saved.needsLogin){
+      $('#cloudEnabled').checked=false;
+      $('#useAccount').textContent='重新登录';
+      for(const id of ['verifyAccount','changePassword','logoutAll'])$('#'+id).hidden=true;
+    }
   }
   function wireCloudSettings(){
     const toggle=$('#cloudEnabled'),server=$('#cloudServer'),token=$('#cloudToken');
     const saved=M.sync.settings, error=$('#cloudConfigError');
-    server.value=saved.serverUrl;
-    token.value=saved.token;
     toggle.checked=saved.enabled;
-    function save(){
-      const message=M.sync.configure({enabled:toggle.checked,serverUrl:server.value,token:token.value});
+    async function save(){
+      const message=await M.sync.configure({enabled:toggle.checked,serverUrl:server?.value,token:token?.value});
+      if(!toggle.isConnected)return false;
       error.textContent=message;
       error.hidden=!message;
       toggle.checked=M.sync.settings.enabled;
-      if(!message)server.value=M.sync.settings.serverUrl;
+      if(!message&&server)server.value=M.sync.settings.serverUrl;
       updateCloudSettings();
       return !message;
     }
-    const applyFields=()=>{
-      if(M.sync.settings.enabled){
-        if(server.value===M.sync.settings.serverUrl&&token.value===M.sync.settings.token)return;
-        // Keep active credentials stable until the user requests a sync.
-        error.textContent='点「立即同步」应用新的服务器地址或密钥。';
-        error.hidden=false;
-      }else save();
-    };
     toggle.onchange=save;
-    server.oninput=token.oninput=()=>{
-      updateCloudSettings();
-      error.hidden=true;
-    };
-    server.onchange=token.onchange=applyFields;
-    $('#cloudNow').onclick=()=>{if(save())M.sync.retry();};
+    if(!saved.account){
+      server.value=saved.serverUrl;
+      token.value=saved.token;
+      server.oninput=token.oninput=event=>{
+        if(event.target===server)token.value='';
+        updateCloudSettings();
+        error.hidden=!M.sync.settings.enabled;
+        error.textContent='点「立即同步」应用新的服务器地址或密钥。';
+      };
+    }
+    $('#cloudNow').onclick=async()=>{if(await save())M.sync.retry();};
     $('#cloudReview').onclick=()=>M.sync.showConflict();
+    M.wireAccount();
     updateCloudSettings();
   }
   function refreshSettingsPlan(){

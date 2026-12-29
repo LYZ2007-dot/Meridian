@@ -9,7 +9,7 @@ window.Mobile = (() => {
     pretty(s.start)+' '+short(s.start)+'–'+(s.end.slice(0,10)===s.start.slice(0,10)?'':pretty(s.end)+' ')+short(s.end);
   const native=window.webkit?.messageHandlers?.planner;
   const missingBridge=!!window.__ZHAOMU_IOS__&&!native;
-  const key='shiyu.planner.v1', prevKey=key+'.previous';
+  const key=MobileProfiles.key, prevKey=key+'.previous';
   const state={tab:'agenda',day:P.columnDate(),grid:false,query:'',filter:'any',folded:new Set(),showOld:false};
   const tasks=new Map(),groups=new Map(),history=new Map();
   const undoLog=[];
@@ -28,7 +28,11 @@ window.Mobile = (() => {
     $('meta[name="theme-color"]').content=getComputedStyle(document.documentElement).getPropertyValue('--paper').trim();
   }
   async function load(){
-    if(missingBridge){protectedRead=true;index();return;}
+    if(missingBridge||MobileProfiles.invalid){
+      protectedRead=true;index();
+      if(!missingBridge)$('#readError').textContent='本机档案指针损坏，已暂停读取和写入。请检查浏览器存储。';
+      return;
+    }
     try{
       saved=native?await native.postMessage({action:'read'}):localStorage.getItem(key);
       if(saved!==null&&!(native&&saved===''))data=DesktopSync.parse(saved);
@@ -38,7 +42,8 @@ window.Mobile = (() => {
     }
     index();
   }
-  async function change(plan,message,{restore=false,undo=false,fromCloud=false}={}){
+  async function change(plan,message,{restore=false,undo=false,fromCloud=false,commit}={}){
+    if(MobileProfiles.invalid){toast('本机档案指针损坏，已暂停写入。');return false;}
     if(writing){toast('正在保存，请稍后再试');return false;}
     if(missingBridge){toast('无法连接本机存储，请重新载入');return false;}
     if(protectedRead&&!restore){toast('无法读取原数据，请先在设置中恢复备份');return false;}
@@ -48,7 +53,16 @@ window.Mobile = (() => {
     const value=JSON.stringify(next);
     try{
       if(native)await native.postMessage({action:'write',value});
-      else{
+      else if(Mobile.sync){
+        // Update the exact snapshot with the localStorage write. A heartbeat
+        // may arrive before the surrounding IndexedDB transaction completes.
+        const track=ctx=>{
+          const old=saved;
+          saved=value;
+          ctx.onAbort(()=>{saved=old;});
+        };
+        if(!await Mobile.sync.writePlan(value,{backup:!protectedRead,commit,track}))return false;
+      }else{
         const old=localStorage.getItem(key);
         if(!restore&&old!==saved){toast('另一窗口已改动数据，请刷新后再编辑');return false;}
         // A second copy may exceed the quota. Prefer saving the current plan.
@@ -61,7 +75,12 @@ window.Mobile = (() => {
     }catch(e){
       toast('未保存，请检查本机空间或存储权限后重试');
       return false;
-    }finally{writing=false;}
+    }finally{
+      writing=false;
+      // A reply can arrive while a direct toggle is waiting for the profile
+      // lock. Rebase only after this turn has installed and rendered the draft.
+      if(!fromCloud)queueMicrotask(()=>Mobile.sync?.settle());
+    }
     if(fromCloud){
       undoLog.length=0;
       notice.querySelector('button')?.remove();
@@ -83,6 +102,7 @@ window.Mobile = (() => {
     return change(undoLog.at(-1),'已撤销',{undo:true});
   }
   async function previous(){
+    if(!MobileProfiles.current())throw MobileProfiles.fail('stale');
     return native?native.postMessage({action:'readPrevious'}):localStorage.getItem(prevKey);
   }
   function toggle(id,slotId=null,scope='occurrence'){
@@ -190,6 +210,7 @@ window.Mobile = (() => {
     get data(){return data;},get canUndo(){return !!undoLog.length;},
     get locked(){return protectedRead;},get busy(){return writing;},
     get blocksSyncUpdate(){return writing||!prompt.hidden||(activeSheet&&!activeSheet.allowSync);},
-    currentOnDisk:()=>localStorage.getItem(key)===saved,
+    get editing(){return !prompt.hidden||!!(activeSheet&&!activeSheet.allowSync);},
+    currentOnDisk:()=>MobileProfiles.current()&&localStorage.getItem(key)===saved,
     load,change,previous,undo,toggle,defaultTime,toast,sheet,close,confirm};
 })();

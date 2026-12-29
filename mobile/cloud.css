@@ -50,3 +50,56 @@
 .cloud-choices button+button{border-top:1px solid var(--line)}
 #cloudExport{color:var(--accent)}
 #cloudKeepLocal{color:var(--danger)}
+.cloud-settings{grid-template-columns:minmax(0,1fr);overflow-wrap:anywhere}
+.cloud-settings h3{font-size:15px;padding-top:12px;border-top:1px solid var(--line)}
+.account-primary,#accountForm button,.account-actions button{
+  min-height:44px;padding:8px 10px;color:var(--accent);font-weight:600;font-size:15px;border-radius:10px
+}
+.cloud-settings .account-primary,#accountForm .account-primary{color:var(--surface);background:var(--accent)}
+.account-actions{display:flex;gap:4px;flex-wrap:wrap;justify-content:space-between;border-top:1px solid var(--line);padding-top:6px}
+.account-actions button{font-size:14px;padding-inline:5px}
+#logout,#logoutAll{color:var(--danger)}
+.account-identity{padding:12px;background:var(--paper);border-radius:12px}
+.account-identity strong{display:block;margin-bottom:3px;font-size:17px}
+.account-server{display:flex;gap:8px;align-items:center;font-size:13px;color:var(--muted)}
+.account-server svg{color:var(--accent)}
+#accountForm{max-width:480px;margin:0 auto;gap:14px;padding:18px}
+#accountForm p{line-height:1.6;font-size:14px}
+#accountForm .cloud-field{font-weight:550;gap:5px}
+#accountForm input{font-weight:400;min-height:46px;scroll-margin-block:16px}
+#accountForm .code-line{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:end}
+#accountForm #authSend{background:var(--tint);font-size:14px;min-height:46px}
+#accountForm #authSend:disabled{opacity:1;color:var(--muted)}
+#authNotice{color:var(--muted)}
+#authNotice.auth-error{color:var(--danger)}
+#recoveryCode{
+  display:block;padding:14px;background:var(--tint);border-radius:10px;color:var(--ink);
+  font:600 16px/1.7 ui-monospace,monospace;word-break:break-all;-webkit-user-select:all;user-select:all
+}
+@media(max-width:350px),(max-height:450px){
+  #accountForm{padding:12px;gap:9px}
+  #sheetBody:has(#accountForm){padding:10px 10px calc(10px + var(--bottom))}
+}
+@media(prefers-color-scheme:dark){
+  #sheetForm:has(.cloud-settings),#cloudConflict,#sheet:has(.cloud-settings)+#prompt{
+    color-scheme:dark;--paper:#211f1d;--surface:#2e2a27;--line:#554d45;--ink:#fff8ef;
+    --muted:#c8bbad;--accent:#ffb798;--tint:#543929;--danger:#ff9d91;--green:#90d4af;color:var(--ink)
+  }
+}
+#profileNotice{font-size:13px;line-height:1.5;color:var(--accent)}
+#sheetForm:has(#recoveryCode) #sheetCancel{visibility:hidden}
+#sheetForm:has(#recoveryCode) #sheetTitle{grid-column:2}
+@media(max-width:350px){
+  #accountForm[data-mode=register]{padding:10px;gap:6px}
+  #accountForm[data-mode=register] input,#accountForm #authSend{min-height:42px}
+  #accountForm[data-mode=register] .cloud-field{gap:2px}
+  #accountForm[data-mode=register] p{font-size:13px}
+}
+@media(min-width:590px) and (max-height:460px){
+  #accountForm[data-mode=register]{max-width:none;grid-template-columns:repeat(2,minmax(0,1fr));align-items:end}
+  #accountForm[data-mode=register] .account-server{grid-column:1/-1}
+  #accountForm[data-mode=register] #authSubmit{grid-column:1/-1}
+  #accountForm[data-mode=register] .cloud-field{gap:2px}
+  #accountForm[data-mode=register] p{font-size:13px}
+  #accountForm[data-mode=register] input,#accountForm #authSend{min-height:42px}
+}
