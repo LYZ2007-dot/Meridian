@@ -24,7 +24,11 @@ async function run() {
     const taskId = task.id;
     app = spawn(path.join(cache,'verify.exe'),[id,'sync'],{windowsHide:true,stdio:'ignore'});
     await waitFor('ready');
-    assert.equal((await call('get_sync_status')).desktopRunning,true);
+    const info=await call('get_sync_status');
+    assert.equal(info.desktopRunning,true);
+    assert.equal(info.authMode,'none');
+    assert.equal(info.username,null);
+    assert.equal(info.needsLogin,false);
     const calendar=await call('get_academic_calendar');
     const custom=await call('update_academic_calendar',{revision:calendar.revision,
       terms:[{name:'自定义',startDate:'2026-09-07',weeks:16,type:'term'}]});

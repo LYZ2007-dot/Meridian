@@ -64,7 +64,27 @@ try {
 if(!data) data=initial();
 // The host owns credentials. Only forward CAS headers and the plan body
 // from CloudSync's fetch adapter. No browser requests or persisted secrets.
-let cloudState={enabled:false},cloudStatus='未开启',cloudConflict=null;
+let cloudState={enabled:false,authMode:'none'},cloudStatus='未开启',cloudConflict=null;
+let changingProfile=false,cloudRealtime=true;
+function canSwitchProfile(){
+  return !changingProfile&&(!saveFailure||readFailed)&&!drag&&!editor.open&&!manager.open&&!$('#confirmBox').open&&
+    !$('#quickForm input')?.value.trim()&&!cloudConflict&&!$('#cloudConflict')?.open;
+}
+function confirmOfflineCopy(text,username,digest){
+  if(!canSwitchProfile()||new TextEncoder().encode(text).length>2097152)return false;
+  try{
+    const offline=DesktopSync.parse(text);
+    if(new TextEncoder().encode(JSON.stringify(offline)).length>2097152)return false;
+    return window.confirm('将这台设备的离线日程复制到「'+username+'」？\n\n'+
+      '离线日程包含 '+offline.tasks.length+' 条事项，摘要 '+digest+'。原文件会保留，开启同步后副本可能上传。');
+  }catch{return false;}
+}
+function profileReady(notice){
+  openSettings();
+  $('#cloudSection').scrollIntoView({block:'center'});
+  $('#cloudNotice').textContent=notice;
+}
+const loginPrompt=()=>cloudState.authMode==='account'?'请重新登录':'密钥无效';
 let cloudId=0,cloudEpoch=0,cloudTimer,cloudBusy=false,cloudPending=false;
 const cloudReplies=new Map();
 function cloudCall(action,options={}){
@@ -88,28 +108,49 @@ function cloudMessage(state){
   }else if(state?.cloudState){
     cloudEpoch++;
     cloudState=state.cloudState;
+    cloudState.authFailed=cloudState.needsLogin;
+    cloudRealtime=true;
     cloudConflict=null;
     $('#cloudConflict')?.close();
     clearTimeout(cloudTimer);
-    showCloudStatus(cloudState.enabled?'同步中':cloudState.lastError?'配置读取失败':'未开启',true);
+    showCloudStatus(cloudState.lastError==='InvalidState'?'配置读取失败':
+      cloudState.needsLogin?loginPrompt():cloudState.enabled?'同步中':'未开启',true);
     scheduleCloud(0);
   }else if(state?.cloudUnauthorized){
-    cloudState.authFailed=true;
+    cloudEpoch++;
+    cloudState.authFailed=cloudState.needsLogin=true;
+    if(cloudState.authMode==='account')cloudState.enabled=cloudState.hasToken=false;
     clearTimeout(cloudTimer);
-    showCloudStatus('密钥无效');
+    clearTimeout(cloudPromptTimer);
+    $('#cloudConflict')?.close();
+    showCloudStatus(state.saved===false?'授权已失效，未能保存停用状态':loginPrompt(),true);
+  }else if(typeof state?.cloudRealtime==='boolean'){
+    cloudRealtime=state.cloudRealtime;
+    showCloudStatus(cloudStatus);
+  }else if(state?.cloudChanging){
+    changingProfile=true;
+    cloudEpoch++;
+    clearTimeout(cloudTimer);
+    clearTimeout(desktopTimer);
+    clearTimeout(cloudPromptTimer);
+    undoLog=[];
+    cloudConflict=null;
+    document.body.inert=true;
   }else if(state?.cloudWake)scheduleCloud(0);
   else return false;
   return true;
 }
 function scheduleCloud(ms){
-  if(!cloudState.enabled||cloudState.authFailed||cloudConflict)return;
+  if(changingProfile||!cloudState.enabled||cloudState.needsLogin||cloudState.authFailed||cloudConflict)return;
   clearTimeout(cloudTimer);
   // WebView timers may still be throttled just after restoring the window.
   if(ms===0)void syncCloud();
   else cloudTimer=setTimeout(()=>syncCloud(),ms);
 }
-async function cloudRequest(generation,{body,headers={}}){
-  const response=await cloudCall('plan',{generation,body,match:headers['If-Match'],none:headers['If-None-Match']});
+async function cloudRequest(snapshot,{body,headers={}}){
+  const {generation,profileEpoch,revision}=snapshot;
+  const response=await cloudCall('plan',{generation,profileEpoch,revision,body,match:headers['If-Match'],none:headers['If-None-Match']});
+  if(response.stale){snapshot.stale=true;return {status:0};}
   return {status:response.status,headers:{get:()=>response.rev},text:async()=>response.text};
 }
 async function chooseCloud(snapshot,choice,conflict){
@@ -118,7 +159,7 @@ async function chooseCloud(snapshot,choice,conflict){
   const local=mine?(snapshot.local===''?initial():DesktopSync.parse(snapshot.local)):null;
   // An explicit overwrite applies to exactly the version the user saw.
   // A newer edit on either side must go through conflict detection again.
-  const response=await cloudRequest(snapshot.generation,mine?{
+  const response=await cloudRequest(snapshot,mine?{
     body:JSON.stringify(local),
     headers:conflict.remoteRev?{'If-Match':conflict.remoteRev}:{'If-None-Match':'*'}
   }:{});
@@ -130,7 +171,7 @@ async function chooseCloud(snapshot,choice,conflict){
   return {ok:true,rev,plan:mine?local:DesktopSync.parse(await response.text())};
 }
 async function syncCloud(choice){
-  if(!cloudState.enabled)return;
+  if(changingProfile||cloudState.needsLogin||cloudState.authFailed||!cloudState.enabled)return;
   if(cloudBusy){cloudPending=true;return;}
   clearTimeout(cloudTimer);
   cloudBusy=true;
@@ -143,7 +184,7 @@ async function syncCloud(choice){
     readingSnapshot=false;
     if(epoch!==cloudEpoch||!snapshot)return;
     const {generation,revision,local,baseline,remoteRev}=snapshot;
-    const client=CloudSync.createClient({token:'native',fetchImpl:(_,options)=>cloudRequest(generation,options)});
+    const client=CloudSync.createClient({token:'native',fetchImpl:(_,options)=>cloudRequest(snapshot,options)});
     let result;
     try{
       result=choice?await chooseCloud(snapshot,choice,conflict):await client.sync({
@@ -154,23 +195,24 @@ async function syncCloud(choice){
       result={code:e instanceof SyntaxError?'InvalidResponse':'Incompatible'};
     }
     if(epoch!==cloudEpoch)return;
-    if(!result){cloudPending=true;return;}
+    if(!result||snapshot.stale){cloudPending=true;return;}
+    if([401,403].includes(result.httpStatus))return; // The native host posts cloudUnauthorized.
     const error=result.ok?null:['Conflict','Incompatible','InvalidState'].includes(result.code)?result.code:
-      result.code==='InvalidResponse'?'InvalidState':[401,403].includes(result.httpStatus)?'Unauthorized':result.httpStatus===413?'TooLarge':'Offline';
-    const reply=await cloudCall('finish',{result:{generation,revision,error,rev:result.rev,
+      result.code==='InvalidResponse'?'InvalidState':result.httpStatus===413?'TooLarge':'Offline';
+    const reply=await cloudCall('finish',{result:{generation,profileEpoch:snapshot.profileEpoch,revision,error,rev:result.rev,
       plan:result.ok&&result.rev?JSON.stringify(result.plan):null}});
     if(epoch!==cloudEpoch)return;
     if(!reply.saved){cloudPending=true;return;}
     if(!error){
       cloudState.lastSyncedAt=new Date().toISOString();
-      showCloudStatus(cloudState.authFailed?'密钥无效':'已同步');
+      showCloudStatus(cloudState.authFailed?loginPrompt():'已同步');
       syncDesktop();
     }else if(error==='Conflict'||error==='Incompatible'){
       cloudConflict={code:reply.error,revision:reply.revision,remoteRev:result.remoteRev};
       showCloudStatus(error==='Conflict'?'有冲突需处理':'版本不兼容');
       promptCloudConflict();
     }else{
-      showCloudStatus(({Unauthorized:'密钥无效',TooLarge:'日程超过 2 MiB',InvalidState:result.code==='InvalidResponse'?'日程或服务器响应无效':'同步基准异常'})[error]||'离线待同步');
+      showCloudStatus(({TooLarge:'日程超过 2 MiB',InvalidState:result.code==='InvalidResponse'?'日程或服务器响应无效':'同步基准异常'})[error]||'离线待同步');
       if(error==='Offline')scheduleCloud(10000);
     }
   }catch{
@@ -186,7 +228,7 @@ async function syncCloud(choice){
 function saveState() {
   const el=$('#saveInfo');
   el.classList.toggle('danger',!!saveFailure);
-  el.innerHTML=icon(saveFailure?'TriangleAlert':'CircleCheck',15)+(saveFailure?'未保存 · 查看原因':'已保存在本机');
+  el.innerHTML=icon(saveFailure?'TriangleAlert':'CircleCheck',15)+(readFailed?'读取失败 · 查看原因':saveFailure?'未保存 · 查看原因':'已保存在本机');
   el.title=saveFailure||'设置与数据备份';
 }
 function remember(snapshot,external=false){
@@ -207,7 +249,7 @@ function syncDesktop(){
   let text;
   try {
     text=nativeStore.Read();
-    if(text===lastSaved)return;
+    if(text===lastSaved&&!readFailed)return;
     const next=DesktopSync.parse(text);
     if(quick?.value&&!next.groups.some(g=>g.id===openGroup)){
       desktopTimer=setTimeout(syncDesktop,500);
@@ -220,7 +262,8 @@ function syncDesktop(){
     if(!changed)return;
     data=next;
   }catch(e){
-    if(typeof text==='string'){lastSaved=text;readFailed=true;}
+    if(typeof text==='string')lastSaved=text;
+    readFailed=true;
     saveFailure=e instanceof DesktopSync.Incompatible?e.message:'无法读取更新，已保留窗口中的日程。请检查文件或从备份恢复。';
     saveState();
     return;

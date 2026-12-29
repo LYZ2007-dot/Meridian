@@ -7,41 +7,88 @@ function download(text){
   a.click();setTimeout(()=>URL.revokeObjectURL(a.href),15000);
 }
 const cloudSection=`<section class="data-box" id="cloudSection">
-  <div class="pref"><b>云同步</b><output id="cloudStatus" aria-live="polite"></output></div>
-  <label class="pref">启用云同步<input id="cloudEnabled" class="toggle-switch" type="checkbox"></label>
-  <label class="cloud-entry">服务器地址<input type="url" id="cloudUrl" autocomplete="off" spellcheck="false" placeholder="https://plan.example.com"></label>
-  <label class="cloud-entry">同步密钥<input type="password" id="cloudToken" autocomplete="new-password" maxlength="4096"></label>
-  <p id="cloudHint"></p>
-  <div class="backup"><button id="cloudTest" class="secondary">测试连接</button>
-    <button id="cloudNow" class="secondary">立即同步</button><button id="cloudClear" class="danger">清除密钥</button></div>
+  <div class="pref"><b>账号与云同步</b><output id="cloudStatus" aria-live="polite"></output></div>
+  <p id="cloudNotice" role="status"></p>
+  <div id="accountSummary">
+    <div><strong id="accountName"></strong><p id="accountOrigin"></p></div>
+    <button class="secondary" id="accountUse">使用账号</button>
+  </div>
+  <div id="accountActions" class="auth-links">
+    <button id="accountManage">账号管理</button>
+    <button id="accountExit">退出本机</button>
+    <button id="accountExitAll">退出全部设备</button>
+  </div>
+  <details id="legacyCloud">
+    <summary>使用旧版单人密钥</summary>
+    <label class="cloud-entry">服务器地址<input type="url" id="cloudUrl" autocomplete="off" spellcheck="false" placeholder="https://plan.example.com"></label>
+    <label class="cloud-entry">同步密钥<input type="password" id="cloudToken" autocomplete="new-password" maxlength="4096"></label>
+  </details>
+  <div id="cloudControls">
+    <label class="pref">启用云同步<input id="cloudEnabled" class="toggle-switch" type="checkbox"></label>
+    <p id="cloudHint" role="status"></p>
+    <div class="backup"><button id="cloudTest" class="secondary">测试连接</button>
+      <button id="cloudNow" class="secondary">立即同步</button><button id="cloudClear" class="danger">清除密钥</button></div>
+  </div>
 </section>`;
 function showCloudStatus(status,reset=false){
   cloudStatus=status;
   const out=$('#cloudStatus');
   if(!out)return;
-  const at=cloudState.lastSyncedAt;
-  out.textContent=status==='已同步'&&at?status+' · '+(Date.now()-Date.parse(at)<60000?'刚刚':
+  const {authMode,needsLogin,username,serverUrl,lastError,lastSyncedAt:at,enabled,hasToken}=cloudState;
+  const account=authMode==='account';
+  out.textContent=!cloudRealtime&&enabled&&!needsLogin&&!cloudConflict?'实时连接不可用 · 定时检查':
+    status==='已同步'&&at?status+' · '+(Date.now()-Date.parse(at)<60000?'刚刚':
     new Date(at).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})):status;
-  out.classList.toggle('danger',!!cloudConflict);
-  if(reset){
-    $('#cloudEnabled').checked=cloudState.enabled;
-    $('#cloudUrl').value=cloudState.serverUrl||'';
-    $('#cloudToken').value='';
-    $('#cloudToken').placeholder=cloudState.hasToken?'已保存 · 留空沿用原密钥':'输入服务器密钥';
-    $('#cloudClear').hidden=!cloudState.hasToken&&cloudState.lastError!=='InvalidState';
-    $('#cloudHint').textContent=cloudState.enabled?'修改地址或密钥后点「立即同步」保存。关闭同步会保留密钥。':
+  out.classList.toggle('danger',!!cloudConflict||!!needsLogin);
+  if(!reset)return;
+  const legacy=$('#legacyCloud');
+  legacy.hidden=account;
+  if(hasToken||lastError)legacy.open=true;
+  (account?$('#cloudSection'):legacy).append($('#cloudControls'));
+  $('#accountName').textContent=account?username||'账号配置异常':hasToken?'单人密钥':'本机离线日程';
+  $('#accountOrigin').textContent=account?serverUrl:hasToken?'切换账号后会清除旧密钥':'登录后可选择是否开启同步';
+  $('#accountUse').textContent=account?needsLogin?'重新登录':'切换账号':'使用账号';
+  $('#accountActions').hidden=!account;
+  $('#accountManage').hidden=$('#accountExitAll').hidden=!!needsLogin;
+  $('#cloudEnabled').checked=enabled;
+  $('#cloudEnabled').disabled=account&&needsLogin;
+  $('#cloudUrl').value=account?'':serverUrl||'';
+  $('#cloudToken').value='';
+  $('#cloudToken').placeholder=needsLogin?'请输入新密钥':hasToken&&!account?'已保存 · 留空沿用原密钥':'输入服务器密钥';
+  $('#cloudClear').hidden=account||!hasToken&&lastError!=='InvalidState';
+  $('#cloudTest').hidden=account;
+  $('#cloudNow').hidden=account&&!enabled&&!cloudConflict;
+  $('#cloudNow').textContent=account&&needsLogin&&cloudConflict?'保留本机冲突草稿':
+    !account&&needsLogin?'更新密钥并同步':'立即同步';
+  $('#cloudHint').textContent=account?(needsLogin?'授权已失效，仍可编辑本机副本。请重新登录。':
+    enabled?'关闭同步会保留本机日程和登录状态。':'启用后会同步此账号的日程和外观，离线日程仍单独保留。'):
+    needsLogin?'密钥失效，请输入新密钥并同步。已有冲突会在验证后重新检查。':
+    enabled?'修改地址或密钥后点「立即同步」保存。关闭同步会保留密钥。':
       '填写地址和密钥后开启，同步全部日程和外观设置。密钥由 Windows 加密保存，不随备份导出。';
-  }
 }
+const draftWarning='请先保存编辑、处理冲突或完成快捷输入，再切换档案。';
 function bindCloud(){
   showCloudStatus(cloudStatus,true);
   const enabled=$('#cloudEnabled'),url=$('#cloudUrl'),token=$('#cloudToken'),hint=$('#cloudHint');
   async function apply(action){
+    const account=cloudState.authMode==='account';
     if(action==='configure'&&!enabled.checked){
       hint.textContent='请先开启云同步。';
       return;
     }
-    const options={enabled:enabled.checked,url:url.value.trim(),token:token.value.trim()};
+    const options=account?{enabled:enabled.checked}:{enabled:enabled.checked,url:url.value.trim(),token:token.value.trim()};
+    if(!account&&action==='configure'&&cloudState.needsLogin&&cloudConflict&&!options.token){
+      hint.textContent='请先输入新密钥，再处理同步冲突。';
+      token.focus();
+      return;
+    }
+    if(!account&&action==='configure'&&cloudState.serverUrl&&options.url.replace(/\/$/,'')!==cloudState.serverUrl){
+      if(!canSwitchProfile()||!confirm('更换服务器会清除旧基线，并可能将本机离线日程上传到新地址。确定继续？')){
+        enabled.checked=cloudState.enabled;
+        hint.textContent=canSwitchProfile()?'未更换服务器。':draftWarning;
+        return;
+      }
+    }
     try{
       if(action==='test'){
         hint.textContent='正在验证服务器和密钥…';
@@ -53,24 +100,216 @@ function bindCloud(){
       }
     }catch{
       if(action!=='test')enabled.checked=cloudState.enabled;
-      hint.textContent='请检查 HTTPS 地址和密钥。更换服务器时需重新输入密钥。';
+      hint.textContent=account?'无法更新同步设置，请检查本机副本或重新登录。':'请检查 HTTPS 地址和密钥。更换服务器时需重新输入密钥。';
     }
   }
   enabled.onchange=()=>apply(enabled.checked?'configure':'disable');
   $('#cloudTest').onclick=()=>apply('test');
   $('#cloudNow').onclick=()=>{
-    if(cloudConflict&&!cloudState.authFailed&&!token.value&&url.value===cloudState.serverUrl){
+    if(cloudState.needsLogin&&cloudState.authMode!=='account'){
+      apply('configure');
+    }else if(cloudConflict&&cloudState.needsLogin&&cloudState.authMode==='account'){
+      confirmAction('保留本机草稿？','将保留本机副本和同步基线。重新登录并启用同步后，再核对云端冲突。','保留草稿',()=>{
+        cloudConflict=null;
+        $('#cloudConflict')?.close();
+        showCloudStatus(loginPrompt(),true);
+      });
+    }else if(cloudConflict&&(cloudState.authMode==='account'||!token.value&&url.value===cloudState.serverUrl)){
       if(cloudConflict.code==='Incompatible')syncCloud();
       else promptCloudConflict();
-    }else apply('configure');
+    }else if(cloudState.authMode==='account')scheduleCloud(0);
+    else apply('configure');
   };
   $('#cloudClear').onclick=()=>apply('clear');
   $('#settings').onclose=()=>{token.value='';};
+  url.oninput=()=>{token.value='';};
+  $('#legacyCloud').ontoggle=e=>{if(!e.target.open)token.value='';};
+  for(const [id,page] of [['accountUse','connect'],['accountManage','manage'],['accountExit','logout'],['accountExitAll','logoutAll']]){
+    $('#'+id).onclick=()=>{
+      if(!canSwitchProfile()){$('#cloudNotice').textContent=draftWarning;return;}
+      token.value='';
+      openAccount(page);
+    };
+  }
+}
+const authErrors={
+  invalid_username:'用户名需为 3–32 个汉字、字母或数字，可在中间或末尾使用 _ 和 -。',
+  invalid_email:'请检查邮箱格式。',invalid_credentials:'账号或密码不正确，请重新输入。',
+  invalid_invite:'邀请码不可用，请检查后重试。',invalid_reset:'账号或重置凭证无效，请重新检查。',
+  weak_password:'新密码需为 15–128 个字符，不能只用空格或包含控制字符。',
+  invalid_code:'验证码错误或已过期，请重新输入。',registration_unavailable:'暂时无法注册，请核对用户名和邮箱。',
+  email_disabled:'此服务器未开启邮件验证。',already_verified:'邮箱已经验证。',
+  unauthorized:'授权已失效，请重新登录。',candidate_expired:'登录确认已过期，请重新登录。',
+  invalid_state:'无法切换，请检查本机档案。仅首次登录可复制兼容且不超过 2 MiB 的离线日程。',
+  network_error:'暂时无法连接，仍可编辑本机副本。若刚提交注册或重置，请先尝试登录。',
+  rate_limited:'请求过于频繁，请稍后重试。',invalid_request:'请检查地址和输入内容。'
+};
+function openAccount(start){
+  if($('#accountDialog'))return;
+  const box=document.createElement('dialog');
+  box.id='accountDialog';
+  box.setAttribute('aria-label','Meridian 账号');
+  document.body.append(box);
+  let origin=cloudState.serverUrl||'',emailEnabled=false,busy=false,candidate,page,timer,resendAt=0;
+  const field=(key,label,type='text',more='')=>`<label class="auth-field">${label}
+    <input name="${key}" type="${type}" spellcheck="false" autocomplete="off" required ${more}></label>`;
+  const action=(id,label,kind='')=>`<button type="button" data-auth="${id}" class="${kind}">${label}</button>`;
+  const submit=label=>`<button class="primary" type="submit">${label}</button>`;
+  const code=()=>`<div class="auth-code">${field('code','邮箱验证码','text','inputmode="numeric" maxlength="6" pattern="[0-9]{6}" placeholder="6 位数字"')}
+    ${action('send','发送验证码','secondary')}</div>`;
+  const identifier=field('identifier','用户名或邮箱'),email=field('email','邮箱','email');
+  const password=key=>field(key,key==='currentPassword'?'当前密码':key==='password'&&page==='login'?'密码':'新密码（15–128 个字符）','password');
+  function hint(text){$('#accountHint',box).textContent=text;}
+  function show(next,content,title){
+    clearInterval(timer);
+    page=next;
+    box.innerHTML=titleBar(title)+`<p class="auth-origin"></p><form id="accountForm" autocomplete="off">${content}</form>
+      <p role="status" aria-live="polite" id="accountHint"></p>`;
+    $('.auth-origin',box).textContent=next==='connect'?'仅连接你信任的服务器。':origin;
+    if(next==='saved')$('[data-close]',box).hidden=true;
+    if($('[data-auth=send]',box)){
+      const tick=()=>{
+        const button=$('[data-auth=send]',box),seconds=Math.ceil((resendAt-Date.now())/1000);
+        button.disabled=seconds>0;
+        button.textContent=seconds>0?seconds+' 秒后重发':'发送验证码';
+      };
+      tick();timer=setInterval(tick,500);
+    }
+    box.scrollTop=0;
+    if(!box.open)box.showModal();
+    $('form input,form button',box)?.focus();
+  }
+  function form(next){
+    page=next;
+    switch(next){
+      case 'connect':
+        show(next,field('url','服务器地址','url','placeholder="https://plan.example.com"')+submit('连接服务器'),'使用账号');
+        $('input',box).value=origin;
+        break;
+      case 'login':
+        show(next,identifier+password('password')+submit('登录')+
+          `<div class="auth-links">${action('register','邀请码注册')}${action('forgot','忘记密码')}${action('connect','更换服务器')}</div>`,'登录');
+        break;
+      case 'register':
+        show(next,field('username','用户名')+email+field('inviteCode','邀请码','password')+(emailEnabled?code():'')+
+          password('password')+submit('注册')+action('login','返回登录'),'邀请码注册');
+        break;
+      case 'forgot':
+        return form(emailEnabled?'email':'recovery');
+      case 'email':
+      case 'recovery':
+        show(next,(next==='email'?email+code():identifier+field('recoveryCode','恢复码','password'))+
+          password('newPassword')+submit('重置密码')+
+          `<div class="auth-links">${next==='email'?action('recovery','改用恢复码'):emailEnabled?action('email','改用邮箱验证码'):''}${action('login','返回登录')}</div>`,'找回账号');
+        break;
+      case 'changePassword':
+        show(next,password('currentPassword')+password('newPassword')+'<p>修改后所有设备都需要重新登录，原恢复码仍有效。</p>'+submit('修改密码'),'修改密码');
+        break;
+      case 'verifyEmail':
+        show(next,code()+submit('验证邮箱'),'验证当前账号邮箱');
+        break;
+      case 'logout':
+      case 'logoutAll':
+        show(next,'<p>将返回本机离线日程。此账号的本机副本会保留，重新登录后可继续使用。</p>'+
+          submit(next==='logout'?'退出本机':'退出全部设备'),esc(cloudState.username||'当前账号'));
+        break;
+      case 'activate':
+        show(next,`<p>${candidate.emailVerified?'邮箱已验证。':'邮箱尚未验证。'} 登录后同步默认关闭。</p>
+          <p>已有本机副本会继续使用，新账号从空白开始。</p>${cloudState.hasToken?'<p>继续将替换本机原有授权。</p>':''}
+          ${submit('打开本机副本或空白开始')}${action('copy','复制这台设备的离线日程到此账号','secondary')}
+          <p>仅首次使用此账号时可复制，原日程会保留。</p>`,'登录到 '+esc(candidate.username));
+        break;
+    }
+  }
+  function saved(value){
+    show('saved',`<p>恢复码只显示这一次。请保存在安全的位置，可在无法使用邮箱时找回账号。</p>
+      <code id="recoveryDisplay" tabindex="0"></code><label class="auth-check"><input type="checkbox" required>我已安全保存恢复码</label>
+      ${submit('确认并继续')}`,'保存恢复码');
+    $('#recoveryDisplay',box).textContent=value;
+  }
+  async function request(name,payload={},publicRequest=false){
+    const result=await cloudCall(name,publicRequest?{url:origin,payload}:{payload});
+    if(!result.ok)throw result;
+    return result.data;
+  }
+  async function run(kind){
+    if(busy)return;
+    const data=Object.fromEntries(new FormData($('form',box)));
+    busy=true;
+    box.inert=true;
+    hint('正在处理…');
+    try{
+      if(kind==='send'){
+        const registration=page==='register',verify=page==='verifyEmail';
+        const response=await request(verify?'sendVerifyCode':registration?'sendRegisterCode':'sendResetCode',
+          verify?{}:registration?{email:data.email,inviteCode:data.inviteCode.trim()}:{email:data.email},!verify);
+        resendAt=Date.now()+response.retryAfter*1000;
+        hint(page==='email'?'如该邮箱可用于找回，我们会发送验证码。':'已受理，请查收邮件。验证码 10 分钟内有效。');
+      }else if(page==='connect'){
+        origin=data.url.trim();
+        const health=await request('health',{},true);
+        if(!['account','hybrid'].includes(health.authMode)){hint('此服务器仅支持旧版单人密钥，请返回设置。');return;}
+        emailEnabled=health.emailVerification;
+        form('login');
+      }else if(page==='manage'){
+        const info=await request('me');
+        show('manage',`<p>${info.emailVerified?'邮箱已验证':'邮箱尚未验证'} · 登录有效至 ${esc(info.expiresAt.slice(0,10))}</p>
+          ${info.emailVerified?'':action('verifyEmail','补验邮箱','secondary')}${action('changePassword','修改密码','secondary')}`,esc(info.username));
+      }else if(page==='login'||page==='register'){
+        if(data.inviteCode)data.inviteCode=data.inviteCode.trim();
+        const {recoveryCode,...identity}=await request(page,data,true);
+        candidate=identity;
+        if(recoveryCode)saved(recoveryCode);
+        else form('activate');
+      }else if(page==='email'||page==='recovery'){
+        if(data.recoveryCode)data.recoveryCode=data.recoveryCode.trim();
+        const reply=await request('resetPassword',{method:page,...data},true);
+        saved(reply.recoveryCode);
+      }else if(page==='saved'){
+        $('#recoveryDisplay',box).textContent='';
+        form(candidate?'activate':'login');
+      }else if(!canSwitchProfile())hint(draftWarning);
+      else if(page==='activate'){
+        await request('activateAccount',{candidateId:candidate.candidateId,copyOffline:kind==='copy'});
+        candidate=null;
+      }else{
+        await request(page,data);
+        if(page==='verifyEmail'||page==='changePassword'){
+          box.close();
+          $('#cloudNotice').textContent=page==='verifyEmail'?'邮箱已验证。':'密码已修改，请重新登录。';
+        }
+      }
+    }catch(e){
+      if(kind!=='send')for(const input of $$('input[type=password],input[name=code]',box))input.value='';
+      if(e.retryAfter&&kind==='send')resendAt=Date.now()+e.retryAfter*1000;
+      hint((authErrors[e.error]||'请求失败，请检查网络和服务器设置。')+(e.retryAfter?' 请在 '+e.retryAfter+' 秒后重试。':''));
+    }finally{
+      busy=false;
+      box.inert=false;
+      if(box.open&&!box.contains(document.activeElement))$('form input,form button,[data-close]',box)?.focus();
+    }
+  }
+  box.onsubmit=e=>{e.preventDefault();void run('submit');};
+  box.onclick=e=>{
+    const kind=e.target.closest('[data-auth]')?.dataset.auth;
+    if(!kind||busy)return;
+    if(kind==='send'||kind==='copy')void run(kind);
+    else form(kind);
+  };
+  box.oncancel=e=>{if(busy||page==='saved')e.preventDefault();};
+  box.onclose=()=>{
+    clearInterval(timer);
+    box.replaceChildren();
+    box.remove();
+    if(candidate&&!changingProfile)void request('cancelAccount',{candidateId:candidate.candidateId}).catch(()=>{});
+  };
+  if(start==='manage'){show(start,'','账号管理');void run('me');}
+  else form(start);
 }
 let cloudPromptTimer;
 function promptCloudConflict(){
   clearTimeout(cloudPromptTimer);
-  if(!cloudConflict||$('#cloudConflict')?.open)return;
+  if(!cloudConflict||cloudState.needsLogin||$('#cloudConflict')?.open)return;
   if(drag||editor.open||manager.open||$('#confirmBox').open||$('#quickForm input')?.value){
     cloudPromptTimer=setTimeout(promptCloudConflict,300);
     return;

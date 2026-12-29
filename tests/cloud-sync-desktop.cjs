@@ -17,11 +17,21 @@ async function run(){
   const assetsDir=file('public'),dataDir=file('remote');
   fs.mkdirSync(assetsDir,{recursive:true});
   let app,server,port,streamCount=0,requests=0,puts=0,tickets=0,gets=0,streams=0;
-  let rejectPlan=false;
+  let rejectPlan=false,rejectTicket=false,holdGet=false,releaseGet;
   async function start(onPort=port){
     server=await createServer({token,dataDir,assetsDir});
-    server.prependListener('request',req=>{
-      if(rejectPlan&&req.url==='/api/plan')delete req.headers.authorization;
+    const handle=server.listeners('request');
+    server.removeAllListeners('request');
+    server.on('request',(req,res)=>{
+      if(rejectPlan&&req.url==='/api/plan'||rejectTicket&&req.url==='/api/events')
+        return res.writeHead(401).end(Buffer.alloc(2*1024*1024+1));
+      const respond=()=>{for(const fn of handle)fn.call(server,req,res);};
+      if(holdGet&&req.method==='GET'&&req.url==='/api/plan'){
+        holdGet=false;
+        releaseGet=respond;
+        return;
+      }
+      respond();
     });
     server.on('request',(req,res)=>{
       requests++;
@@ -100,8 +110,19 @@ async function run(){
     await delay(1350);
     assert.equal(tickets,1);
     assert.equal(streamCount,0);
+    holdGet=true;
     signal('retry');
     console.log('PASS damaged state allows explicit connection test and clear, 401 stops reconnects and wakeups until manual retry');
+    await wait('held initial GET',()=>releaseGet);
+    signal('withdraw');
+    await wait('withdrawn');
+    assert.equal(read('plan.json').tasks.length,0);
+    releaseGet();
+    await wait('emptyChecked');
+    assert.equal(puts,0);
+    assert.equal(fs.existsSync(file('remote/plan.json')),false);
+    console.log('PASS desktop cancelled the draft during first GET, delayed 404 sent no stale PUT');
+    signal('restoreDraft');
     await wait('desktop push',()=>streamCount&&puts>=2&&tasks()[0].title==='桌面自动推送'&&read('sync-state.json').remoteRev===remote().rev);
     assert.ok(read('sync-state.json').encryptedToken);
     assert.ok(!JSON.stringify(read('sync-state.json')).includes(token));
@@ -128,7 +149,7 @@ async function run(){
     signal('reauth');
     await wait('resumed');
     await wait('renewed SSE',()=>streams===1);
-    console.log('PASS plan rejection closes active SSE, ignores wakeups and permits manual retry');
+    console.log('PASS oversized 401 closes active SSE, ignores wakeups and permits manual retry');
     signal('minimize');
     await wait('idle SSE suspension',()=>streams===0);
     const beforeRestore=gets;
@@ -174,6 +195,18 @@ async function run(){
     const chosen=read('plan.json');
     await phone(0,'首次绑定冲突');
     signal('rebind');
+    await wait('bindingConflict');
+    await wait('conflicting SSE active',()=>streams===1);
+    rejectTicket=true;
+    server.closeAllConnections();
+    await wait('keyPrompt');
+    const beforeKey=tickets;
+    await delay(1100);
+    assert.equal(tickets,beforeKey);
+    assert.equal(read('sync-state.json').lastError,'Unauthorized');
+    assert.deepEqual(read('plan.json'),chosen);
+    rejectTicket=false;
+    signal('refreshKey');
     await wait('rebound');
     assert.deepEqual(JSON.parse(remote().body),chosen);
     const newer={...chosen,version:2};
@@ -184,7 +217,7 @@ async function run(){
     assert.deepEqual(read('plan.json'),chosen);
     assert.deepEqual(read('sync-base.json'),chosen);
     assert.deepEqual(JSON.parse(remote().body),newer);
-    console.log('PASS connection test, first binding conflict, choose local and incompatible version protection');
+    console.log('PASS conflict followed by SSE 401 requires key repair before resolution, choose local and protect newer versions');
   }finally{
     if(app&&app.exitCode===null){
       await Promise.race([once(app,'exit'),delay(500)]);

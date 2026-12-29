@@ -9,7 +9,7 @@ namespace Shiyu {
   static class SyncTests {
     static void Signal(string name) {File.WriteAllText(Path.Combine(Program.Folder,name),"ok");}
     static async Task Expect(WebView2 web,string code,string message) {
-      for(int i=0;i<120;i++) {
+      for(int i=0;i<180;i++) {
         if(await web.ExecuteScriptAsync(code)=="true")return;
         await Task.Delay(60);
       }
@@ -52,7 +52,15 @@ namespace Shiyu {
       await WaitSignal("retry");
       await Expect(web,"wakes===0","Unauthorized connection woke desktop");
       await web.ExecuteScriptAsync("$('#cloudToken').value='desktop-fixture-key';$('#cloudNow').click()");
-      await Expect(web,"cloudStatus==='已同步' && $('#cloudToken').value==='' && cloudState.hasToken","Failed to bind");
+      await WaitSignal("withdraw");
+      await Expect(web,"cloudBusy && data.tasks.length===1","Missing pending first GET");
+      await web.ExecuteScriptAsync("change(initial())");
+      Signal("withdrawn");
+      await Expect(web,"!cloudBusy && cloudStatus==='已同步' && data.tasks.length===0","Stale draft returned after empty GET");
+      Signal("emptyChecked");
+      await WaitSignal("restoreDraft");
+      await web.ExecuteScriptAsync("undo();scheduleCloud(0)");
+      await Expect(web,"cloudStatus==='已同步' && data.tasks.length===1 && $('#cloudToken').value==='' && cloudState.hasToken","Failed to bind");
       await web.ExecuteScriptAsync("$('#settings').close();updateTask({...data.tasks[0],title:'桌面自动推送'},'')");
       await Expect(web,"$('#inbox').innerText.includes('手机实时更新')","SSE did not refresh DOM");
       Signal("refreshed");
@@ -96,10 +104,197 @@ namespace Shiyu {
       await Expect(web,"$('#cloudHint').textContent.includes('连接成功') && !cloudState.enabled","Connection test failed");
       await web.ExecuteScriptAsync("$('#cloudEnabled').click()");
       await Expect(web,"$('#cloudConflict')?.open && !!$('#cloudLocal')","First binding silently replaced a plan");
+      Signal("bindingConflict");
+      await Expect(web,"cloudState.needsLogin && !!cloudConflict && !$('#cloudConflict') && $('#cloudNow').textContent.includes('更新密钥')","Legacy conflict obscured authorization failure");
+      await web.ExecuteScriptAsync("$('#cloudNow').click()");
+      await Expect(web,"!$('#cloudConflict') && document.activeElement===$('#cloudToken') && $('#cloudHint').textContent.includes('新密钥')","Missing key repair prompt");
+      Signal("keyPrompt");
+      await WaitSignal("refreshKey");
+      await web.ExecuteScriptAsync("$('#cloudToken').value='desktop-fixture-key';$('#cloudNow').click()");
+      await Expect(web,"!cloudState.needsLogin && $('#cloudConflict')?.open && !!$('#cloudLocal')","Conflict was not rechecked after reconfiguration");
       await web.ExecuteScriptAsync("$('#cloudLocal').click()");
       await Expect(web,"cloudStatus==='已同步' && data.tasks.some(t=>t.title==='冲突云端')","Choose local failed");
       Signal("rebound");
       await Expect(web,"cloudConflict?.code==='Incompatible' && $('#cloudConflict')?.open && !$('#cloudLocal') && !$('#cloudRemote')","Unknown version not protected");
+      Signal("passed");
+    }
+    static async Task<WebView2> Reloaded(PlannerWindow window,WebView2 old,string expected){
+      for(int i=0;i<240;i++){
+        var page=window.Page;
+        if(page!=old&&!page.IsDisposed&&page.CoreWebView2!=null&&
+          await page.ExecuteScriptAsync("!!document.querySelector('#cloudNotice')?.textContent && ("+expected+")")=="true"){
+          await Expect(page,"undoLog.length===0 && !saveFailure","Stale undo or failed read");
+          return page;
+        }
+        await Task.Delay(50);
+      }
+      throw new Exception("Profile did not reload: "+expected);
+    }
+    static async Task Login(WebView2 web,string name,int port,bool copy){
+      await web.ExecuteScriptAsync("if(!$('#settings').open)openSettings();$('#accountUse').click();"+
+        "$('#accountForm input').value='http://127.0.0.1:"+port+"';$('#accountForm').requestSubmit()");
+      await Expect(web,"!!$('#accountForm [name=identifier]')","Login form");
+      await web.ExecuteScriptAsync("$('#accountForm [name=identifier]').value='"+name+"';"+
+        "$('#accountForm [name=password]').value='desktop test long password';$('#accountForm').requestSubmit()");
+      await Expect(web,"!!$('[data-auth=copy]')","Candidate missing");
+      if(copy){
+        await web.ExecuteScriptAsync(@"window.confirm=text=>{window.checkedCopy=text.includes('DeskTwo')&&text.includes('1 条事项')&&text.includes('摘要');return false};
+          $('[data-auth=copy]').click()");
+        await Expect(web,"window.checkedCopy&&!$('#accountDialog').inert","Copy summary missing or invalid");
+        await web.ExecuteScriptAsync("window.confirm=()=>true;$('[data-auth=copy]').click()");
+      }else await web.ExecuteScriptAsync("$('#accountForm').requestSubmit()");
+    }
+    internal static async Task Auth(PlannerWindow window){
+      int port=Int32.Parse(Environment.GetCommandLineArgs()[3]);
+      var web=window.Page;
+      var input=new StreamReader(Console.OpenStandardInput(),PlanFiles.Utf8);
+      await web.ExecuteScriptAsync("openSettings()");
+      await Expect(web,"cloudState.authMode==='none' && !cloudState.enabled && data.tasks.length===1","Offline root");
+      Signal("idle");
+      await WaitSignal("register");
+      string invite=await input.ReadLineAsync();
+      if(!System.Text.RegularExpressions.Regex.IsMatch(invite??"",@"\Ami_[a-zA-Z0-9_-]{32}\z"))throw new Exception("Invite fixture unavailable");
+      await web.ExecuteScriptAsync(@"window.leaked=false;chrome.webview.addEventListener('message',e=>{
+        const text=JSON.stringify(e.data);
+        if(/@example|ms_[\w-]{43}|mw_[\w-]{43}|encryptedToken|userId|profileKey|desktop test long password|mi_[\w-]{32}/.test(text))window.leaked=true;
+      });
+      $('#accountUse').click();$('#accountForm input').value='http://127.0.0.1:"+port+"';$('#accountForm').requestSubmit()");
+      await Expect(web,"!!$('[data-auth=register]')","Health did not enable registration");
+      string recovery=await input.ReadLineAsync();
+      if(!System.Text.RegularExpressions.Regex.IsMatch(recovery??"",@"\Amr_[a-zA-Z0-9_-]{32}\z"))throw new Exception("Recovery fixture unavailable");
+      await web.ExecuteScriptAsync(@"$('[data-auth=forgot]').click();
+        $('#accountForm [name=email]').value='missing@example.test';$('[data-auth=send]').click()");
+      await Expect(web,"$('#accountHint')?.textContent.includes('如该邮箱可用于找回')","Reset enumerated emails");
+      await web.ExecuteScriptAsync(@"$('[data-auth=recovery]').click();
+        $('#accountForm [name=identifier]').value='DeskReset';
+        $('#accountForm [name=recoveryCode]').value='"+recovery+@"';
+        $('#accountForm [name=newPassword]').value='updated long password';$('#accountForm').requestSubmit()");
+      await Expect(web,"$('#recoveryDisplay')?.textContent.length===35 && !window.leaked","No replacement recovery code");
+      await web.ExecuteScriptAsync("$('#accountForm input').click();$('#accountForm').requestSubmit()");
+      await Expect(web,"!$('#recoveryDisplay') && !!$('[data-auth=register]')","Reset must not log in");
+      await web.ExecuteScriptAsync(@"$('#accountForm [name=identifier]').value='DeskReset';
+        $('#accountForm [name=password]').value='updated long password';$('#accountForm').requestSubmit()");
+      await Expect(web,"!!$('[data-auth=copy]')","Reset password failed");
+      await web.ExecuteScriptAsync("$('#accountDialog').close()");
+      await Expect(web,"!$('#accountDialog') && !cloudReplies.size","Candidate cancellation failed");
+      await web.ExecuteScriptAsync("$('#accountUse').click();$('#accountForm input').value='http://127.0.0.1:"+port+"';$('#accountForm').requestSubmit()");
+      await Expect(web,"!!$('[data-auth=register]')","No registration after cancellation");
+      await web.ExecuteScriptAsync(@"$('[data-auth=register]').click();
+        $('#accountForm [name=username]').value='DeskOne';
+        $('#accountForm [name=email]').value='one@example.test';
+        $('#accountForm [name=inviteCode]').value='"+invite+"';$('[data-auth=send]').click()");
+      await Expect(web,"$('[data-auth=send]').disabled","No code countdown");
+      Signal("code");
+      string code=await input.ReadLineAsync();
+      if(!System.Text.RegularExpressions.Regex.IsMatch(code??"",@"\A[0-9]{6}\z"))throw new Exception("Missing test code");
+      await web.ExecuteScriptAsync("$('#accountForm [name=code]').value='"+code+"';"+
+        "$('#accountForm [name=password]').value='desktop test long password';$('#accountForm').requestSubmit()");
+      await Expect(web,"$('#recoveryDisplay')?.textContent.length===35 && !window.leaked","Recovery missing or private data leaked");
+      await web.ExecuteScriptAsync("$('#accountForm').requestSubmit()");
+      await Expect(web,"!!$('#recoveryDisplay') && !cloudState.enabled","Skipped recovery acknowledgement");
+      await web.ExecuteScriptAsync("$('#accountForm input').click();$('#accountForm').requestSubmit()");
+      await Expect(web,"!$('#recoveryDisplay') && !document.body.innerText.includes('mr_') && !!$('[data-auth=copy]')","Recovery was retained");
+      await web.ExecuteScriptAsync(@"cloudCall('activateAccount',{payload:{candidateId:'expired',copyOffline:false}})
+        .then(r=>window.expired=r.error==='candidate_expired')");
+      await Expect(web,"window.expired","Foreign candidate accepted");
+      await web.ExecuteScriptAsync(@"cloudCall('login',{url:'http://127.0.0.1:1',payload:{identifier:'bad',password:'bad',extra:true}})
+        .then(r=>window.strict=r.error==='invalid_request')");
+      await Expect(web,"window.strict","Unknown field accepted");
+      Signal("candidate");
+      await WaitSignal("activate");
+      await web.ExecuteScriptAsync("$('#accountForm').requestSubmit()");
+      web=await Reloaded(window,web,"cloudState.username==='DeskOne' && !cloudState.enabled && !data.tasks.length");
+      await web.ExecuteScriptAsync(@"$('#accountManage').click()");
+      await Expect(web,"!!$('[data-auth=changePassword]') && !document.body.innerText.includes('@example.test')","Me leaked email");
+      await web.ExecuteScriptAsync(@"$('#accountDialog').close();
+        (async()=>{
+          const rejected=await cloudCall('sendVerifyCode',{url:'http://127.0.0.1:1',payload:{}});
+          const second=await cloudCall('verifyEmail',{payload:{code:'012345'}});
+          const invalid=await cloudCall('changePassword',{payload:{currentPassword:'incorrect',newPassword:'updated long password'}});
+          window.checkedActions=rejected.error==='already_verified'&&second.error==='already_verified'&&invalid.error==='invalid_credentials';
+        })()");
+      await Expect(web,"window.checkedActions&&!cloudState.needsLogin","Authenticated endpoint or authorization mismatch");
+      await web.ExecuteScriptAsync(@"cloudCall('configure',{enabled:true,token:'bogus',url:'http://127.0.0.1:1'})
+        .then(()=>window.strict=false,()=>window.strict=true)");
+      await Expect(web,"window.strict && !cloudState.enabled","Account configure accepted a replacement origin");
+      await web.ExecuteScriptAsync(@"$('#settings').close(); toggleQuick(data.groups[0].id);
+        $('#quickForm input').value='保留草稿';openSettings();$('#accountExit').click()");
+      await Expect(web,"!$('#accountDialog')&&$('#cloudNotice').textContent===draftWarning&&$('#quickForm input').value==='保留草稿'","Quick draft lost");
+      await web.ExecuteScriptAsync("$('#quickForm input').value='';openGroup=-1;renderSide()");
+      Signal("activated");
+      await WaitSignal("enable");
+      await web.ExecuteScriptAsync("$('#cloudEnabled').click();$('#settings').close()");
+      await Expect(web,"cloudStatus==='已同步'","Account sync failed");
+      Signal("empty");
+      await Expect(web,"$('#inbox').innerText.includes('异端写入')","No WS refresh");
+      Signal("pushed");
+      await WaitSignal("minimize");
+      window.WindowState=System.Windows.Forms.FormWindowState.Minimized;
+      await WaitSignal("restore");
+      window.WindowState=System.Windows.Forms.FormWindowState.Normal;
+      await Expect(web,"$('#inbox').innerText.includes('唤醒补查')","No restore refresh");
+      Signal("resumed");
+      await WaitSignal("failTickets");
+      await Expect(web,"!cloudRealtime","Realtime failures were not surfaced");
+      Signal("fallback");
+      await WaitSignal("revoke");
+      await Expect(web,"cloudState.needsLogin && !cloudState.enabled && data.tasks.length===1","Session revocation did not stop sync");
+      Signal("revoked");
+      await WaitSignal("again");
+      await Login(web,"one@example.test",port,false);
+      web=await Reloaded(window,web,"cloudState.username==='DeskOne' && !cloudState.enabled && data.tasks.length===1");
+      await web.ExecuteScriptAsync("$('#cloudEnabled').click()");
+      await Expect(web,"cloudStatus==='已同步'","Session did not resume");
+      Signal("activeAgain");
+      await WaitSignal("startRead");
+      await web.ExecuteScriptAsync("scheduleCloud(0)");
+      await WaitSignal("switch");
+      await Login(web,"DeskTwo",port,true);
+      web=await Reloaded(window,web,"cloudState.username==='DeskTwo' && !cloudState.enabled && data.tasks[0]?.title==='离线来源'");
+      Signal("copied");
+      await WaitSignal("leave");
+      await web.ExecuteScriptAsync("$('#accountExit').click();$('#accountForm').requestSubmit()");
+      web=await Reloaded(window,web,"cloudState.authMode==='none' && !cloudState.enabled && data.tasks[0]?.title==='离线来源'");
+      Signal("root");
+      await WaitSignal("badTarget");
+      await Login(web,"DeskTwo",port,false);
+      await Expect(web,"$('#accountHint')?.textContent.includes('无法切换') && !$('#accountDialog').inert && !changingProfile && data.tasks[0]?.title==='离线来源'","Invalid target plan activated");
+      Signal("targetRefused");
+      await WaitSignal("back");
+      await web.ExecuteScriptAsync("$('#accountForm').requestSubmit()");
+      web=await Reloaded(window,web,"cloudState.username==='DeskTwo' && !cloudState.enabled && data.tasks[0]?.title==='离线来源'");
+      await web.ExecuteScriptAsync("$('#cloudEnabled').click();$('#settings').close()");
+      await Expect(web,"cloudStatus==='已同步'","Copy not synced");
+      await web.ExecuteScriptAsync("download()");
+      await WaitSignal("export.json");
+      Signal("owned");
+      await Expect(web,"$('#inbox').innerText.includes('MCP在线')","Account watcher not rebound");
+      Signal("online");
+      await Expect(web,"cloudState.needsLogin && !cloudState.enabled && data.tasks.length===2","Logout-all did not revoke WS");
+      Signal("allRevoked");
+      await WaitSignal("renew");
+      await Login(web,"DeskTwo",port,false);
+      web=await Reloaded(window,web,"cloudState.username==='DeskTwo' && !cloudState.enabled && data.tasks.length===2");
+      await web.ExecuteScriptAsync("$('#cloudEnabled').click()");
+      await Expect(web,"cloudState.needsLogin && !cloudState.enabled && !cloudBusy","Oversized WS ticket rejection did not stop sync");
+      Signal("ticketDenied");
+      await WaitSignal("renewAgain");
+      await Login(web,"DeskTwo",port,false);
+      web=await Reloaded(window,web,"cloudState.username==='DeskTwo' && !cloudState.enabled && data.tasks.length===2");
+      Signal("renewed");
+      await WaitSignal("damaged");
+      await web.ExecuteScriptAsync("$('#settings').close();syncDesktop()");
+      await Expect(web,"readFailed && saveFailure && canSwitchProfile() && $('#saveInfo').textContent.includes('读取失败')","Read error trapped active account");
+      await web.ExecuteScriptAsync("openEditor(data.tasks[0]);$('#notes').value='仍在编辑'");
+      await Expect(web,"!canSwitchProfile() && editor.open","Read error bypassed editor protection");
+      await web.ExecuteScriptAsync("editor.close();openSettings();$('#accountExit').click();$('#accountForm').requestSubmit()");
+      web=await Reloaded(window,web,"cloudState.authMode==='none' && !cloudState.enabled && data.tasks[0]?.title==='离线来源'");
+      Signal("escaped");
+      await WaitSignal("recover");
+      await Login(web,"DeskTwo",port,false);
+      web=await Reloaded(window,web,"cloudState.username==='DeskTwo' && !cloudState.enabled && !cloudState.needsLogin && data.tasks.length===2");
+      await web.ExecuteScriptAsync("$('#cloudEnabled').click();$('#settings').close()");
+      await Expect(web,"cloudStatus==='已同步'","Session renewal failed");
       Signal("passed");
     }
     internal static async Task Run(WebView2 web) {
