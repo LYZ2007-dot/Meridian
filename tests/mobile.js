@@ -33,8 +33,18 @@ async function offline(page){
   server.listen(0,'127.0.0.1');
   await once(server,'listening');
   try{
-    await page.goto('http://127.0.0.1:'+server.address().port+'/phone/');
+    const scope='http://127.0.0.1:'+server.address().port+'/phone/';
+    await page.goto(scope+'icon-180.png');
+    await page.evaluate(async scope=>{
+      const old=await caches.open('zhaomu:'+scope+':legacy');
+      await old.put(scope,new Response('outdated'));
+    },scope);
+    await page.goto(scope);
     await page.waitForFunction(()=>navigator.serviceWorker.controller);
+    assert.ok(await page.evaluate(async scope=>{
+      const keys=await caches.keys();
+      return keys.length===1&&keys[0].startsWith('zhaomu:'+scope+':')&&!keys[0].endsWith(':legacy');
+    },scope));
     await page.locator('[data-tab="tasks"]').tap();
     await page.locator('#add').tap();
     await page.locator('#titleField').fill('离线记录');
@@ -83,6 +93,10 @@ async function run(){
   try{
     await open();
     await page.goto(url);
+    await tap('#settings');
+    assert.equal(await $('#useAccount,#cloudEnabled,#cloudToken').count(),0);
+    assert.equal(await page.evaluate(()=>!!Mobile.sync),false);
+    await tap('#sheetCancel');
     await tab('tasks');
     assert.equal(await $('[data-edit]').count(),0);
     for(const g of P.initial().groups)assert.ok((await $('#view').innerText()).includes(g.name));
@@ -433,6 +447,7 @@ async function run(){
     await page.addInitScript(()=>{window.__ZHAOMU_IOS__=true;});
     await page.goto(url);
     await $('#readError').waitFor();
+    assert.equal(await page.evaluate(()=>!!Mobile.sync),false);
     await tab('tasks');
     await tap('#add');
     await fill('titleField','不得存入临时浏览器');
@@ -472,6 +487,8 @@ async function run(){
     await tab('tasks');
     assert.equal(await $(edit(id)).count(),0);
     await tap('#settings');
+    assert.equal(await $('#useAccount,#cloudEnabled,#cloudToken').count(),0);
+    assert.equal(await page.evaluate(()=>!!Mobile.sync),false);
     await tap('[data-action="export"]');
     const [local,plan,exported]=await page.evaluate(k=>[localStorage.getItem(k),
       sessionStorage.getItem('plan'),sessionStorage.getItem('export')],key);

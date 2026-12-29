@@ -222,12 +222,12 @@
     $('#app').inert=true;
     await M.load();
     S.day=P.columnDate();
-    $('#app').inert=false;
     render(true);fit();
     setInterval(tick,15000);
     document.addEventListener('visibilitychange',tick);
     if(!M.native&&!M.missingBridge&&/^https?:$/.test(location.protocol))setupWebApp();
-    M.sync?.start();
+    await M.sync?.start();
+    $('#app').inert=!$('#sheet').hidden;
   }
   start();
 })(Mobile,Planner);
