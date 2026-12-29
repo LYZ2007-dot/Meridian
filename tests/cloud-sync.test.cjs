@@ -141,7 +141,7 @@ async function readEvent(response) {
 test('Node serves the static PWA, protects API routes and rejects invalid or oversized UTF-8 input',async t=>{
   const {request}=await fixture(t);
   let res = await request('/api/health');
-  assert.deepEqual(await res.json(),{ok:true,service:'meridian-sync'});
+  assert.deepEqual(await res.json(),{ok:true,service:'meridian-sync',protocolVersion:2,authMode:'token',emailVerification:false,realtime:'sse'});
   assert.equal(res.headers.get('cache-control'),'no-store');
   assert.match(await (await request('/')).text(),/Meridian test/);
   assert.equal((await request('/plan.json')).status,404);
@@ -352,7 +352,7 @@ test('Worker routes assets and authorized API to a SQLite Durable Object with CA
   }};
   const request = (url,options)=>worker.fetch(new Request('https://plan.example.com'+url,options),env);
   assert.equal(await (await request('/')).text(),'PWA');
-  assert.deepEqual(await (await request('/api/health')).json(),{ok:true,service:'meridian-sync'});
+  assert.deepEqual(await (await request('/api/health')).json(),{ok:true,service:'meridian-sync',protocolVersion:2,authMode:'token',emailVerification:false,realtime:'sse'});
   assert.equal((await request('/api/plan')).status,401);
   for(const suffix of ['short',token+'long'])assert.equal((await request('/api/plan',{headers:{Authorization:`Bearer ${suffix}`}})).status,401);
   assert.deepEqual(comparisons,[[32,32],[32,32]]);
@@ -403,4 +403,122 @@ test('browser globals load without Node and SSE parser handles split lines and b
   assert.deepEqual(retry,[2000]);
   assert.equal(CloudSync.reconnectDelay(2,{random:()=>0.5}),3000);
   assert.equal(CloudSync.reconnectDelay(200,{random:()=>1}),30_000);
+});
+
+test('v2 auth surface uses isolated fixed paths, no ambient credentials, abort forwarding, no token on public posts',async()=>{
+  const calls=[];
+  const baseUrl='https://fixture.invalid';
+  const signal=new AbortController().signal;
+  const session='ms_'+'A'.repeat(43);
+  const user={id:'12345678-1234-4234-8234-123456789abc',username:'Alice',email:'alice@example.test',emailVerified:true};
+  const recoveryCode='mr_'+'a'.repeat(32);
+  const account={user,token:session};
+  const health={ok:true,service:'meridian-sync',protocolVersion:2,authMode:'hybrid',emailVerification:true,realtime:'ws'};
+  const login={identifier:'Alice',password:'test password phrase'};
+  const register={username:user.username,password:login.password,email:user.email,inviteCode:'mi_'+'v'.repeat(32),code:'012345'};
+  const accepted={ok:true,retryAfter:60};
+  const cases=[
+    ['health','health',null,health,200,false],
+    ['login','auth/login',login,account,200,false],
+    ['register','auth/register',register,{...account,recoveryCode},201,false],
+    ['sendRegisterCode','auth/send-register-code',{email:user.email,inviteCode:register.inviteCode},accepted,202,false],
+    ['sendResetCode','auth/send-reset-code',{email:user.email},accepted,202,false],
+    ['resetPassword','auth/reset-password',{method:'recovery',identifier:user.username,recoveryCode,newPassword:login.password},
+      {ok:true,recoveryCode},200,false],
+    ['me','auth/me',null,{user,expiresAt:'2026-12-29T00:00:00.000Z'},200,true],
+    ['verifyEmail','auth/verify-email',{code:'012345'},{user},200,true],
+    ['sendVerifyCode','auth/send-verify-code',{},accepted,202,true],
+    ['changePassword','auth/change-password',{currentPassword:login.password,newPassword:login.password},{ok:true},200,true],
+    ['logout','auth/logout',{},{ok:true},200,true],['logoutAll','auth/logout-all',{},{ok:true},200,true]
+  ];
+  let response;
+  const client=CloudSync.createAuthClient({baseUrl,token:session,fetchImpl:async(url,options)=>{
+    calls.push([url,options]);return response;
+  }});
+  for(const [name,endpoint,payload,value,status,privateCall] of cases){
+    response=Response.json(value,{status});
+    const args=payload&&Object.keys(payload).length?[payload,{signal}]:[{signal}];
+    assert.deepEqual(await client[name](...args),value);
+    const [url,opts]=calls.at(-1);
+    assert.equal(url,baseUrl+'/api/'+endpoint);
+    assert.equal(opts.method,payload?'POST':'GET');
+    assert.equal(opts.credentials,'omit');
+    assert.equal(opts.redirect,'error');
+    assert.equal(opts.cache,'no-store');
+    assert.equal(opts.signal,signal);
+    assert.equal(!!opts.headers.Authorization,privateCall);
+    if(payload)assert.deepEqual(JSON.parse(opts.body),payload);
+  }
+  assert.equal(calls.length,cases.length);
+});
+
+test('strict health v1 recognition and sanitized errors without network body, credentials or retries',async()=>{
+  const baseUrl='https://fixture.invalid';
+  const v1={ok:true,service:'meridian-sync'};
+  const health=value=>CloudSync.createAuthClient({baseUrl,fetchImpl:async()=>Response.json(value)}).health();
+  assert.deepEqual(await health(v1),v1);
+  for(const value of [{...v1,protocolVersion:2},{...v1,authMode:'token'},null,{...v1,extra:123}])
+    await assert.rejects(health(value),{code:'invalid_response',httpStatus:200,retryAfter:null});
+  for(const url of ['http://example.test','https://name:pwd@fixture.invalid','https://fixture.invalid/foo','https://fixture.invalid?x=1'])
+    assert.throws(()=>CloudSync.createAuthClient({baseUrl:url}),{code:'invalid_request'});
+  const make=fetchImpl=>CloudSync.createAuthClient({baseUrl,fetchImpl});
+  await assert.rejects(make().me(),{code:'missing_token',httpStatus:0,retryAfter:null});
+  let count=0;
+  const rejected=make(async()=>{count++;return Response.json({error:'rate_limited'},{status:429,headers:{'Retry-After':'17'}});});
+  await assert.rejects(rejected.register({}),{code:'rate_limited',httpStatus:429,retryAfter:17});
+  assert.equal(count,1);
+  await assert.rejects(make(async()=>Response.json({error:'private server detail'},{status:502})).health(),
+    {code:'invalid_response',httpStatus:502,message:'invalid_response'});
+  await assert.rejects(make(async()=>{throw Error('private network detail');}).health(),{code:'network_error',httpStatus:0,message:'network_error'});
+  await assert.rejects(make(async()=>{throw Error();}).health({signal:AbortSignal.abort()}),{code:'aborted'});
+});
+
+test('WebSocket URL validates one-use ticket format and only application protocol messages are parsed',async()=>{
+  const ticket='mw_'+'A'.repeat(43);
+  const make=(value,baseUrl='https://fixture.invalid')=>CloudSync.createClient({baseUrl,token,fetchImpl:async(url,init)=>{
+    assert.equal(url,baseUrl+'/api/ws-ticket');
+    assert.equal(init.method,'POST');
+    assert.equal(init.body,'{}');
+    assert.ok(init.headers.Authorization==='Bearer '+token);
+    return Response.json(value);
+  }}).webSocketUrl();
+  for(const [base,transport] of [['https://fixture.invalid','wss'],['http://127.0.0.1:8080','ws']]){
+    const url=new URL(await make({ticket,expiresIn:30},base));
+    assert.equal(url.protocol,transport+':');
+    assert.equal(url.pathname,'/api/ws');
+    assert.ok(!url.href.includes(token)&&url.searchParams.get('ticket')===ticket);
+  }
+  for(const invalid of [{ticket,expiresIn:31},{ticket:'mw_bad',expiresIn:30},{ticket:ticket.slice(0,-1)+'B',expiresIn:30}])
+    await assert.rejects(make(invalid),{code:'invalid_response'});
+  const event={type:'plan_updated',rev:'"12345678-1234-4234-8234-123456789abc:1"',updatedAt:'2026-12-29T00:00:00.000Z'};
+  assert.deepEqual(CloudSync.parseSocketMessage('pong'),{type:'pong'});
+  assert.deepEqual(CloudSync.parseSocketMessage(JSON.stringify(event)),event);
+  for(const v of [null,Buffer.from('pong'),'ping','{',' '.repeat(8193)+JSON.stringify(event),
+    JSON.stringify({...event,rev:'W/"rev"'}),JSON.stringify({...event,body:'hidden'}),JSON.stringify({...event,updatedAt:'2026-02-30T00:00:00.000Z'})])
+    assert.equal(CloudSync.parseSocketMessage(v),null);
+});
+
+test('commit reauthorization runs in CAS order and failed notifications do not undo persisted writes',async()=>{
+  const {createPlanService}=await import('../sync-server/src/protocol.js');
+  let plan,notices=0;
+  const pending=Promise.withResolvers(),entered=Promise.withResolvers();
+  const service=createPlanService({
+    read:()=>plan,write:p=>{plan=p;},
+    authorizeCommit:async p=>{
+      if(p.id===1){entered.resolve();await pending.promise;return new Response(null,{status:401});}
+    },
+    notify:()=>{notices++;throw Error('transient');}
+  });
+  const update=id=>service.fetch(new Request('https://fixture.invalid/api/plan',{
+    method:'PUT',headers:{'If-None-Match':'*'},body:JSON.stringify({version:1,tasks:[],id})
+  }),{id});
+  const denied=update(1);
+  await entered.promise;
+  const allowed=update(2);
+  pending.resolve();
+  assert.equal((await denied).status,401);
+  assert.equal((await allowed).status,200);
+  assert.equal(JSON.parse(plan.body).id,2);
+  assert.equal((await update(3)).status,409);
+  assert.equal(notices,1);
 });

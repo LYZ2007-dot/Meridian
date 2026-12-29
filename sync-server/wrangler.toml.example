@@ -19,3 +19,26 @@ class_name = "PlanSync"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["PlanSync"]
+
+# Account deployment. For token-only omit everything below and set SYNC_TOKEN.
+[vars]
+AUTH_MODE = "account"
+PUBLIC_ORIGIN = "https://plan.example.com"
+REQUIRE_EMAIL = "false"
+PLAN_MAINTENANCE = "false"
+# LEGACY_ACCESS = "readonly"
+# MAIL_FROM = "Meridian <noreply@example.com>"
+
+[[d1_databases]]
+binding = "AUTH_DB"
+database_name = "meridian-auth"
+database_id = "<站长实际 ID>"
+migrations_dir = "migrations"
+
+[[durable_objects.bindings]]
+name = "AUTH_KDF"
+class_name = "AuthKdf"
+
+[[migrations]]
+tag = "v2-auth-kdf"
+new_sqlite_classes = ["AuthKdf"]

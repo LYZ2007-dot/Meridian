@@ -6,6 +6,119 @@ const CloudSync = ((desktop,model)=>{
   const normalize=plan=>desktop.parse(JSON.stringify(plan));
   const failure=(code,message,context)=>({ok:false,code,message,...context});
 
+
+  const apiErrors=new Set((
+    'invalid_json invalid_request invalid_username invalid_email weak_password invalid_code invalid_reset '+
+    'invalid_plan invalid_precondition invalid_upgrade unauthorized invalid_credentials invalid_ticket '+
+    'invalid_invite forbidden_origin legacy_read_only realtime_forbidden admin_forbidden not_found empty '+
+    'method_not_allowed registration_unavailable email_disabled already_verified bootstrap_unavailable '+
+    'state_changed payload_too_large unsupported_media_type upgrade_required precondition_required '+
+    'rate_limited internal_error unavailable too_many_streams'
+  ).split(' '));
+  function apiFailure(code,httpStatus=0,retryAfter=null){
+    return Object.assign(new Error(code),{code,httpStatus,retryAfter});
+  }
+  function origin(baseUrl){
+    try{
+      const value=baseUrl||globalThis.location?.origin;
+      const url=new URL(value);
+      if(value===url.origin||value===url.origin+'/'){
+        if(url.protocol==='https:'||url.protocol==='http:'&&['localhost','127.0.0.1','[::1]'].includes(url.hostname))
+          return url.origin;
+      }
+    }catch{/* Do not include an invalid endpoint in an error. */}
+    throw apiFailure('invalid_request');
+  }
+  const exact=(object,...keys)=>object&&typeof object==='object'&&!Array.isArray(object)&&
+    Object.keys(object).length===keys.length&&keys.every(k=>Object.prototype.hasOwnProperty.call(object,k));
+  const iso=value=>typeof value==='string'&&/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(value)&&
+    Number.isFinite(Date.parse(value))&&new Date(value).toISOString()===value;
+  function validAddress(value){
+    if(typeof value!=='string'||value.length>254)return false;
+    const [local,domain,...extra]=value.split('@');
+    return !extra.length&&/^[a-z0-9._%+-]{1,64}$/.test(local)&&!/^\.|\.\.|\.$/.test(local)&&
+      domain?.includes('.')&&domain.split('.').every(part=>/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(part));
+  }
+  const validUser=u=>exact(u,'id','username','email','emailVerified')&&typeof u.id==='string'&&
+    /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(u.id)&&
+    typeof u.username==='string'&&/^[A-Za-z0-9一-鿿][A-Za-z0-9一-鿿_-]{2,31}$/.test(u.username)&&
+    validAddress(u.email)&&typeof u.emailVerified==='boolean';
+  const recovery=value=>typeof value==='string'&&/^mr_[\w-]{32}$/.test(value);
+  function validResponse(path,v){
+    if(!v||typeof v!=='object')return false;
+    switch(path){
+      case 'health':
+        return v.ok===true&&v.service==='meridian-sync'&&(exact(v,'ok','service')||
+          exact(v,'ok','service','protocolVersion','authMode','emailVerification','realtime')&&v.protocolVersion===2&&
+          typeof v.emailVerification==='boolean'&&(v.authMode==='token'?v.realtime==='sse'&&!v.emailVerification:
+            ['account','hybrid'].includes(v.authMode)&&v.realtime==='ws'));
+      case 'ws-ticket':return exact(v,'ticket','expiresIn')&&v.expiresIn===30&&typeof v.ticket==='string'&&/^mw_[\w-]{42}[AEIMQUYcgkosw048]$/.test(v.ticket);
+      case 'login':
+      case 'register':return (path==='login'?exact(v,'user','token'):exact(v,'user','token','recoveryCode')&&recovery(v.recoveryCode))&&
+        validUser(v.user)&&typeof v.token==='string'&&/^ms_[\w-]{42}[AEIMQUYcgkosw048]$/.test(v.token);
+      case 'me':return exact(v,'user','expiresAt')&&validUser(v.user)&&iso(v.expiresAt);
+      case 'verify-email':return exact(v,'user')&&validUser(v.user)&&v.user.emailVerified;
+      case 'reset-password':return exact(v,'ok','recoveryCode')&&v.ok===true&&recovery(v.recoveryCode);
+      default:return path.startsWith('send-')?exact(v,'ok','retryAfter')&&v.ok===true&&v.retryAfter===60:
+        exact(v,'ok')&&v.ok===true;
+    }
+  }
+  function authRequest(root,fetchImpl,token){
+    return async(path,body,{signal}={})=>{
+      const authorized=['me','logout','logout-all','change-password','send-verify-code','verify-email','ws-ticket'].includes(path);
+      if(authorized&&(!token||typeof token!=='string'))throw apiFailure('missing_token');
+      const endpoint=path==='health'||path==='ws-ticket'?path:'auth/'+path;
+      const get=path==='health'||path==='me';
+      const headers=authorized?{Authorization:'Bearer '+token}:{};
+      let response;
+      try{
+        if(!get)headers['Content-Type']='application/json';
+        response=await fetchImpl(root+'/api/'+endpoint,{
+          method:get?'GET':'POST',headers,signal,cache:'no-store',credentials:'omit',redirect:'error',
+          ...(get?{}:{body:JSON.stringify(body)})
+        });
+      }catch(e){throw apiFailure(signal?.aborted||e?.name==='AbortError'?'aborted':'network_error');}
+      const status=response?.status??0;
+      const header=response?.headers?.get?.('Retry-After');
+      const retry=/^\d+$/.test(header)&&Number.isSafeInteger(Number(header))?Number(header):null;
+      let value;
+      try{value=await response.json();}
+      catch(e){throw apiFailure(signal?.aborted||e?.name==='AbortError'?'aborted':'invalid_response',status,retry);}
+      if(status>=400&&exact(value,'error')&&apiErrors.has(value.error))throw apiFailure(value.error,status,retry);
+      const expected=path==='register'?201:path.startsWith('send-')?202:200;
+      if(status!==expected||!validResponse(path,value))throw apiFailure('invalid_response',status,retry);
+      return value;
+    };
+  }
+  function createAuthClient({baseUrl,fetchImpl=globalThis.fetch,token}={}){
+    const request=authRequest(origin(baseUrl),fetchImpl,token);
+    return {
+      health:options=>request('health',null,options),
+      sendRegisterCode:(body,options)=>request('send-register-code',body,options),
+      register:(body,options)=>request('register',body,options),
+      login:(body,options)=>request('login',body,options),
+      me:options=>request('me',null,options),
+      logout:options=>request('logout',{},options),
+      logoutAll:options=>request('logout-all',{},options),
+      changePassword:(body,options)=>request('change-password',body,options),
+      sendResetCode:(body,options)=>request('send-reset-code',body,options),
+      resetPassword:(body,options)=>request('reset-password',body,options),
+      sendVerifyCode:options=>request('send-verify-code',{},options),
+      verifyEmail:(body,options)=>request('verify-email',body,options)
+    };
+  }
+  function parseSocketMessage(text){
+    if(text==='pong')return {type:'pong'};
+    if(typeof text!=='string'||text.length>8192||new TextEncoder().encode(text).length>8192)return null;
+    try{
+      const value=JSON.parse(text);
+      if(exact(value,'type','rev','updatedAt')&&value.type==='plan_updated'&&typeof value.rev==='string'&&
+        /^"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:[1-9]\d*"$/.test(value.rev)&&
+        iso(value.updatedAt))return value;
+    }catch{/* Ignore non-protocol messages. */}
+    return null;
+  }
+
   function createClient({baseUrl='',token,fetchImpl=globalThis.fetch}={}){
     if(typeof token!=='string'||!token)throw new TypeError('A sync token is required.');
     const root=baseUrl.replace(/\/$/,'');
@@ -96,7 +209,12 @@ const CloudSync = ((desktop,model)=>{
       if(typeof ticket!=='string'||!ticket)throw new Error('The sync server omitted the SSE ticket.');
       return `${root}/api/events?ticket=${encodeURIComponent(ticket)}`;
     }
-    return {sync,openEvents,eventSourceUrl};
+    async function webSocketUrl(options){
+      const base=origin(baseUrl);
+      const {ticket}=await authRequest(base,fetchImpl,token)('ws-ticket',{},options);
+      return base.replace(/^http/,'ws')+'/api/ws?ticket='+encodeURIComponent(ticket);
+    }
+    return {sync,openEvents,eventSourceUrl,webSocketUrl};
   }
 
   // Feed decoded UTF-8 chunks. Handle comments, split CRLF and multiline data.
@@ -132,7 +250,7 @@ const CloudSync = ((desktop,model)=>{
     const ceiling=Math.min(maxMs,initialMs*2**Math.max(0,attempt));
     return Math.round(ceiling*(0.5+0.5*random()));
   }
-  return {createClient,createEventParser,reconnectDelay};
+  return {createClient,createAuthClient,parseSocketMessage,createEventParser,reconnectDelay};
 })(typeof module==='object'?require('./desktop-sync'):DesktopSync,
    typeof module==='object'?require('./model'):Planner);
 if(typeof module==='object')module.exports=CloudSync;
