@@ -11,7 +11,6 @@ using System.Linq;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Collections.Generic;
-using System.Text.RegularExpressions;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using Microsoft.Web.WebView2.Core;
@@ -141,6 +140,8 @@ namespace Shiyu {
       public string url {get;set;}
       public string token {get;set;}
       public string generation {get;set;}
+      public string profileEpoch {get;set;}
+      public string revision {get;set;}
       public string match {get;set;}
       public string none {get;set;}
       public string body {get;set;}
@@ -209,7 +210,7 @@ namespace Shiyu {
           return new {saved,error=saved?cmd.result.error:null,revision=cmd.result.revision};
         }
         case "test":
-          if(files.Account||Regex.IsMatch(cmd.token??"",PlanFiles.ReservedKey))throw new InvalidDataException();
+          if(files.Account)throw new InvalidDataException();
           var url=PlanFiles.Endpoint(cmd.url);
           string token=cmd.token;
           if(String.IsNullOrEmpty(token)){
@@ -217,22 +218,27 @@ namespace Shiyu {
             if(credentials.serverUrl!=url)throw new InvalidDataException();
             token=credentials.Secret();
           }
+          PlanFiles.CheckLegacyKey(token);
           using(var req=Request(url,"plan",token))
-          using(var response=await http.SendAsync(req,session.Token))return (int)response.StatusCode;
+          using(var response=await http.SendAsync(req,HttpCompletionOption.ResponseHeadersRead,session.Token))
+            return (int)response.StatusCode;
         case "plan":
           var stop=session.Token;
           var state=files.State();
-          if(!state.enabled||state.needsLogin||authFailed||cmd.generation!=state.generation)throw new InvalidOperationException();
+          if(!state.enabled||state.needsLogin||authFailed||cmd.profileEpoch!=files.Epoch||cmd.generation!=state.generation)
+            return new {stale=true};
           if(cmd.body!=null&&PlanFiles.Utf8.GetByteCount(cmd.body)>PlanFiles.MaxSyncBytes)return new {status=413};
           using(var req=Request(state.serverUrl,"plan",state.Secret(),cmd.body)){
             if(cmd.match!=null)req.Headers.IfMatch.Add(EntityTagHeaderValue.Parse(cmd.match));
             if(cmd.none!=null)req.Headers.IfNoneMatch.Add(cmd.none=="*"?EntityTagHeaderValue.Any:EntityTagHeaderValue.Parse(cmd.none));
-            using(var response=await http.SendAsync(req,stop)){
+            if(cmd.body!=null&&!files.CanUpload(cmd.profileEpoch,cmd.generation,cmd.revision,false))
+              return new {stale=true};
+            using(var timeout=SyncHttp.Deadline(http,stop))
+            using(var response=await http.SendAsync(req,HttpCompletionOption.ResponseHeadersRead,timeout.Token)){
               stop.ThrowIfCancellationRequested();
-              if(Rejected(response,stop))return new {status=(int)response.StatusCode};
+              if(Rejected(response,stop,state))return new {status=(int)response.StatusCode};
               int status=(int)response.StatusCode;
-              string text=status==200&&cmd.body==null||status==409?
-                PlanFiles.Utf8.GetString(await response.Content.ReadAsByteArrayAsync()):"";
+              string text=status==200&&cmd.body==null||status==409?await SyncHttp.Read(response,timeout.Token):"";
               stop.ThrowIfCancellationRequested();
               if(authFailed||files.State().generation!=cmd.generation)throw new InvalidOperationException();
               return new {status,rev=response.Headers.ETag==null?null:response.Headers.ETag.ToString(),text};
@@ -274,19 +280,20 @@ namespace Shiyu {
     }
     sealed class Ticket {public string ticket {get;set;}}
     sealed class Update {public string rev {get;set;}}
-    bool Rejected(HttpResponseMessage response,CancellationToken stop){
+    bool Rejected(HttpResponseMessage response,CancellationToken stop,PlanFiles.SyncState source){
       if(stop.IsCancellationRequested)return true;
       if(response.StatusCode!=HttpStatusCode.Unauthorized&&response.StatusCode!=HttpStatusCode.Forbidden)return false;
-      Unauthorized();
+      Unauthorized(source);
       return true;
     }
-    void Unauthorized(){
-      if(retired||authFailed)return;
+    void Unauthorized(PlanFiles.SyncState source){
+      if(retired||authFailed||configuration==null||configuration.encryptedToken!=source.encryptedToken)return;
       authFailed=true;
       StopEvents();
-      try{files.Reject(files.Epoch,null,configuration.encryptedToken);}
+      bool saved=false;
+      try{saved=files.Reject(files.Epoch,source.encryptedToken);}
       catch{/* Stop locally even if the state cannot be replaced. */}
-      post(new {cloudUnauthorized=true});
+      post(new {cloudUnauthorized=true,saved});
     }
     async void Listen(PlanFiles.SyncState state,CancellationToken stop){
       int delay=1000;
@@ -296,10 +303,11 @@ namespace Shiyu {
           string ticket;
           using(var issue=Request(state.serverUrl,"events",state.Secret())){
             issue.Headers.Accept.ParseAdd("application/json");
-            using(var res=await http.SendAsync(issue,stop)){
-              if(Rejected(res,stop))return;
+            using(var timeout=SyncHttp.Deadline(http,stop))
+            using(var res=await http.SendAsync(issue,HttpCompletionOption.ResponseHeadersRead,timeout.Token)){
+              if(Rejected(res,stop,state))return;
               res.EnsureSuccessStatusCode();
-              ticket=PlanFiles.Json().Deserialize<Ticket>(await res.Content.ReadAsStringAsync()).ticket;
+              ticket=PlanFiles.Json().Deserialize<Ticket>(await SyncHttp.Read(res,timeout.Token,16384)).ticket;
               if(String.IsNullOrEmpty(ticket))throw new InvalidDataException();
             }
           }
@@ -308,7 +316,7 @@ namespace Shiyu {
             using(var res=await http.SendAsync(req,HttpCompletionOption.ResponseHeadersRead,stop))
             using(var watchdog=CancellationTokenSource.CreateLinkedTokenSource(stop))
             using(watchdog.Token.Register(res.Dispose)){
-              if(Rejected(res,stop))return;
+              if(Rejected(res,stop,state))return;
               res.EnsureSuccessStatusCode();
               if(res.Content.Headers.ContentType.MediaType!="text/event-stream")throw new InvalidDataException();
               using(var reader=new StreamReader(await res.Content.ReadAsStreamAsync(),PlanFiles.Utf8)){

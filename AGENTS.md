@@ -28,5 +28,7 @@ Meridian（原名「朝暮」）帮助用户随手记下容易忘的事，再自
 - Windows 云同步默认关闭。不要放松 WebView CSP。桌面通过 C# HttpClient 与固定认证桥联网，账号用一次性票据和 ClientWebSocket，旧密钥保留 SSE，复用 `src/cloud-sync.js` 处理条件请求和三方合并。MCP 共 19 个工具，`get_sync_status` 只读本机状态，账号只展示用户名，禁止提供登录、发信、管理或取凭据的工具。桌面运行时由桌面负责联网，关闭时 MCP 才由 Node 调用 PlanWriter 的固定日程请求同步。保持 `sync-state.json`（DPAPI 加密密钥）和 `sync-base.json` 与计划和备份隔离，禁止输出凭据和管道内容。写回时检查计划摘要及配置版本，冲突保留草稿。运行 `.\build.ps1 -Verify` 后用 `node tests/cloud-sync-desktop.cjs`、`node tests/auth-desktop.cjs`、`node tests/mcp-desktop.cjs` 和 `node --test tests/*.test.*` 验证，测试仅使用隔离目录及回环服务。
 - 登录和启用同步分开。根 `plan.lock` 保护 `active-profile.json`、离线根和 `profiles/<profileKey>` 中各自的计划、上一版、撤销日志、基线及 DPAPI 配置。账号熵同时绑定服务器源和用户 ID。损坏指针须保护读取。切换后更换 `profileEpoch`，重建 WebView 和文件监听，拒绝旧提交、响应、删除预览和撤销，不能沿用上一档案的 revision。401/403 停止自动联网并保留本机副本。仅首次登录且明确二次确认时允许从离线根复制兼容且不超过 2 MiB 的日程。严禁旧版客户端同时编辑。
 - 桌面与 MCP 读取计划统一用 `PlanFiles.ReadLocked()`，已持有 `plan.lock` 的提交和同步代码只调用内部 `Read()`，避免重入。开启云同步后，MCP 保存前和 PlanWriter 上传前均按整份 UTF-8 JSON 检查 2 MiB 上限。离线且未启用同步时沿用本地容量限制。
+- 同步快照的 `profileEpoch`、`generation` 和原始本机 `revision` 必须传至每次 PUT（含 409 重试），发送前在根锁内复核，联网时释放锁。MCP 同步前后均重读档案上下文，即便同步禁用或刚同步过。首次建档在同级目录暂存后整体改名。切换前用 `DesktopSync.parse` 校验已有目标计划，在锁内复核原文。指针有效且明确退出本机时才可隔离损坏的账号配置。
+- 旧密钥在输入和解密后均拒绝 `ms_` 前缀。HTTP 先判状态，按总时限和字节上限读取需要的正文。Framework WebSocket 在实际握手请求上关闭重定向。同步的 401/403 由原生传输按档案代次与请求所用密文调用 `Reject`，不依赖会被并发 `Finish` 更新的 `generation`。
 
 若用户改变长期使用规则，随改动更新相关说明和测试。保留与本次请求无关的已有修改。

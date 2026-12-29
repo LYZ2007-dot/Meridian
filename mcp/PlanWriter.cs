@@ -18,6 +18,7 @@ namespace Shiyu {
     sealed class PlanRequest {
       public string profileEpoch {get;set;}
       public string generation {get;set;}
+      public string revision {get;set;}
       public string body {get;set;}
       public string match {get;set;}
       public string none {get;set;}
@@ -46,7 +47,8 @@ namespace Shiyu {
     }
     static object Request(PlanFiles files,PlanRequest input) {
       var state=files.State();
-      if(files.DesktopRunning()||!state.enabled||state.needsLogin||files.Epoch!=(input.profileEpoch??PlanFiles.InitialEpoch)||state.generation!=input.generation)throw new InvalidOperationException();
+      if(files.DesktopRunning()||!state.enabled||state.needsLogin||files.Epoch!=input.profileEpoch||
+         state.generation!=input.generation)throw new InvalidOperationException();
       if(input.body!=null&&PlanFiles.Utf8.GetByteCount(input.body)>PlanFiles.MaxSyncBytes)
         return new {status=413,rev=(string)null,text=""};
       var uri=new Uri(state.serverUrl+"/api/plan");
@@ -64,16 +66,21 @@ namespace Shiyu {
         if(input.body!=null)req.Content=new StringContent(input.body,PlanFiles.Utf8,"application/json");
         if(input.match!=null)req.Headers.IfMatch.Add(EntityTagHeaderValue.Parse(input.match));
         if(input.none!=null)req.Headers.IfNoneMatch.Add(input.none=="*"?EntityTagHeaderValue.Any:EntityTagHeaderValue.Parse(input.none));
-        using(var res=client.SendAsync(req).GetAwaiter().GetResult()){
+        if(input.body!=null&&!files.CanUpload(input.profileEpoch,input.generation,input.revision,true))
+          return new {stale=true};
+        using(var timeout=SyncHttp.Deadline(client,CancellationToken.None))
+        using(var res=client.SendAsync(req,HttpCompletionOption.ResponseHeadersRead,timeout.Token).GetAwaiter().GetResult()){
           int status=(int)res.StatusCode;
           if(status==401||status==403){
-            files.Reject(files.Epoch,input.generation,state.encryptedToken);
+            try{
+              if(!files.Reject(input.profileEpoch,state.encryptedToken))return new {stale=true};
+            }catch{return new {invalidState=true};}
             return new {status};
           }
+          string text=status==200&&input.body==null||status==409?
+            SyncHttp.Read(res,timeout.Token).GetAwaiter().GetResult():"";
           if(files.DesktopRunning()||files.State().generation!=input.generation)throw new InvalidOperationException();
-          return new {status,rev=res.Headers.ETag==null?null:res.Headers.ETag.ToString(),
-            text=status==200&&input.body==null||status==409?
-              PlanFiles.Utf8.GetString(res.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult()):""};
+          return new {status,rev=res.Headers.ETag==null?null:res.Headers.ETag.ToString(),text};
         }
       }
     }
@@ -122,7 +129,7 @@ namespace Shiyu {
             result=files.Snapshot(true);
           }else if(cmd=="--sync-request"&&GetFileType(GetStdHandle(-11))==Pipe&&GetFileType(GetStdHandle(-10))==Pipe){
             string json=PipeInput();
-            Fields(json,"generation","profileEpoch","body","match","none");
+            Fields(json,"generation","profileEpoch","revision","body","match","none");
             result=Request(files,PlanFiles.Json().Deserialize<PlanRequest>(json));
           }else if(cmd=="--sync-finish"){
             result=files.Finish(PlanFiles.Json().Deserialize<PlanFiles.SyncResult>(PipeInput()),true);

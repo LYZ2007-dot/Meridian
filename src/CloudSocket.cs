@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Net;
+using System.Net.Http;
 using System.Net.WebSockets;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -10,6 +11,19 @@ using Map=System.Collections.Generic.Dictionary<string,object>;
 
 namespace Shiyu {
   internal sealed partial class CloudHost {
+    // Framework ClientWebSocket calls WebRequest.Create on the ws(s) URI.
+    // Use the more specific prefixes for this app's handshakes. CreateDefault
+    // consults only the scheme, retaining the Framework's WebSocket upgrade
+    // implementation. Disable redirects on the actual request before it runs.
+    sealed class SocketRequests:IWebRequestCreate {
+      internal static readonly bool Installed=WebRequest.RegisterPrefix("ws://",new SocketRequests())&&
+        WebRequest.RegisterPrefix("wss://",new SocketRequests());
+      public WebRequest Create(Uri uri){
+        var request=(HttpWebRequest)WebRequest.CreateDefault(uri);
+        request.AllowAutoRedirect=false;
+        return request;
+      }
+    }
     // Resolve routing for the HTTPS origin only. PAC must never receive the
     // one-use ticket. Refuse a change of destination, including on redirects.
     sealed class OriginProxy:IWebProxy {
@@ -70,13 +84,15 @@ namespace Shiyu {
       }catch{return false;}
     }
     async Task SocketOnce(PlanFiles.SyncState config,CancellationToken stop,Attempt attempt){
+      if(!SocketRequests.Installed)throw new InvalidOperationException();
       string ticket;
       using(var req=Api(config.serverUrl,"ws-ticket",config.Secret(),new Map()))
-      using(var res=await http.SendAsync(req,stop)){
-        if(Rejected(res,stop))return;
+      using(var timeout=SyncHttp.Deadline(http,stop))
+      using(var res=await http.SendAsync(req,HttpCompletionOption.ResponseHeadersRead,timeout.Token)){
+        if(Rejected(res,stop,config))return;
         if((int)res.StatusCode==429||(int)res.StatusCode==503)attempt.retry=Retry(res)??0;
         if((int)res.StatusCode!=200)throw new InvalidDataException();
-        var body=await ReadJson(res);
+        var body=await ReadJson(res,timeout.Token);
         ticket=Field(body,"ticket") as string;
         if(!Exact(body,"ticket","expiresIn")||!Equals(body["expiresIn"],30)||
            !Regex.IsMatch(ticket??"",@"\Amw_[a-zA-Z0-9_-]{42}[AEIMQUYcgkosw048]\z"))throw new InvalidDataException();
@@ -118,7 +134,7 @@ namespace Shiyu {
             if(stop.IsCancellationRequested)return;
             if(part.MessageType==WebSocketMessageType.Close){
               var code=(int)(part.CloseStatus??WebSocketCloseStatus.NormalClosure);
-              if(code==4401||code==4403){Unauthorized();return;}
+              if(code==4401||code==4403){Unauthorized(config);return;}
               life.CancelAfter(2000);
               await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure,"",life.Token);
               return;
@@ -157,7 +173,7 @@ namespace Shiyu {
             if(response==null)continue;
             using(response){
               int status=(int)response.StatusCode;
-              if(status==401||status==403){Unauthorized();return;}
+              if(status==401||status==403){Unauthorized(config);return;}
               int retry;
               if((status==429||status==503)&&Int32.TryParse(response.Headers["Retry-After"],out retry))
                 attempt.retry=retry;

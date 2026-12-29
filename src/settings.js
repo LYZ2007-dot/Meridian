@@ -54,13 +54,15 @@ function showCloudStatus(status,reset=false){
   $('#cloudEnabled').disabled=account&&needsLogin;
   $('#cloudUrl').value=account?'':serverUrl||'';
   $('#cloudToken').value='';
-  $('#cloudToken').placeholder=hasToken&&!account?'已保存 · 留空沿用原密钥':'输入服务器密钥';
+  $('#cloudToken').placeholder=needsLogin?'请输入新密钥':hasToken&&!account?'已保存 · 留空沿用原密钥':'输入服务器密钥';
   $('#cloudClear').hidden=account||!hasToken&&lastError!=='InvalidState';
   $('#cloudTest').hidden=account;
   $('#cloudNow').hidden=account&&!enabled&&!cloudConflict;
-  $('#cloudNow').textContent=account&&needsLogin&&cloudConflict?'保留本机冲突草稿':'立即同步';
+  $('#cloudNow').textContent=account&&needsLogin&&cloudConflict?'保留本机冲突草稿':
+    !account&&needsLogin?'更新密钥并同步':'立即同步';
   $('#cloudHint').textContent=account?(needsLogin?'授权已失效，仍可编辑本机副本。请重新登录。':
     enabled?'关闭同步会保留本机日程和登录状态。':'启用后会同步此账号的日程和外观，离线日程仍单独保留。'):
+    needsLogin?'密钥失效，请输入新密钥并同步。已有冲突会在验证后重新检查。':
     enabled?'修改地址或密钥后点「立即同步」保存。关闭同步会保留密钥。':
       '填写地址和密钥后开启，同步全部日程和外观设置。密钥由 Windows 加密保存，不随备份导出。';
 }
@@ -75,6 +77,11 @@ function bindCloud(){
       return;
     }
     const options=account?{enabled:enabled.checked}:{enabled:enabled.checked,url:url.value.trim(),token:token.value.trim()};
+    if(!account&&action==='configure'&&cloudState.needsLogin&&cloudConflict&&!options.token){
+      hint.textContent='请先输入新密钥，再处理同步冲突。';
+      token.focus();
+      return;
+    }
     if(!account&&action==='configure'&&cloudState.serverUrl&&options.url.replace(/\/$/,'')!==cloudState.serverUrl){
       if(!canSwitchProfile()||!confirm('更换服务器会清除旧基线，并可能将本机离线日程上传到新地址。确定继续？')){
         enabled.checked=cloudState.enabled;
@@ -99,7 +106,9 @@ function bindCloud(){
   enabled.onchange=()=>apply(enabled.checked?'configure':'disable');
   $('#cloudTest').onclick=()=>apply('test');
   $('#cloudNow').onclick=()=>{
-    if(cloudConflict&&cloudState.needsLogin&&cloudState.authMode==='account'){
+    if(cloudState.needsLogin&&cloudState.authMode!=='account'){
+      apply('configure');
+    }else if(cloudConflict&&cloudState.needsLogin&&cloudState.authMode==='account'){
       confirmAction('保留本机草稿？','将保留本机副本和同步基线。重新登录并启用同步后，再核对云端冲突。','保留草稿',()=>{
         cloudConflict=null;
         $('#cloudConflict')?.close();
@@ -300,7 +309,7 @@ function openAccount(start){
 let cloudPromptTimer;
 function promptCloudConflict(){
   clearTimeout(cloudPromptTimer);
-  if(!cloudConflict||$('#cloudConflict')?.open)return;
+  if(!cloudConflict||cloudState.needsLogin||$('#cloudConflict')?.open)return;
   if(drag||editor.open||manager.open||$('#confirmBox').open||$('#quickForm input')?.value){
     cloudPromptTimer=setTimeout(promptCloudConflict,300);
     return;

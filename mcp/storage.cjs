@@ -70,7 +70,7 @@ function storage(args) {
   }
   // Bound the whole child (including proxy discovery, DNS and body reads).
   // The native transport only accepts CAS headers and a fixed plan operation.
-  function planRequest(generation,profileEpoch,{body,headers,signal}){
+  function planRequest({generation,profileEpoch,revision},{body,headers,signal}){
     return new Promise((resolve,reject)=>{
       const failed=()=>reject(Error('同步请求失败。'));
       const child=execFile(writer,[...args,'--sync-request'],{
@@ -79,11 +79,12 @@ function storage(args) {
         if(error)return failed();
         try{
           const response=JSON.parse(stdout);
+          if(response.stale||response.invalidState)return resolve(response);
           resolve({status:response.status,headers:{get:()=>response.rev},text:async()=>response.text});
         }catch{failed();}
       });
       child.stdin.on('error',failed);
-      child.stdin.end(JSON.stringify({generation,profileEpoch,body,match:headers['If-Match'],none:headers['If-None-Match']}));
+      child.stdin.end(JSON.stringify({generation,profileEpoch,revision,body,match:headers['If-Match'],none:headers['If-None-Match']}));
     });
   }
   async function synchronize(force,profileEpoch){
@@ -91,6 +92,7 @@ function storage(args) {
       // Read settings under the same lock as atomic state/base replacements.
       const {desktopRunning,state}=ipc('--sync-info');
       if(state.needsLogin)return {syncStatus:'unauthorized'};
+      if(state.lastError==='InvalidState'&&!state.enabled)return {syncStatus:'invalid_state'};
       if(!state.enabled)return {};
       if(desktopRunning)return {syncStatus:'desktop'};
       if(!force&&Date.now()-Date.parse(state.lastSyncedAt)<3000)return {};
@@ -98,17 +100,26 @@ function storage(args) {
       if(!snapshot)return {syncStatus:'desktop'};
       if(snapshot.profileEpoch!==profileEpoch)return {syncStatus:'pending_retry'};
       const {generation,revision,local,baseline,remoteRev}=snapshot;
-      const client=CloudSync.createClient({token:'native',fetchImpl:(_,options)=>planRequest(generation,profileEpoch,options)});
+      let interrupted;
+      const client=CloudSync.createClient({token:'native',fetchImpl:async(_,options)=>{
+        const response=await planRequest(snapshot,options);
+        if(response.stale||response.invalidState){
+          interrupted=response.stale?'pending_retry':'invalid_state';
+          throw Error('本机同步状态已变化。');
+        }
+        return response;
+      }});
       const result=await client.sync({base:baseline?JSON.parse(baseline):null,baseRev:remoteRev,
         local:local?JSON.parse(local):P.initial(),signal:AbortSignal.timeout(8000)});
+      if(interrupted)return {syncStatus:interrupted};
+      if([401,403].includes(result.httpStatus))return {syncStatus:'unauthorized'}; // Writer verified the stop.
       const error=result.ok?null:['Conflict','Incompatible','InvalidState'].includes(result.code)?result.code:
-        result.code==='InvalidResponse'?'InvalidState':[401,403].includes(result.httpStatus)?'Unauthorized':result.httpStatus===413?'TooLarge':'Offline';
-      if(error==='Unauthorized')return {syncStatus:'unauthorized'}; // Writer already stopped this session.
+        result.code==='InvalidResponse'?'InvalidState':result.httpStatus===413?'TooLarge':'Offline';
       const plan=result.ok&&result.rev?JSON.stringify(result.plan):null;
       if(!ipc('--sync-finish',JSON.stringify({generation,profileEpoch,revision,plan,rev:result.rev,error})))
         return {syncStatus:'pending_retry'};
       if(error)return {syncStatus:({Offline:'pending_offline',Conflict:'conflict',Incompatible:'incompatible',
-        Unauthorized:'unauthorized',TooLarge:'too_large'})[error]||'invalid_state'};
+        TooLarge:'too_large'})[error]||'invalid_state'};
       return {syncStatus:'synced',revision:plan?revisionOf(plan):revision};
     }catch{
       return {syncStatus:'invalid_state'};
@@ -132,7 +143,8 @@ function storage(args) {
   async function read(){
     const first=await readContext();
     const {syncStatus}=await synchronize(false,first.profileEpoch);
-    const {text,profileEpoch}=syncStatus?await readContext():first;
+    // A disabled target or a cooldown can return no syncStatus at all.
+    const {text,profileEpoch}=await readContext();
     if(profileEpoch!==first.profileEpoch)throw Error('当前档案已切换，请重新查询。');
     return {...parse(text),profileEpoch,syncStatus};
   }
@@ -146,8 +158,14 @@ function storage(args) {
       throw Error(syncLimitMessage);
     const res = run([],action+'\n'+base.revision+'\n'+base.profileEpoch+'\n'+text);
     switch (res.status) {
-      case 0: return {revision,changed:true,...await synchronize(true,base.profileEpoch)};
-      case 5: return {revision,changed:true,warning:'日程已保存，但操作日志未写入。请勿重复操作。',...await synchronize(true,base.profileEpoch)};
+      case 0:
+      case 5: {
+        const sync=await synchronize(true,base.profileEpoch);
+        if((await readContext()).profileEpoch!==base.profileEpoch)
+          throw Error('本机操作已保存，但当前档案已切换。请重新查询，勿重复操作。');
+        const warning=res.status===5?{warning:'日程已保存，但操作日志未写入。请勿重复操作。'}:{};
+        return {revision,changed:true,...warning,...sync};
+      }
       case 3: throw Error('保存期间日程已变化。请重新查询后再操作。');
       case 4: throw Error('请先退出不支持同步的旧版 Meridian（或朝暮）。');
       case 6: throw Error(syncLimitMessage);

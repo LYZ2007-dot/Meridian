@@ -28,6 +28,170 @@ function enableSync(id,origin){
     {input:origin+'\nprivate-fixture-secret\n',windowsHide:true});
   assert.equal(result.status,0);
 }
+function invokeWriter(id,command,input){
+  const proc=spawnSync(writer,['--verify',id,...command],{input,windowsHide:true,encoding:'utf8'});
+  assert.equal(proc.status,0,'isolated PlanWriter call failed');
+  return proc.stdout;
+}
+function fixtureCiphertext(entropy){
+  const encrypted=spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',
+    "Add-Type -AssemblyName System.Security; $u=[Text.Encoding]::UTF8; "+
+    "[Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Protect($u.GetBytes('ms_'+('A'*43)),"+
+    "$u.GetBytes([Console]::In.ReadToEnd()),'CurrentUser'))"],{input:entropy,windowsHide:true,encoding:'utf8'});
+  assert.equal(encrypted.status,0);
+  return encrypted.stdout.trim();
+}
+
+test('a legacy DPAPI root cannot use a saved account session to upload the offline plan',async t=>{
+  let hits=0;
+  const {id,dir,call}=await fixture(t);
+  const {revision}=await call('create_task',{title:'不允许上传'});
+  const serverUrl=await loopback(t,(_,res)=>{hits++;res.writeHead(404).end();});
+  const encryptedToken=fixtureCiphertext(serverUrl),generation='7'.repeat(32);
+  for(const authMode of [undefined,'token']){
+    fs.writeFileSync(path.join(dir,'sync-state.json'),JSON.stringify({authMode,serverUrl,enabled:true,encryptedToken,generation}));
+    const status=await call('get_sync_status');
+    assert.ok(!status.enabled&&status.lastError==='InvalidState');
+    const list=await call('list_tasks');
+    assert.equal(list.syncStatus,'invalid_state');
+    assert.equal(list.revision,revision);
+    const direct=spawnSync(writer,['--verify',id,'--sync-request'],{windowsHide:true,
+      input:JSON.stringify({profileEpoch:'0'.repeat(32),generation,revision})});
+    assert.notEqual(direct.status,0);
+  }
+  assert.equal(hits,0);
+});
+
+test('MCP rejects the old plan and delete preview if the first read races a switch to a disabled account',async t=>{
+  const {id,dir}=profile();
+  fs.mkdirSync(dir,{recursive:true});
+  // Switch immediately after the real Writer has released plan.lock, before
+  // storage sees the read result. The new account never starts a sync.
+  const hook=path.join(dir,'switch.cjs');
+  fs.writeFileSync(hook,String.raw`const cp=require('node:child_process'),fs=require('node:fs'),path=require('node:path');
+    const run=cp.execFile, next=path.join(__dirname,'next.json');
+    cp.execFile=(exe,args,opts,reply)=>run(exe,args,opts,(...result)=>{
+      if(args.includes('--read-context')&&fs.existsSync(next))
+        fs.renameSync(next,path.join(__dirname,'active-profile.json'));
+      reply(...result);
+    });`);
+  const {client,call,raw}=await connect(id,{NODE_OPTIONS:'--require="'+hook.replaceAll('\\','/')+'"'});
+  t.after(async()=>{await client.close();fs.rmSync(dir,{recursive:true,force:true});});
+  const {task,revision}=await call('create_task',{title:'仅属于旧档案'});
+  const userId=require('node:crypto').randomUUID(),serverUrl='http://127.0.0.1:1';
+  const profileKey=revisionOf(JSON.stringify([serverUrl,userId]));
+  const account=path.join(dir,'profiles',profileKey);
+  fs.mkdirSync(account,{recursive:true});
+  fs.writeFileSync(path.join(account,'sync-state.json'),JSON.stringify({
+    enabled:false,generation:'2'.repeat(32),serverUrl,username:'新档案',userId,authMode:'account',
+    encryptedToken:fixtureCiphertext(serverUrl+'\n'+userId)
+  }));
+  fs.writeFileSync(path.join(account,'plan.json'),JSON.stringify(P.initial()));
+  for(const [i,name] of ['list_tasks','delete_task'].entries()){
+    if(i){
+      fs.writeFileSync(path.join(dir,'active-profile.json'),JSON.stringify({profileKey:null,profileEpoch:'3'.repeat(32)}));
+      assert.equal((await call('list_tasks')).revision,revision);
+    }
+    fs.writeFileSync(path.join(dir,'next.json'),JSON.stringify({profileKey,profileEpoch:String(i+1).repeat(32)}));
+    const result=await raw(name,i?{taskId:task.id,revision}:{});
+    assert.ok(result.isError);
+    assert.match(result.content[0].text,/档案已切换/);
+    assert.ok(!JSON.stringify(result).includes(task.title));
+    const status=await call('get_sync_status');
+    assert.ok(status.username==='新档案'&&!status.enabled&&!status.needsLogin&&!status.lastError);
+    assert.equal((await call('list_tasks')).total,0);
+  }
+});
+
+test('a local undo during the initial GET or CAS conflict prevents the next PUT',async t=>{
+  const {id,file,call}=await fixture(t);
+  const methods=[],empty=JSON.stringify(P.initial());
+  const remote={...P.initial(),tasks:[{...P.blank(),title:'另一台设备'}]};
+  const {revision}=await call('create_task',{title:'即将被撤销'});
+  const undo=expected=>invokeWriter(id,[],'undo_last_change\n'+expected+'\n'+'0'.repeat(32)+'\n'+empty);
+  const origin=await loopback(t,(req,res)=>{
+    methods.push(req.method);
+    if(methods.length===1){
+      undo(revision);
+      return res.writeHead(404).end();
+    }
+    if(req.method==='GET')return res.writeHead(200,{ETag:'"base"'}).end(empty);
+    req.resume().on('end',()=>{
+      if(req.headers['if-match']==='"base"'){
+        undo(revisionOf(fs.readFileSync(file)));
+        return res.writeHead(409,{ETag:'"remote"'}).end(JSON.stringify(remote));
+      }
+      res.writeHead(200,{ETag:'"unexpected"'}).end();
+    });
+  });
+  enableSync(id,origin);
+  const first=await call('list_tasks');
+  assert.equal(first.syncStatus,'pending_retry');
+  assert.equal(first.total,0);
+  assert.deepEqual(methods,['GET']);
+  assert.equal((await call('list_tasks')).syncStatus,'synced');
+  const retry=await call('create_task',{title:'撤销并发写入'});
+  assert.equal(retry.syncStatus,'pending_retry');
+  assert.deepEqual(methods,['GET','GET','PUT']);
+  assert.equal(fs.readFileSync(file,'utf8'),empty);
+});
+
+test('401/403 survives a concurrent Finish, ignores oversized or stalled bodies and spares a replaced credential',async t=>{
+  const {id,dir,call}=await fixture(t);
+  const state=()=>JSON.parse(fs.readFileSync(path.join(dir,'sync-state.json')));
+  let requests=0;
+  const origin=await loopback(t,(_,res)=>{
+    requests++;
+    const {generation}=state();
+    if(requests===1)enableSync(id,origin); // Fresh DPAPI ciphertext.
+    else{
+      const result=invokeWriter(id,['--sync-finish'],JSON.stringify({
+        generation,profileEpoch:'0'.repeat(32),revision:revisionOf(''),rev:null,plan:null,error:requests===2?'Offline':null
+      }));
+      assert.equal(JSON.parse(result),true);
+    }
+    assert.notEqual(state().generation,generation);
+    if(requests===2)return res.writeHead(401).end(Buffer.alloc(2*1024*1024+1));
+    res.writeHead(403,{'Content-Length':1234}).flushHeaders();
+  });
+  enableSync(id,origin);
+  assert.equal((await call('list_tasks')).syncStatus,'pending_retry');
+  assert.ok(!state().needsLogin);
+  for(const count of [2,3]){
+    if(count===3)enableSync(id,origin);
+    const start=Date.now();
+    assert.equal((await call('list_tasks')).syncStatus,'unauthorized');
+    assert.ok(Date.now()-start<3500,'waited for an error body');
+    assert.ok(state().needsLogin&&state().lastError==='Unauthorized');
+    assert.equal((await call('list_tasks')).syncStatus,'unauthorized');
+    assert.equal(requests,count);
+  }
+});
+
+test('streaming plan responses enforce the UTF-8 byte limit without Content-Length and time out stalled bodies',async t=>{
+  const {id,file,call}=await fixture(t);
+  const plan=JSON.stringify({...P.initial(),tasks:[{...P.blank(),title:'刚好达到上限'}]});
+  const remaining=2*1024*1024-Buffer.byteLength(plan);
+  let hits=0;
+  const origin=await loopback(t,(_,res)=>{
+    hits++;
+    res.writeHead(200,{ETag:'"remote"'});
+    res.write(plan);
+    if(hits===2)return; // No final chunk.
+    res.end(' '.repeat(remaining+(hits===1?1:0)));
+  });
+  enableSync(id,origin);
+  assert.equal((await call('list_tasks')).total,0);
+  assert.equal(fs.existsSync(file),false);
+  const started=Date.now();
+  assert.equal((await call('list_tasks')).syncStatus,'pending_offline');
+  assert.ok(Date.now()-started<6000);
+  assert.equal(fs.existsSync(file),false);
+  const accepted=await call('list_tasks');
+  assert.equal(accepted.syncStatus,'synced');
+  assert.equal(accepted.tasks[0].title,'刚好达到上限');
+  assert.equal(hits,3);
+});
 
 test('identical profiles fence writes, both delete previews, undo and legacy Writer commands',async t=>{
   const {id,dir,file,call,raw}=await fixture(t);

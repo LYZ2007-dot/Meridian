@@ -8,6 +8,45 @@ using Microsoft.Web.WebView2.WinForms;
 using Microsoft.Web.WebView2.Core;
 namespace Shiyu{
   static class SmokeTests {
+    static void CheckProfilePublication(){
+      string root=Path.Combine(Program.Folder,"publication");
+      var files=new PlanFiles(root);
+      const string url="http://127.0.0.1:1",plan="{\"version\":1,\"tasks\":[]}";
+      string id=Guid.NewGuid().ToString("D"),token="ms_"+new string('A',43);
+      var parent=Directory.CreateDirectory(Path.Combine(root,"profiles")).FullName;
+      string key=PlanFiles.Revision(PlanFiles.Json().Serialize(new[]{url,id}));
+      string folder=Path.Combine(parent,key),source=Path.Combine(root,"plan.json");
+      File.WriteAllText(source,plan);
+      string copyHash=PlanFiles.Revision(plan);
+      // A failed rename must leave the original root usable for a retry.
+      File.WriteAllText(folder,"occupied");
+      try{
+        files.Enter(url,id,"Account",token,copyHash,"");
+        throw new Exception("Replaced a non-profile target");
+      }catch(IOException){}
+      if(File.ReadAllText(folder)!="occupied"||files.ReadLocked()!=plan||Directory.GetDirectories(parent).Length!=0)
+        throw new Exception("Publication failure left a partial profile");
+      File.Delete(folder);
+      using(var moved=new System.Threading.ManualResetEventSlim())
+      using(var watcher=new FileSystemWatcher(parent){NotifyFilter=NotifyFilters.DirectoryName}){
+        watcher.Renamed+=(sender,e)=>{
+          if(e.Name==key&&e.OldName.StartsWith(".pending-")&&File.Exists(Path.Combine(folder,"sync-state.json"))&&
+            File.Exists(Path.Combine(folder,"plan.json")))moved.Set();
+        };
+        watcher.EnableRaisingEvents=true;
+        files.Enter(url,id,"Account",token,copyHash,"");
+        if(!moved.Wait(2000))throw new Exception("Profile not published in a single directory rename");
+      }
+      var account=new PlanFiles(root);
+      if(!account.Account||account.State().enabled||account.ReadLocked()!=plan)throw new Exception("Invalid first publication");
+      var validated=account.TargetPlan(null,null);
+      File.WriteAllText(source,"{");
+      try{
+        account.Leave(validated);
+        throw new Exception("Accepted a target changed after validation");
+      }catch(InvalidDataException){}
+      if(account.State().needsLogin||new PlanFiles(root).Epoch!=account.Epoch)throw new Exception("Stale switch lost the current account");
+    }
     [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr window,int message,IntPtr w,IntPtr l);
     static void CheckClosing(PlannerWindow form){
       var first=new FormClosingEventArgs(CloseReason.UserClosing,false);
@@ -120,6 +159,7 @@ namespace Shiyu{
         File.WriteAllText(Program.Result,"PASS: native restart preserved location, deadline, highlights, outcomes and linked sessions");
         return;
       }
+      CheckProfilePublication();
       string result=await web.ExecuteScriptAsync(@"(()=>{try {
         if(!nativeStore||saveFailure)return 'storage: '+saveFailure;
         if(data.tasks.length||document.querySelector('#clearSamples'))return 'expected empty planner';

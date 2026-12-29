@@ -6,6 +6,7 @@ const {createAuthClient}=require('../src/cloud-sync.js');
 const {revisionOf}=require('../mcp/storage.cjs');
 const P=require('../src/model.js');
 const {spawn}=require('node:child_process');
+const http=require('node:http');
 const {once}=require('node:events');
 const {setTimeout:delay}=require('node:timers/promises');
 const fs=require('node:fs');
@@ -19,8 +20,14 @@ async function run(){
   fs.mkdirSync(file('public'),{recursive:true});
   const fixture=await startAuthFixture({assetsDir:file('public')});
   const {origin,server}=fixture;
+  let redirects=0,trapHits=0,redirect=false;
+  const trap=http.createServer((req,res)=>res.writeHead(400).end());
+  trap.on('upgrade',(_,socket)=>socket.destroy());
+  trap.on('connection',()=>trapHits++);
+  trap.listen(0,'127.0.0.1');
+  await once(trap,'listening');
   let output='',app,requests=0,tickets=0,upgrades=0,puts=0,gets=0,held,hold=false;
-  let failTickets=false;
+  let failTickets=false,denyTicket=false;
   const failures=[];
   const {client,call,raw}=await connect(id,{},bytes=>output+=bytes);
   const auth=token=>createAuthClient({baseUrl:origin,token});
@@ -46,6 +53,15 @@ async function run(){
     const invite=await fixture.invite();
     const recovery=await fixture.register({username:'DeskReset',email:'reset@example.test',password,inviteCode:await fixture.invite()});
     const second=await fixture.register({username:'DeskTwo',email:'two@example.test',password,inviteCode:await fixture.invite()});
+    const requestHandlers=server.listeners('request');
+    server.removeAllListeners('request');
+    server.on('request',(req,res)=>{
+      if(denyTicket&&req.url==='/api/ws-ticket'){
+        res.writeHead(401,{'Content-Length':2*1024*1024+1}).flushHeaders();
+        return;
+      }
+      for(const handle of requestHandlers)handle.call(server,req,res);
+    });
     server.prependListener('request',(req,res)=>{
       requests++;
       if(req.url==='/api/ws-ticket'){
@@ -66,9 +82,19 @@ async function run(){
         }
       }
     });
-    server.prependListener('upgrade',req=>{
+    const upgradeHandlers=server.listeners('upgrade');
+    server.removeAllListeners('upgrade');
+    server.on('upgrade',(req,socket,head)=>{
       assert.ok(!req.headers.authorization&&!req.headers.cookie&&/^\/api\/ws\?ticket=mw_[\w-]{43}$/.test(req.url));
+      if(redirect){
+        redirect=false;
+        redirects++;
+        socket.end('HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:'+trap.address().port+
+          '/trap\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
+        return;
+      }
       upgrades++;
+      for(const handle of upgradeHandlers)handle.call(server,req,socket,head);
     });
     app=spawn(path.join(cache,'verify.exe'),[id,'auth',String(new URL(origin).port)],{windowsHide:true,stdio:'pipe'});
     for(const stream of [app.stdout,app.stderr])stream.on('data',chunk=>output+=chunk);
@@ -110,8 +136,14 @@ async function run(){
     const rev=await put('异端写入');
     await wait('pushed');
     console.log('PASS native verification, recovery, separate activation, empty account, .NET WS upgrade and DOM update');
+    const beforeRedirect=tickets;
+    redirect=true;
     server.meridian.disconnectSockets();
     await wait('WS reconnect',()=>upgrades===2&&sockets()===1);
+    assert.equal(redirects,1);
+    assert.equal(trapHits,0,'the Framework followed the WebSocket redirect');
+    assert.equal(tickets,beforeRedirect+2,'reconnect must obtain a fresh one-time ticket');
+    console.log('PASS real 302 WebSocket handshake, zero connections to the loopback trap, fresh ticket on reconnect');
     signal('minimize');
     await wait('WS suspended',()=>sockets()===0);
     const before=gets;
@@ -167,6 +199,14 @@ async function run(){
     assert.ok(!state(second.user).encryptedToken);
     assert.ok((await raw('delete_marker',{markerId:marker.id,revision,confirmTitle:marker.title})).isError);
     assert.equal(fs.readFileSync(file('plan.json'),'utf8'),root);
+    const copy=file('profiles',key(second.user),'plan.json');
+    const offlinePointer=read('active-profile.json');
+    fs.writeFileSync(copy,'{"version":1,"tasks":[{}]}');
+    signal('badTarget');
+    await wait('targetRefused');
+    assert.deepEqual(read('active-profile.json'),offlinePointer);
+    assert.ok(!state(second.user).encryptedToken);
+    fs.writeFileSync(copy,root);
     signal('back');
     await wait('owned');
     await wait('second WS',()=>sockets()===1);
@@ -184,12 +224,37 @@ async function run(){
     await delay(1300);
     assert.equal(tickets,beforeLogout);
     assert.equal(sockets(),0);
+    denyTicket=true;
+    const beforeDeniedTicket=tickets;
     signal('renew');
+    await wait('ticketDenied');
+    await delay(1200);
+    assert.equal(tickets,beforeDeniedTicket+1);
+    assert.ok(state(second.user).needsLogin&&!state(second.user).enabled&&!state(second.user).encryptedToken);
+    denyTicket=false;
+    signal('renewAgain');
+    await wait('renewed');
+    const config=file('profiles',key(second.user),'sync-state.json');
+    const accountPlan=fs.readFileSync(copy,'utf8');
+    const priorDamage=requests;
+    fs.writeFileSync(config,'{');
+    fs.writeFileSync(copy,'{');
+    signal('damaged');
+    await wait('escaped');
+    assert.equal(requests,priorDamage);
+    assert.equal(read('active-profile.json').profileKey,null);
+    assert.equal(fs.readFileSync(file('plan.json'),'utf8'),root);
+    assert.equal(fs.readFileSync(copy,'utf8'),'{');
+    const corrupt=fs.readdirSync(path.dirname(config)).filter(name=>/^sync-state\.json\..+\.corrupt$/.test(name));
+    assert.equal(corrupt.length,1);
+    assert.equal(fs.readFileSync(path.join(path.dirname(config),corrupt[0]),'utf8'),'{');
+    fs.writeFileSync(copy,accountPlan);
+    signal('recover');
     await wait('passed');
     if(app.exitCode===null)await once(app,'exit');
     assert.equal(app.exitCode,0);
     const current=await auth().login({identifier:'DeskTwo',password});
-    const config=file('profiles',key(second.user),'sync-state.json');
+    console.log('PASS invalid target rejected, corrupt active configuration isolated on logout, offline root and re-login preserved');
     const valid=state(second.user);
     const tampered=Buffer.from(valid.encryptedToken,'base64');
     tampered[0]^=1;
@@ -219,6 +284,8 @@ async function run(){
     assert.ok(!output.includes(invite)&&!output.includes(code));
     console.log('PASS explicit offline copy, delayed response discarded, logout, account watcher, MCP ownership, DPAPI, 401 and privacy');
   }finally{
+    trap.close();
+    trap.closeAllConnections();
     if(app&&app.exitCode===null){app.kill();await once(app,'exit');}
     await client.close();
     await fixture.close();

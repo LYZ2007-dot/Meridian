@@ -83,15 +83,13 @@ namespace Shiyu {
       }
       return req;
     }
-    static async Task<Map> ReadJson(HttpResponseMessage res){
-      var bytes=await res.Content.ReadAsByteArrayAsync();
-      if(bytes.Length>16384)throw new InvalidDataException();
-      return PlanFiles.Json().Deserialize<Map>(PlanFiles.Utf8.GetString(bytes));
+    static async Task<Map> ReadJson(HttpResponseMessage res,CancellationToken stop){
+      return PlanFiles.Json().Deserialize<Map>(await SyncHttp.Read(res,stop,16384));
     }
     async Task Revoke(Candidate item){
       try{
         using(var req=Api(item.url,"auth/logout",item.token,new Map()))
-        using(var result=await accountHttp.SendAsync(req,session.Token)){}
+        using(var result=await accountHttp.SendAsync(req,HttpCompletionOption.ResponseHeadersRead,session.Token)){}
       }catch{/* Cancellation and expiry are best effort. */}
     }
     async void Expire(string id){
@@ -146,13 +144,18 @@ namespace Shiyu {
       }
       throw new InvalidDataException();
     }
-    void ChangeProfile(Candidate item,string hash,string notice){
+    async Task ChangeProfile(Candidate item,string hash,string notice){
+      string target=files.TargetPlan(item==null?null:item.url,item==null?null:item.userId);
+      if(target!=""&&await script("(()=>{try{DesktopSync.parse("+PlanFiles.Json().Serialize(target)+
+          ");return true;}catch{return false;}})()")!="true")throw new InvalidDataException();
+      if(await script("canSwitchProfile()")!="true"||retired||
+         item!=null&&(candidate!=item||item.expires<=DateTime.UtcNow))throw new InvalidOperationException();
       switching=true;
       StopEvents();
       session.Cancel();
       try{
-        if(item==null)files.Leave();
-        else files.Enter(item.url,item.userId,item.username,item.token,hash);
+        if(item==null)files.Leave(target);
+        else files.Enter(item.url,item.userId,item.username,item.token,hash,target);
       }catch{
         switching=false;
         Start();
@@ -181,9 +184,7 @@ namespace Shiyu {
              PlanFiles.Json().Serialize(item.username)+",'"+hash.Substring(0,12)+"')")!="true")
             return Failure("invalid_state",0,null);
         }
-        if(await script("canSwitchProfile()")!="true")return Failure("invalid_state",0,null);
-        if(retired||item!=candidate||item.expires<=DateTime.UtcNow)return Failure("candidate_expired",0,null);
-        ChangeProfile(item,hash,"已登录 "+item.username+"，同步尚未开启。");
+        await ChangeProfile(item,hash,"已登录 "+item.username+"，同步尚未开启。");
       }
       return Success(new {ok=true});
     }
@@ -205,17 +206,19 @@ namespace Shiyu {
       if(authorized){
         try{state=files.State();}
         catch{
-          // Losing DPAPI access must not trap the user in this profile.
-          // Leave validates the identity without decrypting any credential.
+          // Leave checks the active pointer and isolates unreadable state
+          // without trying to use any damaged credentials on the network.
           if(action!="logout"||!files.Account)throw;
-          ChangeProfile(null,null,"已清除本机授权，远端退出未确认。");
+        }
+        if(state==null){
+          await ChangeProfile(null,null,"已清除本机授权，远端退出未确认。");
           return Success(new {ok=true});
         }
       }
       if(authorized&&!files.Account)return Failure("invalid_state",0,null);
       if(authorized&&state.needsLogin){
         if(action!="logout")return Failure("unauthorized",401,null);
-        ChangeProfile(null,null,"已返回离线日程。远端会话状态未确认。");
+        await ChangeProfile(null,null,"已返回离线日程。远端会话状态未确认。");
         return Success(new {ok=true});
       }
       string url;
@@ -229,11 +232,16 @@ namespace Shiyu {
       bool success=false;
       try{
         using(var req=Api(url,AuthRoutes[action],secret,p))
-        using(var res=await accountHttp.SendAsync(req,stop)){
+        using(var timeout=SyncHttp.Deadline(accountHttp,stop))
+        using(var res=await accountHttp.SendAsync(req,HttpCompletionOption.ResponseHeadersRead,timeout.Token)){
           stop.ThrowIfCancellationRequested();
           status=(int)res.StatusCode;
           retry=Retry(res);
-          var body=await ReadJson(res);
+          // A wrong current password also returns 401. Only that endpoint
+          // needs the small error payload to distinguish it from expiry.
+          bool rejected=authorized&&(status==401||status==403);
+          bool checkPassword=action=="changePassword"&&status==401;
+          var body=rejected&&!checkPassword?null:await ReadJson(res,timeout.Token);
           stop.ThrowIfCancellationRequested();
           int expected=action=="register"?201:action.StartsWith("send")?202:200;
           if(status==expected){
@@ -242,20 +250,22 @@ namespace Shiyu {
           }else{
             string error=Field(body,"error") as string;
             if(!Exact(body,"error")||!Errors.Contains(error))error="invalid_response";
-            if(authorized&&(status==401||status==403)&&error!="invalid_credentials")Unauthorized();
+            if(rejected&&!(checkPassword&&error=="invalid_credentials")){
+              Unauthorized(state);
+              error="unauthorized";
+            }
             reply=Failure(error,status,retry);
           }
         }
       }catch{
-        if(authorized&&!stop.IsCancellationRequested&&(status==401||status==403))Unauthorized();
+        if(authorized&&!stop.IsCancellationRequested&&(status==401||status==403))Unauthorized(state);
         reply=Failure(status==0?"network_error":"invalid_response",status,retry);
       }
       stop.ThrowIfCancellationRequested();
       if(leaving&&(success||action=="logout")){
-        if(await script("canSwitchProfile()")!="true")return Failure("invalid_state",0,null);
-        ChangeProfile(null,null,!success?"已清除本机授权，远端退出未确认。":
+        await ChangeProfile(null,null,!success?"已清除本机授权，远端退出未确认。":
           action=="logoutAll"?"已退出全部设备，已返回离线日程。":"已退出本机，已返回离线日程。");
-      }else if(success&&action=="changePassword")Unauthorized();
+      }else if(success&&action=="changePassword")Unauthorized(state);
       return reply;
     }
   }

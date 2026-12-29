@@ -4,11 +4,39 @@ using System.Linq;
 using System.Collections.Generic;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
+using System.Net.Http;
 using System.Security.Cryptography;
 using System.Web.Script.Serialization;
 using System.Text.RegularExpressions;
 
 namespace Shiyu {
+  // ResponseHeadersRead ends HttpClient.Timeout at the headers. Keep one
+  // deadline through the body and close stalled Framework network streams.
+  internal static class SyncHttp {
+    internal static CancellationTokenSource Deadline(HttpClient client,CancellationToken stop){
+      var timer=CancellationTokenSource.CreateLinkedTokenSource(stop);
+      timer.CancelAfter(client.Timeout);
+      return timer;
+    }
+    internal static async Task<string> Read(HttpResponseMessage response,CancellationToken stop,int limit=PlanFiles.MaxSyncBytes){
+      if(response.Content.Headers.ContentLength>limit)throw new InvalidDataException();
+      using(stop.Register(response.Dispose))
+      using(var stream=await response.Content.ReadAsStreamAsync().ConfigureAwait(false))
+      using(var body=new MemoryStream()){
+        var buffer=new byte[16384];
+        int count;
+        while((count=await stream.ReadAsync(buffer,0,Math.Min(buffer.Length,limit+1-(int)body.Length),stop)
+          .ConfigureAwait(false))!=0){
+          if(body.Length+count>limit)throw new InvalidDataException();
+          body.Write(buffer,0,count);
+        }
+        stop.ThrowIfCancellationRequested();
+        return PlanFiles.Utf8.GetString(body.GetBuffer(),0,(int)body.Length);
+      }
+    }
+  }
+
   // Both the WebView host and the short-lived MCP writer use this commit path.
   // Nothing about the lock, revision or audit trail is part of the v1 backup.
   internal sealed class PlanFiles {
@@ -23,7 +51,7 @@ namespace Shiyu {
       return Path.Combine(Path.GetTempPath(),"ShiyuPlanner-build-1218","verify-"+Guid.ParseExact(id,"N").ToString("N"));
     }
     internal const string InitialEpoch="00000000000000000000000000000000";
-    internal const string ReservedKey=@"\Ams_[a-zA-Z0-9_-]{43}\z";
+    internal const string ReservedKey=@"\Ams_";
     internal const string SessionPattern=@"\Ams_[a-zA-Z0-9_-]{42}[AEIMQUYcgkosw048]\z";
     internal const string UserPattern=@"\A[A-Za-z0-9一-鿿][A-Za-z0-9一-鿿_-]{2,31}\z";
     internal const string IdPattern=@"\A[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\z";
@@ -166,7 +194,9 @@ namespace Shiyu {
         if(String.IsNullOrEmpty(encryptedToken)||Endpoint(serverUrl)!=serverUrl)throw new InvalidDataException();
         var token=Utf8.GetString(ProtectedData.Unprotect(Convert.FromBase64String(encryptedToken),
           Entropy(),DataProtectionScope.CurrentUser));
-        if(authMode=="account"&&!Regex.IsMatch(token,SessionPattern))throw new InvalidDataException();
+        if(authMode=="account"){
+          if(!Regex.IsMatch(token,SessionPattern))throw new InvalidDataException();
+        }else CheckLegacyKey(token);
         return token;
       }
       internal object PublicInfo() {
@@ -175,6 +205,10 @@ namespace Shiyu {
           throw new InvalidDataException();
         return new {authMode=authMode??"none",username,needsLogin,enabled,serverUrl,lastSyncedAt,lastError,remoteRev,hasToken=!String.IsNullOrEmpty(encryptedToken)};
       }
+    }
+    internal static void CheckLegacyKey(string token){
+      if(!Regex.IsMatch(token??"",@"\A[!-~]{1,4096}\z")||token.Contains(",")||Regex.IsMatch(token,ReservedKey))
+        throw new InvalidDataException();
     }
     // Canonical origins only. Bind the DPAPI ciphertext to its destination.
     internal static string Endpoint(string url) {
@@ -190,6 +224,7 @@ namespace Shiyu {
     }
     string StatePath {get{return Path.Combine(folder,"sync-state.json");}}
     string BasePath {get{return Path.Combine(folder,"sync-base.json");}}
+    const string Quarantined="{\"quarantined\":true}";
     internal SyncState State() {
       // External callers share the same lock as Snapshot, Finish and Configure.
       using(Lock())return ReadState();
@@ -222,9 +257,9 @@ namespace Shiyu {
       mutex.Dispose();
       return true;
     }
-    void SaveState(SyncState state) {
+    void SaveState(SyncState state,string path=null) {
       state.generation=Guid.NewGuid().ToString("N");
-      Replace(StatePath,Json().Serialize(state),null);
+      Replace(path??StatePath,Json().Serialize(state),null);
     }
     internal SyncState Configure(bool enabled,string url,string token,bool clear) {
       using(Lock()) {
@@ -243,8 +278,7 @@ namespace Shiyu {
           }
           else Baseline(state);
           if(!String.IsNullOrEmpty(token)){
-            if(token.Contains(",")||!Regex.IsMatch(token,@"\A[!-~]{1,4096}\z")||Regex.IsMatch(token,ReservedKey))
-              throw new InvalidDataException();
+            CheckLegacyKey(token);
             state.authMode="token";
             state.Protect(token);
           }
@@ -258,15 +292,21 @@ namespace Shiyu {
         return state;
       }
     }
-    internal void Reject(string epoch,string generation,string ciphertext){
+    // A Finish can rotate generation while a rejection is in flight. Only
+    // the profile epoch and the credential used for this request identify it.
+    internal bool Reject(string epoch,string ciphertext){
       using(Lock()){
         var state=ReadState();
-        if(epoch!=Epoch||generation!=null&&state.generation!=generation||
-           state.encryptedToken!=ciphertext||state.needsLogin)return;
+        if(epoch!=Epoch||String.IsNullOrEmpty(ciphertext)||state.encryptedToken!=ciphertext)return false;
+        if(state.needsLogin&&state.lastError=="Unauthorized")return true;
         state.needsLogin=true;
         state.lastError="Unauthorized";
         if(Account){state.enabled=false;state.encryptedToken=null;}
         SaveState(state);
+        var saved=ReadState();
+        if(saved.generation!=state.generation||!saved.needsLogin||saved.lastError!="Unauthorized"||
+           Account&&(saved.enabled||saved.encryptedToken!=null))throw new IOException();
+        return true;
       }
     }
     string Baseline(SyncState state){
@@ -287,6 +327,14 @@ namespace Shiyu {
         return text!=""&&Utf8.GetByteCount(text)<=MaxSyncBytes?text:null;
       }
     }
+    // Validate in the desktop's real plan parser outside the lock, then
+    // compare the exact input again at pointer publication.
+    internal string TargetPlan(string url,string id){
+      using(Lock()){
+        var target=new PlanFiles(this,id==null?null:ProfileKey(url,id));
+        return Directory.Exists(target.folder)?target.Read():"";
+      }
+    }
     void Select(string profileKey){
       Replace(Pointer,Json().Serialize(new {profileKey,profileEpoch=Guid.NewGuid().ToString("N")}),null);
     }
@@ -297,17 +345,29 @@ namespace Shiyu {
       if(!Account)state.authMode="none";
       SaveState(state);
     }
-    internal void Enter(string url,string id,string name,string token,string copyHash){
+    void Publish(SyncState state,string copy){
+      var staging=Path.Combine(Path.GetDirectoryName(folder),".pending-"+Guid.NewGuid().ToString("N"));
+      Directory.CreateDirectory(staging);
+      try{
+        if(copy!=null)Replace(Path.Combine(staging,"plan.json"),copy,null);
+        SaveState(state,Path.Combine(staging,"sync-state.json"));
+        Directory.Move(staging,folder);
+      }catch{
+        // An interrupted cleanup only leaves an unselectable staging folder.
+        try{Directory.Delete(staging,true);}catch(IOException){}catch(UnauthorizedAccessException){}
+        throw;
+      }
+    }
+    internal void Enter(string url,string id,string name,string token,string copyHash,string validatedPlan){
       using(Lock()){
         if(!Regex.IsMatch(name,UserPattern)||!Regex.IsMatch(token,SessionPattern))throw new InvalidDataException();
         var target=new PlanFiles(this,ProfileKey(url,id));
         bool fresh=!Directory.Exists(target.folder);
+        if((fresh?"":target.Read())!=validatedPlan)throw new InvalidDataException();
         var source=ReadState(true);
-        var state=fresh?new SyncState{serverUrl=url,authMode="account",userId=id}:target.ReadState(true);
-        if(!fresh){
-          target.Baseline(state);
-          target.Read();
-        }
+        bool reset=!fresh&&ReadShared(target.StatePath,true)==Quarantined;
+        var state=fresh||reset?new SyncState{serverUrl=url,authMode="account",userId=id}:target.ReadState(true);
+        if(!fresh&&!reset)target.Baseline(state);
         state.username=name;
         state.Protect(token);
         state.enabled=state.needsLogin=false;
@@ -318,20 +378,38 @@ namespace Shiyu {
           copy=ReadShared(Path.Combine(root,"plan.json"));
           if(Utf8.GetByteCount(copy)>MaxSyncBytes||Revision(copy)!=copyHash)throw new InvalidDataException();
         }
-        Directory.CreateDirectory(target.folder);
-        if(copy!=null)Replace(target.file,copy,null);
-        target.SaveState(state);
+        if(fresh)target.Publish(state,copy);
+        else{
+          if(reset&&File.Exists(target.BasePath))File.Move(target.BasePath,QuarantinePath(target.BasePath));
+          target.SaveState(state);
+        }
         if(key!=target.key&&(Account||source.encryptedToken!=null||source.enabled))Forget(source);
         Select(target.key);
       }
     }
-    internal void Leave(){
+    static string QuarantinePath(string path){return path+"."+Guid.NewGuid().ToString("N")+".corrupt";}
+    void LeaveAccount(){
+      SyncState state=null;
+      try{state=ReadState(true);}
+      catch(InvalidDataException){}
+      catch(ArgumentException){}
+      catch(InvalidOperationException){}
+      catch(FormatException){}
+      catch(OverflowException){}
+      if(state!=null){Forget(state);return;}
+      // Explicit local logout only. The root pointer was verified by Lock().
+      // Preserve the broken bytes, and require a new authenticated login
+      // for the exact profile key before recreating a disabled configuration.
+      Replace(StatePath,Quarantined,QuarantinePath(StatePath));
+    }
+    internal void Leave(string validatedPlan){
       using(Lock()){
         if(!Account)throw new InvalidDataException();
         var offline=new PlanFiles(this,null);
+        if(offline.Read()!=validatedPlan)throw new InvalidDataException();
         var legacy=offline.ReadState(true);
         if(legacy.enabled||legacy.encryptedToken!=null)offline.Forget(legacy);
-        Forget(ReadState(true));
+        LeaveAccount();
         Select(null);
       }
     }
@@ -343,6 +421,15 @@ namespace Shiyu {
         var local=Read();
         return new {profileEpoch=Epoch,state.generation,state.remoteRev,state.lastSyncedAt,state.serverUrl,baseline,local,
           revision=Revision(local)};
+      }
+    }
+    // Recheck the original on-disk draft even when sending a merged CAS
+    // retry. Do not hold the root lock during network I/O.
+    internal bool CanUpload(string epoch,string generation,string revision,bool forMcp){
+      using(Lock()){
+        var state=ReadState();
+        return epoch==Epoch&&state.generation==generation&&state.enabled&&!state.needsLogin&&
+          !(forMcp&&DesktopRunning())&&Revision(Read())==revision;
       }
     }
     internal sealed class SyncResult {
@@ -374,12 +461,10 @@ namespace Shiyu {
             state.remoteRev=result.rev;
           }
           state.lastSyncedAt=DateTime.UtcNow.ToString("o");
-        }else if(!Regex.IsMatch(result.error,@"\A(Conflict|Incompatible|Offline|Unauthorized|TooLarge|InvalidState)\z"))
+        // Only the native transport knows which credential received a 401.
+        // It must persist that decision through Reject, never via this IPC.
+        }else if(!Regex.IsMatch(result.error,@"\A(Conflict|Incompatible|Offline|TooLarge|InvalidState)\z"))
           throw new InvalidDataException();
-        if(result.error=="Unauthorized"){
-          state.needsLogin=true;
-          if(Account){state.enabled=false;state.encryptedToken=null;}
-        }
         state.lastError=result.error;
         SaveState(state);
         return true;
