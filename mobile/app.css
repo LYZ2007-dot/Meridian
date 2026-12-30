@@ -1,7 +1,7 @@
 /* Shared palette and sheet geometry */
 :root{
-  --paper:#faf7ef;--surface:#fffdf8;--ink:#332d27;--muted:#796e60;--line:#dfd6c8;
-  --accent:#ab4f32;--tint:#f5e7dd;--danger:#b23c2f;--green:#397354;--done-ink:#128957;
+  --paper:#faf7ef;--surface:#fffdf8;--ink:#332d27;--muted:#6e6356;--line:#dfd6c8;
+  --accent:#a84c30;--tint:#f5e7dd;--danger:#b23c2f;--green:#397354;--done-ink:#128957;
   --tone-0:#548366;--tone-1:#af7920;--tone-2:#b15d49;--tone-3:#ab4f32;
   --tone-4:#407b9c;--tone-5:#8163a3;--tone-6:#328377;--tone-7:#aa536f;--tone-8:#68757f;
   --wash-0:#e3ecdf;--wash-1:#f8ebcc;--wash-2:#f6e3da;--wash-3:#f5e7dd;
@@ -11,11 +11,11 @@
   --gutter:clamp(16px,5.4vw,26px);
   --bottom:env(safe-area-inset-bottom,0px);--top:env(safe-area-inset-top,0px);
   font:16px/1.45 var(--sans);color:var(--ink);background:var(--paper);
-  -webkit-text-size-adjust:100%;font-variant-numeric:tabular-nums;color-scheme:light
+  -webkit-text-size-adjust:100%;font-variant-numeric:tabular-nums;color-scheme:only light
 }
 :root[data-theme=clear],:root[data-theme=blue],:root[data-theme=focus]{
-  --serif:var(--sans);--paper:#fafafc;--surface:white;--ink:#22242b;--line:#e3e4e8;--muted:#676971;
-  --accent:#c6453a;--tint:#fae9e7;--done-ink:#00a65b;--tone-0:#3676bb;--wash-0:#e0efff;--tone-2:#855cc2;--wash-2:#eee6ff
+  --serif:var(--sans);--paper:#fafafc;--surface:white;--ink:#22242b;--line:#e3e4e8;--muted:#61636b;
+  --accent:#b83d32;--tint:#fae9e7;--done-ink:#00a65b;--tone-0:#3676bb;--wash-0:#e0efff;--tone-2:#855cc2;--wash-2:#eee6ff
 }
 :root[data-theme=focus]{--accent:#303e4a;--tint:#e7ebef;--paper:#f6f7f8;--wash-0:#e4e9ef;--tone-0:#51687f;--wash-2:#efe6e1;--tone-2:#8a6054}
 :root[data-theme=blue]{--accent:#425dd5;--tint:#e6eaff;--paper:#f6f8ff;--line:#dce3ee}
@@ -28,6 +28,7 @@ button:disabled{opacity:.4;cursor:default}
 button:active:not(:disabled){opacity:.62}
 button:focus-visible,select:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 input,select,textarea{font-size:16px}
+::placeholder{color:var(--muted);opacity:1}
 svg{display:inline-block;vertical-align:middle;flex-shrink:0}
 h1,h2,h3,p{margin:0}
 h1,h2,h3,.brand{font-family:var(--serif)}

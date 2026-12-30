@@ -15,8 +15,8 @@
 <link rel="icon" type="image/png" href="./icon-192.png">
 <style>/* Shared palette and sheet geometry */
 :root{
-  --paper:#faf7ef;--surface:#fffdf8;--ink:#332d27;--muted:#796e60;--line:#dfd6c8;
-  --accent:#ab4f32;--tint:#f5e7dd;--danger:#b23c2f;--green:#397354;--done-ink:#128957;
+  --paper:#faf7ef;--surface:#fffdf8;--ink:#332d27;--muted:#6e6356;--line:#dfd6c8;
+  --accent:#a84c30;--tint:#f5e7dd;--danger:#b23c2f;--green:#397354;--done-ink:#128957;
   --tone-0:#548366;--tone-1:#af7920;--tone-2:#b15d49;--tone-3:#ab4f32;
   --tone-4:#407b9c;--tone-5:#8163a3;--tone-6:#328377;--tone-7:#aa536f;--tone-8:#68757f;
   --wash-0:#e3ecdf;--wash-1:#f8ebcc;--wash-2:#f6e3da;--wash-3:#f5e7dd;
@@ -26,11 +26,11 @@
   --gutter:clamp(16px,5.4vw,26px);
   --bottom:env(safe-area-inset-bottom,0px);--top:env(safe-area-inset-top,0px);
   font:16px/1.45 var(--sans);color:var(--ink);background:var(--paper);
-  -webkit-text-size-adjust:100%;font-variant-numeric:tabular-nums;color-scheme:light
+  -webkit-text-size-adjust:100%;font-variant-numeric:tabular-nums;color-scheme:only light
 }
 :root[data-theme=clear],:root[data-theme=blue],:root[data-theme=focus]{
-  --serif:var(--sans);--paper:#fafafc;--surface:white;--ink:#22242b;--line:#e3e4e8;--muted:#676971;
-  --accent:#c6453a;--tint:#fae9e7;--done-ink:#00a65b;--tone-0:#3676bb;--wash-0:#e0efff;--tone-2:#855cc2;--wash-2:#eee6ff
+  --serif:var(--sans);--paper:#fafafc;--surface:white;--ink:#22242b;--line:#e3e4e8;--muted:#61636b;
+  --accent:#b83d32;--tint:#fae9e7;--done-ink:#00a65b;--tone-0:#3676bb;--wash-0:#e0efff;--tone-2:#855cc2;--wash-2:#eee6ff
 }
 :root[data-theme=focus]{--accent:#303e4a;--tint:#e7ebef;--paper:#f6f7f8;--wash-0:#e4e9ef;--tone-0:#51687f;--wash-2:#efe6e1;--tone-2:#8a6054}
 :root[data-theme=blue]{--accent:#425dd5;--tint:#e6eaff;--paper:#f6f8ff;--line:#dce3ee}
@@ -43,6 +43,7 @@ button:disabled{opacity:.4;cursor:default}
 button:active:not(:disabled){opacity:.62}
 button:focus-visible,select:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 input,select,textarea{font-size:16px}
+::placeholder{color:var(--muted);opacity:1}
 svg{display:inline-block;vertical-align:middle;flex-shrink:0}
 h1,h2,h3,p{margin:0}
 h1,h2,h3,.brand{font-family:var(--serif)}
@@ -613,7 +614,6 @@ h1,h2,h3,.brand{font-family:var(--serif)}
 #accountForm p{line-height:1.6;font-size:14px}
 #accountForm .cloud-field{font-weight:550;gap:5px}
 #accountForm input{font-weight:400;min-height:46px;scroll-margin-block:16px}
-#accountForm input[autocomplete=new-password]::placeholder{color:#747474;opacity:1}
 #accountForm .code-line{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:end}
 #accountForm #authSend{background:var(--tint);font-size:14px;min-height:46px}
 #accountForm #authSend:disabled{opacity:1;color:var(--muted)}
@@ -629,13 +629,6 @@ h1,h2,h3,.brand{font-family:var(--serif)}
 @media(max-width:350px),(max-height:450px){
   #accountForm{padding:12px;gap:9px}
   #sheetBody:has(#accountForm){padding:10px 10px calc(10px + var(--bottom))}
-}
-@media(prefers-color-scheme:dark){
-  #accountForm input[autocomplete=new-password]::placeholder{color:#bdbdbd}
-  #sheetForm:has(.cloud-settings),#cloudConflict,#sheet:has(.cloud-settings)+#prompt{
-    color-scheme:dark;--paper:#211f1d;--surface:#2e2a27;--line:#554d45;--ink:#fff8ef;
-    --muted:#c8bbad;--accent:#ffb798;--tint:#543929;--danger:#ff9d91;--green:#90d4af;color:var(--ink)
-  }
 }
 #profileNotice{font-size:13px;line-height:1.5;color:var(--accent)}
 #sheetForm:has(#recoveryCode) #sheetCancel{visibility:hidden}
@@ -703,7 +696,7 @@ h1,h2,h3,.brand{font-family:var(--serif)}
 .mv-calendar>span,.mv-calendar>small{font-size:12px;color:var(--muted)}
 .mv-calendar>small{grid-column:1/-1;text-align:left;margin:2px 0}
 .mv-calendar button{min-height:50px;border-radius:9px;padding-block:4px;line-height:1.2}
-.mv-calendar button[data-outside=true]{color:var(--muted)}
+.mv-calendar button[data-outside=true][data-level="0"]{color:var(--muted)}
 .mv-calendar strong{display:inline-grid;place-items:center;width:24px;height:24px;font-size:15px;font-weight:550}
 .mv-calendar [aria-current] strong{border-radius:50%;outline:2px solid var(--accent);outline-offset:-1px}
 .mv-calendar button small{display:block;font-size:11px;margin-top:2px}
@@ -728,14 +721,6 @@ h1,h2,h3,.brand{font-family:var(--serif)}
   #app[data-main-view=agenda] .mv-schedule button{padding-inline:1px}
   #app[data-main-view=agenda] #tools>button{font-size:13px;padding-inline:1px}
   #app[data-main-view=agenda] #top:has(#search:focus) .heading{display:none}
-}
-@media(prefers-color-scheme:dark){
-  #app:is([data-main-view=month],[data-main-view=memos]),#nav,.mv-schedule,#sheetForm:has(.mv-form),#prompt{
-    color-scheme:dark;--paper:#211f1d;--surface:#2e2a27;--line:#554d45;--ink:#fff8ef;--muted:#c8bbad;
-    --accent:#ffb798;--tint:#543929;--danger:#ffa99e;--green:#90d4af;--heat:#448566;color:var(--ink);background-color:var(--paper)
-  }
-  #nav #add{color:var(--paper)}
-  #prompt{background-color:#0007}
 }
 @media(max-width:350px){
   .brand{font-size:19px;gap:3px}

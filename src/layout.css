@@ -1,8 +1,9 @@
 :root{
-  --ink:#18243c;--muted:#63718a;--line:#e4e9f2;--soft:#f3f6fc;--accent:#385ee1;--dark:#2949c0;--done:#08765c;--incomplete:#c13936;
+  --ink:#18243c;--muted:#5c6b84;--line:#e4e9f2;--soft:#f3f6fc;--accent:#385ee1;--dark:#2949c0;--done:#08765c;--incomplete:#c13936;
   --side:clamp(272px,21.4vw,350px);--bar:82px;--gutter:70px;
   --digits:"Segoe UI Variable Display","Segoe UI","Noto Sans SC",sans-serif;
   font:15px/1.5 "Noto Sans SC","PingFang SC","Microsoft YaHei UI",sans-serif;
+  color-scheme:only light;
   font-weight:450;color:var(--ink);background:var(--soft);accent-color:var(--accent);
   font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased;
 }
@@ -16,7 +17,7 @@ button,input,textarea,select{color:inherit;font:inherit;border:none;background:n
 input,textarea{outline:0}
 button{cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:7px;padding:0;white-space:nowrap;user-select:none;-webkit-tap-highlight-color:transparent}
 button:disabled{cursor:default;opacity:.38}
-button:focus-visible,[role=button]:focus-visible,select:focus-visible{outline:2px solid #4565e5;outline-offset:2px}
+button:focus-visible,[role=button]:focus-visible,select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 b,strong,h1,h2{font-weight:680}
 .grow{flex:1}
 .danger{color:#c14543!important}
@@ -24,7 +25,7 @@ b,strong,h1,h2{font-weight:680}
 .icon-btn{width:36px;height:36px;border-radius:10px;color:#62708b;flex-shrink:0}
 .icon-btn:hover:not(:disabled){background:#e6ebf7;color:var(--ink)}
 .primary,.secondary{font-weight:580;padding:0 17px;height:41px;border-radius:11px;transition:.15s}
-.primary{background:linear-gradient(120deg,#456df8,#3456d6);color:white;box-shadow:inset 0 1px #ffffff30,0 3px 7px #2947a622}
+.primary{background:linear-gradient(120deg,var(--accent),#3456d6);color:white;box-shadow:inset 0 1px #ffffff30,0 3px 7px #2947a622}
 .primary:hover{background:var(--dark)}
 .primary:active,.secondary:active{transform:translateY(1px)}
 .secondary{border:1px solid #dde4ed;background:white}
@@ -99,7 +100,7 @@ h1{font-size:20px;font-weight:730}
 .grip{color:#b5bfd0;display:flex;margin-right:-3px}
 .task-text{min-width:0;flex:1;pointer-events:none}
 .task-text b,.result b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:15px;font-weight:520}
-.task-text small{display:flex;align-items:center;gap:4px;color:#677893;letter-spacing:.1px;font-size:13px;margin-top:2px;white-space:nowrap;overflow:hidden}
+.task-text small{display:flex;align-items:center;gap:4px;color:var(--muted);letter-spacing:.1px;font-size:13px;margin-top:2px;white-space:nowrap;overflow:hidden}
 .task-text small span{overflow:hidden;text-overflow:ellipsis}
 .task-deadline{display:flex;align-items:center;flex-wrap:wrap;gap:0 4px;margin-top:2px}
 .deadline-note{display:block;color:#8c513d;font-size:12px;line-height:17px;font-weight:520;white-space:nowrap}
@@ -126,7 +127,7 @@ h1{font-size:20px;font-weight:730}
 #foot{margin-top:auto;flex:none}
 #allBtn{display:flex;width:calc(100% - 42px);margin:0 21px;border-top:1px solid #dfe5f0;height:48px;padding:0 4px;gap:9px;font-size:15px;font-weight:560;color:#374c6c}
 #allBtn:hover,#saveInfo:hover{color:var(--accent)}
-#allNum{font:550 14px var(--digits);color:#667996}
+#allNum{font:550 14px var(--digits);color:var(--muted)}
 .savebar{display:flex;align-items:center;gap:4px;padding:0 17px 0 24px;height:55px;background:var(--soft)}
 .savebar .icon-btn{color:#667899}
 #saveInfo{font-size:13px;color:#506586;gap:6px}

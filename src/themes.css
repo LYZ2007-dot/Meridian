@@ -15,7 +15,7 @@
 @media(max-width:480px){.theme-grid{gap:5px}.theme-grid button{font-size:12px;padding:5px 2px}}
 
 /* Shared navigation and item structure for the three new appearances */
-:root:not([data-theme=blue]){--dark:var(--accent);--soft:var(--rail);background:var(--page)}
+:root:not([data-theme=blue]){--dark:var(--accent);--soft:var(--rail);--muted:var(--ink-soft);background:var(--page)}
 :root:not([data-theme=blue]) .brand img{display:none}
 :root:not([data-theme=blue]) .wordmark{display:block}
 :root:not([data-theme=blue]) .brand{color:var(--ink);gap:9px;padding-left:23px}
@@ -82,7 +82,7 @@
 /* Light calendar */
 :root[data-theme=clear]{
  --rail:#f6f6f8;--page:#fff;--ink:#191a1e;--ink-soft:#696a72;--line:#e6e6eb;--wash:#ededf1;
- --night:#59648a08;--accent:#e74840;--check:#b0b0b8;--bar:78px;
+ --night:#59648a08;--accent:#c23832;--check:#b0b0b8;--bar:78px;
  --side:clamp(266px,20.6vw,326px);--gutter:68px;
 }
 [data-theme=clear] .c0{--tint:#deeeff;--deep:#103f71;--sub:#34618a;--edge:#cde2f6;--color:#3485ea}

@@ -67,7 +67,6 @@
 #accountForm p{line-height:1.6;font-size:14px}
 #accountForm .cloud-field{font-weight:550;gap:5px}
 #accountForm input{font-weight:400;min-height:46px;scroll-margin-block:16px}
-#accountForm input[autocomplete=new-password]::placeholder{color:#747474;opacity:1}
 #accountForm .code-line{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:end}
 #accountForm #authSend{background:var(--tint);font-size:14px;min-height:46px}
 #accountForm #authSend:disabled{opacity:1;color:var(--muted)}
@@ -83,13 +82,6 @@
 @media(max-width:350px),(max-height:450px){
   #accountForm{padding:12px;gap:9px}
   #sheetBody:has(#accountForm){padding:10px 10px calc(10px + var(--bottom))}
-}
-@media(prefers-color-scheme:dark){
-  #accountForm input[autocomplete=new-password]::placeholder{color:#bdbdbd}
-  #sheetForm:has(.cloud-settings),#cloudConflict,#sheet:has(.cloud-settings)+#prompt{
-    color-scheme:dark;--paper:#211f1d;--surface:#2e2a27;--line:#554d45;--ink:#fff8ef;
-    --muted:#c8bbad;--accent:#ffb798;--tint:#543929;--danger:#ff9d91;--green:#90d4af;color:var(--ink)
-  }
 }
 #profileNotice{font-size:13px;line-height:1.5;color:var(--accent)}
 #sheetForm:has(#recoveryCode) #sheetCancel{visibility:hidden}

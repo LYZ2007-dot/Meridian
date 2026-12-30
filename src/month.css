@@ -97,6 +97,9 @@
 .mv-preview{padding-left:5px;border-left:3px solid var(--color);line-height:17px}
 .mv-grid .mv-cell-foot{display:flex;justify-content:space-between;margin-top:auto;font-size:11px;line-height:15px}
 .adjacent{color:var(--mv-muted)}
+/* Keep small labels readable on tinted calendar cells. */
+.mv-cell:not(.heat-0),.mv-cell:not(.heat-0) small{color:var(--ink)}
+.mv-cell:not(.heat-0) strong{color:color-mix(in srgb,var(--incomplete) 55%,black)}
 .mv-goals{padding:20px 16px;background:var(--mv-panel);border-left:1px solid var(--line);overflow:auto}
 .mv-goals h2{font-size:19px;flex:1}
 .mv-goals>[data-month-review]{color:var(--accent);margin:6px 0}

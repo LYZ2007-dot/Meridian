@@ -46,7 +46,7 @@
 .mv-calendar>span,.mv-calendar>small{font-size:12px;color:var(--muted)}
 .mv-calendar>small{grid-column:1/-1;text-align:left;margin:2px 0}
 .mv-calendar button{min-height:50px;border-radius:9px;padding-block:4px;line-height:1.2}
-.mv-calendar button[data-outside=true]{color:var(--muted)}
+.mv-calendar button[data-outside=true][data-level="0"]{color:var(--muted)}
 .mv-calendar strong{display:inline-grid;place-items:center;width:24px;height:24px;font-size:15px;font-weight:550}
 .mv-calendar [aria-current] strong{border-radius:50%;outline:2px solid var(--accent);outline-offset:-1px}
 .mv-calendar button small{display:block;font-size:11px;margin-top:2px}
@@ -71,14 +71,6 @@
   #app[data-main-view=agenda] .mv-schedule button{padding-inline:1px}
   #app[data-main-view=agenda] #tools>button{font-size:13px;padding-inline:1px}
   #app[data-main-view=agenda] #top:has(#search:focus) .heading{display:none}
-}
-@media(prefers-color-scheme:dark){
-  #app:is([data-main-view=month],[data-main-view=memos]),#nav,.mv-schedule,#sheetForm:has(.mv-form),#prompt{
-    color-scheme:dark;--paper:#211f1d;--surface:#2e2a27;--line:#554d45;--ink:#fff8ef;--muted:#c8bbad;
-    --accent:#ffb798;--tint:#543929;--danger:#ffa99e;--green:#90d4af;--heat:#448566;color:var(--ink);background-color:var(--paper)
-  }
-  #nav #add{color:var(--paper)}
-  #prompt{background-color:#0007}
 }
 @media(max-width:350px){
   .brand{font-size:19px;gap:3px}

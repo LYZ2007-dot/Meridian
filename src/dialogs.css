@@ -4,8 +4,8 @@
 .picker-days{display:grid;grid-template-columns:repeat(7,1fr);row-gap:3px;text-align:center}
 .picker-days span{color:var(--muted);font-size:12px;padding:3px 0}
 .picker-days button{height:32px;border-radius:8px}
-.picker-days .other{color:#afb8bc}
-.picker-days .chosen,.picker-days button:hover{background:#e8efff;color:var(--dark)}
+.picker-days .other{color:var(--muted)}
+.picker-days .chosen,.picker-days button:hover{background:var(--wash,var(--soft));color:var(--dark)}
 .picker-days .current{background:var(--accent);color:white}
 dialog::backdrop{background:#172b3738;backdrop-filter:blur(2px)}
 .dialog-top,.actions,.date-line,.field,.backup,.result,.lib-filters,.pref{display:flex;align-items:center;gap:10px}
@@ -20,7 +20,7 @@ h2{font-size:20px}
 .editor-highlight{display:flex;flex:none;align-items:center;gap:6px;padding:7px;cursor:pointer;color:var(--ink-soft,var(--muted));font-size:14px;border-radius:5px}
 .editor-highlight:has(:checked){color:#214e89;background:#dfebf9}
 .editor-highlight input{width:16px;height:16px;margin:0;accent-color:#326bb3;cursor:pointer}
-::placeholder{color:#98a5ab;opacity:1;font-weight:400}
+::placeholder{color:var(--muted);opacity:1;font-weight:400}
 .group-select,.form-mode{display:flex;margin:18px 0;gap:8px}
 .group-select{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));max-height:143px;overflow-y:auto}
 .group-select:has(label:nth-child(2):last-child),.group-select:has(label:nth-child(4):last-child){grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -28,7 +28,7 @@ h2{font-size:20px}
 .group-select em{font-style:normal;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
 .group-select label span{padding-inline:5px}
 .group-select input{position:absolute;opacity:0}
-.group-select span,.form-mode button{display:flex;align-items:center;justify-content:center;font-size:13px;padding:9px 0;gap:6px;border-radius:9px;white-space:nowrap;color:#65747e}
+.group-select span,.form-mode button{display:flex;align-items:center;justify-content:center;font-size:13px;padding:9px 0;gap:6px;border-radius:9px;white-space:nowrap;color:var(--muted)}
 .group-select span{border:1px solid var(--line)}
 .group-select svg{color:var(--color)}
 .group-select input:checked+span{background:var(--tint);color:var(--deep);border-color:var(--color);font-weight:550}
@@ -67,8 +67,8 @@ h2{font-size:20px}
 }
 .form-mode{gap:0;background:#edf2fa;border-radius:10px;padding:4px}
 .form-mode button{flex:1;padding:7px 4px;gap:4px}
-.form-mode .active{background:#fff;box-shadow:0 1px 4px #223a4717;color:var(--accent);font-weight:600}
-.date-line{margin-bottom:9px;color:#5e6d75;display:grid;grid-template-columns:42px 1.35fr 1fr}
+.form-mode .active{background:var(--page,white);box-shadow:0 1px 4px #223a4717;color:var(--accent);font-weight:600}
+.date-line{margin-bottom:9px;color:var(--muted);display:grid;grid-template-columns:42px 1.35fr 1fr}
 .date-line input,.pref select{border:1px solid #dce3ed;border-radius:8px;color:var(--ink);padding:6px 9px;height:38px;width:100%;background:white}
 .date-line input:focus,.field:focus-within{border-color:#6286ed}
 #length{color:var(--muted);font-size:12px;margin:-1px 0 14px 52px}
@@ -125,7 +125,7 @@ h2{font-size:20px}
 .outcome-picker input:focus-visible+span{outline:2px solid var(--accent);outline-offset:2px}
 .done-badge,.incomplete-badge{display:inline-flex;align-items:center;flex:none;font-size:13px;padding:4px 9px;font-weight:550;border-radius:8px;background:#e4f5eb;color:var(--done)}
 .incomplete-badge{background:#ffebe8;color:var(--incomplete)}
-dialog p{font-size:14px;line-height:1.8;color:#52676e;overflow-wrap:anywhere}
+dialog p{font-size:14px;line-height:1.8;color:var(--muted);overflow-wrap:anywhere}
 #help p+p{margin-top:13px}
 #help b{margin-right:9px;color:var(--dark)}
 #library{width:550px;overflow:hidden}
@@ -134,7 +134,7 @@ dialog p{font-size:14px;line-height:1.8;color:#52676e;overflow-wrap:anywhere}
 .lib-filters:has([data-filter="6"]) button{padding-inline:8px}
 .lib-filters .active{color:var(--accent);background:#e8efff;font-weight:600}
 #results{height:min(53dvh,440px);overflow:auto}
-.result{position:relative;gap:14px;padding:13px 5px;border-top:1px solid #eef1f2}
+.result{position:relative;gap:14px;padding:13px 5px;border-top:1px solid var(--line)}
 .result:has(.frame-area){padding-inline:13px}
 .result button[data-edit]{flex:1;display:block;text-align:left;white-space:normal}
 .result button[data-edit]:hover{color:var(--accent)}
@@ -204,7 +204,6 @@ dialog p{font-size:14px;line-height:1.8;color:#52676e;overflow-wrap:anywhere}
 .auth-field{display:grid;gap:6px;font-size:14px;min-width:0}
 .auth-field input{border:1px solid var(--line);padding:9px 11px;border-radius:8px;height:42px;color:var(--ink);background:var(--page,white);width:100%}
 .auth-field input:focus{outline:2px solid var(--accent);outline-offset:1px}
-#accountForm input[type=password]::placeholder{color:#747474;opacity:1}
 .auth-code{display:grid;align-items:end;grid-template-columns:minmax(0,1fr) auto;gap:10px}
 #accountDialog .auth-code button{font-size:13px;padding-inline:12px}
 #accountDialog form button{min-height:40px;height:auto;padding-block:7px}
@@ -225,19 +224,6 @@ dialog p{font-size:14px;line-height:1.8;color:#52676e;overflow-wrap:anywhere}
   #settings .backup button{padding-inline:8px}
   #accountSummary .secondary{padding-inline:10px}
   #accountDialog .auth-code button{padding-inline:7px}
-}
-@media (prefers-color-scheme:dark){
-  :root.desktop #accountHint[role=alert]{color:#ffb0a2;background:#482e2b}
-  :root.desktop #accountForm input[type=password]::placeholder{color:#bdbdbd}
-  :root.desktop dialog:is(#settings,#accountDialog,#cloudConflict){
-    color-scheme:dark;--page:#222625;--ink:#f4f3ee;--ink-soft:#b9c3bf;--muted:#b9c3bf;--wash:#363e3c;--line:#4b5551;--accent:#96daca;
-    background:var(--page);border-color:var(--line);color:var(--ink)
-  }
-  :root.desktop :is(#settings,#accountDialog,#cloudConflict) p{color:var(--ink-soft)}
-  :root.desktop :is(#settings,#accountDialog,#cloudConflict) :is(select,.secondary,.done-style-switch button){background:var(--wash);color:var(--ink)}
-  :root.desktop :is(#settings,#accountDialog,#cloudConflict) .primary{background:var(--accent);color:#122621}
-  :root.desktop #settings .toggle-switch:not(:checked){background:#64716d}
-  :root.desktop #settings .danger{color:#ffaca4}
 }
 .cloud-actions{display:grid;gap:10px}
 .cloud-actions button{min-height:38px}
