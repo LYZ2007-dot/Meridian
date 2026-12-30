@@ -36,6 +36,12 @@ async function setPlan(page,plan=weekPlan()){
   await page.reload();
 }
 
+// The standalone page may still be waiting for a Web Lock after keyup.
+async function undoAndWait(page){
+  await page.keyboard.press('Control+z');
+  await page.waitForFunction(()=>!pendingWrite);
+}
+
 // Frozen v2.0 wire shape. Do not derive expected fields from today's validator.
 function upgradeSamples(){
   const {legacy,sized}=require('./helpers/v21-fixtures.cjs');
@@ -65,4 +71,4 @@ function upgradeSamples(){
     legacyLimit:JSON.stringify(full),limit:JSON.stringify(sized(2097152))};
 }
 
-module.exports={weekPlan,setPlan,upgradeSamples};
+module.exports={weekPlan,setPlan,undoAndWait,upgradeSamples};

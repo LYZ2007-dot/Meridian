@@ -5,7 +5,7 @@ const path=require('node:path');
 const os=require('node:os');
 const {pathToFileURL}=require('node:url');
 const P=require('../src/model');
-const {setPlan}=require('./week-plan');
+const {setPlan,undoAndWait}=require('./week-plan');
 const desktopUrl=pathToFileURL(path.resolve(__dirname,'../Meridian.html')).href;
 const mobileUrl=pathToFileURL(path.resolve(__dirname,'../ios/Zhaomu/Web/index.html')).href;
 const dir=process.env.SHIYU_TEST||os.tmpdir();
@@ -145,7 +145,7 @@ const dir=process.env.SHIYU_TEST||os.tmpdir();
     await $('#confirmBox .primary').click();
     await $('#editor').waitFor({state:'hidden'});
     assert.equal((await read()).markers.length,2);
-    await page.keyboard.press('Control+z');
+    await undoAndWait(page);
     assert.equal((await read()).markers.length,3);
     console.log('PASS 桌面端时间点创建、覆盖日程不引发冲突、避让截止线、凌晨时段、编辑换色、删除撤销与持久化');
 

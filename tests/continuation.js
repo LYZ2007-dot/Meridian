@@ -3,7 +3,7 @@ const {chromium}=require('playwright');
 const assert=require('node:assert/strict');
 const path=require('node:path');
 const P=require('../src/model');
-const {setPlan}=require('./week-plan');
+const {setPlan,undoAndWait}=require('./week-plan');
 const url=require('node:url').pathToFileURL(path.resolve(__dirname,'../Meridian.html')).href;
 const dir=process.env.SHIYU_TEST||require('node:os').tmpdir();
 
@@ -76,7 +76,7 @@ const dir=process.env.SHIYU_TEST||require('node:os').tmpdir();
     assert.equal(await row(circuit,true).count(),0);
     assert.equal(await row(report,true).count(),1);
     assert.deepEqual(await drop(circuit,19,15),plan);
-    await page.keyboard.press('Control+z');
+    await undoAndWait(page);
     assert.deepEqual(await read(),closedFirstTwo);
     await drop(circuit,19,14,{old:true});
     plan=await drop(report,19,15);
@@ -113,14 +113,14 @@ const dir=process.env.SHIYU_TEST||require('node:os').tmpdir();
     await member(circuit,20).locator('[data-done]').click();
     assert.equal(await $('.session-item.done[data-member="'+circuit.id+'"]').count(),1);
     assert.equal(await row(circuit).count(),1);
-    await page.keyboard.press('Control+z');
+    await undoAndWait(page);
     assert.deepEqual(await read(),plan);
     // Clicking done on sidebar completes the whole task across all days and exits todo.
     await row(circuit).locator('[data-done]').click();
     assert.equal(await $('#inbox .task-row').count(),0);
     assert.equal(await $('.session-item.done[data-member="'+circuit.id+'"]').count(),3);
     assert.equal((await read()).tasks.length,4);
-    await page.keyboard.press('Control+z');
+    await undoAndWait(page);
     assert.deepEqual(await read(),plan);
     console.log('PASS 仅保存进度，稍后再次跨天续排，卡片点完成仅标本次，侧栏点完成整项结案并可撤销');
 

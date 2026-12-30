@@ -273,6 +273,9 @@ async function nativePanel(browser){
     console.log('PASS settings and perspective drafts survive a declined restore');
     const future=JSON.stringify({...legacy(),version:2});
     await page.evaluate(text=>{rawDisk=text;syncDesktop();},future);
+    // The settings close event clears the AI draft asynchronously. Until then
+    // syncDesktop defers the refresh, and reopening settings would defer it again.
+    await page.waitForFunction(()=>incompatibleDisk);
     await page.click('#viewSettings');await restore(page,mixed());
     assert.match(await page.innerText('#confirmBox'),/当前存储包含新版字段/);
     await page.click('#confirmBox .primary');

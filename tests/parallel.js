@@ -3,7 +3,7 @@ const {chromium}=require('playwright');
 const assert=require('node:assert/strict');
 const path=require('node:path');
 const P=require('../src/model');
-const {setPlan}=require('./week-plan');
+const {setPlan,undoAndWait}=require('./week-plan');
 const url=require('node:url').pathToFileURL(path.resolve(__dirname,'../Meridian.html')).href;
 const dir=process.env.SHIYU_TEST||require('node:os').tmpdir();
 const make=(title,color)=>({...P.blank(),title,color});
@@ -65,7 +65,7 @@ const plan={...P.initial(),startHour:13,zoom:84,tasks:[...pair,...trio,...same],
     const moved=await read();
     assert.equal(moved.sessions[1].start,'2026-12-20T14:30');
     assert.deepEqual(moved.sessions[1].items,plan.sessions[1].items);
-    await page.keyboard.press('Control+z');
+    await undoAndWait(page);
     assert.deepEqual((await read()).sessions,plan.sessions);
     console.log('PASS 拖动竖线能移动整组，保留各项进度，可撤销');
     const one=P.scheduled(make('复习高等数学',0),'2026-12-19T14:00','2026-12-19T18:00');
@@ -121,7 +121,7 @@ const plan={...P.initial(),startHour:13,zoom:84,tasks:[...pair,...trio,...same],
     await card(2).locator('[data-done]').nth(1).click();
     assert.equal(await card(2).locator('svg.done-stamp').count(),2);
     assert.equal(await card(2).locator('.session-strip').nth(1).locator('svg.done-stamp').count(),0);
-    await page.keyboard.press('Control+z');
+    await undoAndWait(page);
     assert.equal(await card(2).locator('svg.done-stamp').count(),3);
     console.log('PASS 并列事项默认对勾模式：单项、相邻多项、整组完成、取消中间一项与撤销还原');
     // Switch to green slash mode in settings: live refresh preserves gradient fades and continuous card stripes.
@@ -148,7 +148,7 @@ const plan={...P.initial(),startHour:13,zoom:84,tasks:[...pair,...trio,...same],
     await card(2).locator('[data-done]').nth(1).click();
     assert.equal(await card(2).locator('.completed-run').count(),2);
     assert.equal(await card(2).locator('.completed-card').count(),0);
-    await page.keyboard.press('Control+z');
+    await undoAndWait(page);
     assert.equal(await card(2).locator('.completed-card').count(),1);
     assert.deepEqual(errors,[]);
     console.log('PASS 并列事项斜线模式：单项边缘淡出、相邻两项共享斜线、整组完成覆盖整卡、取消中间一项后分开和撤销还原');
