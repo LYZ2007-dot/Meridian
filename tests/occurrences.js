@@ -3,7 +3,7 @@ const {chromium}=require('playwright');
 const assert=require('node:assert/strict');
 const path=require('node:path');
 const P=require('../src/model');
-const {setPlan}=require('./week-plan');
+const {setPlan,undoAndWait}=require('./week-plan');
 const url=require('node:url').pathToFileURL(path.resolve(__dirname,'../Meridian.html')).href;
 const dir=process.env.SHIYU_TEST||require('node:os').tmpdir();
 
@@ -20,7 +20,7 @@ const dir=process.env.SHIYU_TEST||require('node:os').tmpdir();
   const member=(s,t)=>$('[data-session="'+s+'"] [data-member="'+t.id+'"]');
   const row=t=>$('.group:not(.c3) .task-row[data-id="'+t.id+'"]');
   const click=s=>$(s).click();
-  const undo=async()=>{await page.keyboard.press('Control+z');await page.waitForTimeout(45);};
+  const undo=()=>undoAndWait(page);
   const to=async(n,hour)=>{
     const col=await $('.column[data-day="2026-12-'+n+'"]').boundingBox();
     return [col.x+col.width/2,col.y+(hour-6)*60];

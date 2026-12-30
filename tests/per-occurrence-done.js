@@ -5,7 +5,7 @@ const path=require('node:path');
 const os=require('node:os');
 const {pathToFileURL}=require('node:url');
 const P=require('../src/model');
-const {setPlan}=require('./week-plan');
+const {setPlan,undoAndWait}=require('./week-plan');
 
 const desktopUrl=pathToFileURL(path.resolve(__dirname,'../Meridian.html')).href;
 const mobileUrl=pathToFileURL(path.resolve(__dirname,'../ios/Zhaomu/Web/index.html')).href;
@@ -114,7 +114,7 @@ const dir=process.env.SHIYU_TEST||os.tmpdir();
     assert.equal(await slot('fri').locator('.incomplete-stamp').count(),1,'整项结案不得篡改历史红叉');
     assert.equal(await slot('sun').locator('.done-stamp').count(),1);
     // Ctrl+Z undoes whole-task completion cleanly
-    await page.keyboard.press('Control+z');
+    await undoAndWait(page);
     assert.equal(await row(proj.id).count(),1);
     assert.equal(await slot('sun').locator('.done-stamp').count(),0);
 
@@ -135,7 +135,7 @@ const dir=process.env.SHIYU_TEST||os.tmpdir();
     await $('#editForm .primary').click();
     assert.equal(await row(rProj.id).count(),1,'已完成周六切待安排不得误结案整项');
     assert.equal(await slot('rsun').locator('.done-stamp').count(),0,'已完成周六切待安排不得误结案周天');
-    await page.keyboard.press('Control+z');
+    await undoAndWait(page);
     await slot('rsat').dblclick();
     await $('#extendable').uncheck();
     await $('#editForm .primary').click();

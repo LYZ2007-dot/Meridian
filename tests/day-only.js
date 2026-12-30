@@ -5,7 +5,7 @@ const path=require('node:path');
 const os=require('node:os');
 const {pathToFileURL}=require('node:url');
 const P=require('../src/model');
-const {setPlan}=require('./week-plan');
+const {setPlan,undoAndWait}=require('./week-plan');
 const desktopUrl=pathToFileURL(path.resolve(__dirname,'../Meridian.html')).href;
 const mobileUrl=pathToFileURL(path.resolve(__dirname,'../ios/Zhaomu/Web/index.html')).href;
 const dir=process.env.SHIYU_TEST||os.tmpdir();
@@ -81,7 +81,7 @@ const dir=process.env.SHIYU_TEST||os.tmpdir();
     assert.ok(!(await row('整理实验数据').innerText()).includes('待续'));
 
     // Undo to return to hidden #dayLists state and test dragging onto day header when #dayLists is hidden
-    await page.keyboard.press('Control+z');
+    await undoAndWait(page);
     assert.ok(await $('#dayLists').isHidden());
 
     // 2. Drag ordinary todo from sidebar onto Tuesday (冬至) date header while #dayLists is hidden
@@ -161,7 +161,7 @@ const dir=process.env.SHIYU_TEST||os.tmpdir();
     assert.ok(!data.sessions.some(s=>s.items.some(i=>i.taskId===milk.id)));
 
     // Undo -> back to Friday #dayLists
-    await page.keyboard.press('Control+z');
+    await undoAndWait(page);
     assert.equal(await dayCard('买牛奶').count(),1);
 
     // 9. Mark ordinary date-only task as incomplete (red X) -> exits left sidebar, keeps red X on card

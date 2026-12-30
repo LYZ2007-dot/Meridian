@@ -2,7 +2,7 @@
 const {chromium}=require('playwright');
 const assert=require('node:assert/strict');
 const path=require('node:path');
-const {setPlan}=require('./week-plan');
+const {setPlan,undoAndWait}=require('./week-plan');
 const url=require('node:url').pathToFileURL(path.resolve(__dirname,'../Meridian.html')).href;
 const dir=process.env.SHIYU_TEST||require('node:os').tmpdir();
 (async()=>{
@@ -66,7 +66,7 @@ const dir=process.env.SHIYU_TEST||require('node:os').tmpdir();
     assert.equal(greenPen.pointer,'none');
     assert.ok(greenPen.height>40);
     console.log('PASS 默认绿色对勾与红叉笔宽、不透明度、比例一致');
-    await p.keyboard.press('Control+z');
+    await undoAndWait(p);
     assert.equal(await $('.incomplete-stamp').count(),1);
     assert.equal(await gymRows.count(),0);
     await gym.locator('.task-cross').click();

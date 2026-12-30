@@ -3,7 +3,7 @@ const {chromium}=require('playwright');
 const assert=require('node:assert/strict');
 const path=require('node:path');
 const P=require('../src/model');
-const {setPlan}=require('./week-plan');
+const {setPlan,undoAndWait}=require('./week-plan');
 const url=require('node:url').pathToFileURL(path.resolve(__dirname,'../Meridian.html')).href;
 const dir=process.env.SHIYU_TEST||require('node:os').tmpdir();
 (async()=>{
@@ -75,7 +75,7 @@ const dir=process.env.SHIYU_TEST||require('node:os').tmpdir();
     assert.deepEqual(data.sessions[0],original.sessions[0]);
     assert.deepEqual(data.sessions[1],{...original.sessions[1],items:[{taskId:peer.id}]});
     assert.equal(await $('.event').count(),2);
-    await page.keyboard.press('Control+z');assert.deepEqual(await read(),P.wire(original));
+    await undoAndWait(page);assert.deepEqual(await read(),P.wire(original));
     await $('.day-list [data-member="'+t.id+'"]').click();
     assert.ok(await $('#extendable').isChecked());
     assert.ok(await $('[data-timed="day"].active').isVisible());

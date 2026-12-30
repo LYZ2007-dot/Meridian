@@ -2,7 +2,7 @@
 const assert=require('node:assert/strict');
 const {chromium}=require('playwright');
 const path=require('node:path');
-const {setPlan}=require('./week-plan');
+const {setPlan,undoAndWait}=require('./week-plan');
 const {initial}=require('../src/model');
 const url=require('node:url').pathToFileURL(path.resolve(__dirname,'../Meridian.html')).href;
 const os=require('node:os');
@@ -128,7 +128,7 @@ assert.equal(await num('.group.c2 .task-row.unplanned'),1);
 assert.equal((await task(title)).start,null);
 assert.equal((await task(title)).duration,60);
 assert.equal((await task(title)).location,'会议室 203');
-await page.keyboard.press('Control+z');
+await undoAndWait(page);
 assert.equal(await num('.event'),2);
 console.log('PASS 完成保留、关闭重开、恢复未完成、拖回待办、撤销');
 await page.keyboard.press('Control+k');
