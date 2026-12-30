@@ -80,10 +80,10 @@ module.exports=function tables(report){
   const engines=['edge','webkit'].filter(t=>report[t]?.limits?.quota);
   for(const t of engines){
     const {rows}=report[t].limits.quota;
-    add(labels[t]+' 三份副本','档案 UTF-8字节 单份码元 三份总码元 UTF-16字节 试写ms 实写结果 有基线编辑',
+    add(labels[t]+' 旧三副本对照与当前实写','档案 UTF-8字节 单份码元 旧三份总码元 旧UTF-16字节 旧试写ms 旧实写结果 有基线编辑 当前总码元 恢复上一版 PUT状态',
       Object.entries(rows).map(([name,row])=>[name,row.bytes,row.units,row.total,row.utf16,
         median(row.attempts.map(x=>x.elapsed)),firstFailure(row),
-        row.edit==='baseline full'?'基线已满':row.edit?.saved?'成功':row.edit?'失败并回滚':'—']));
+        row.edit?.saved?'成功':'—',row.edit?.units??'—',row.edit?.restored?'成功':'—',row.edit?.puts.join('→')??'—']));
   }
   return output;
 };

@@ -43,7 +43,7 @@
         !(value.conflict.rev===null||/^"[\x21\x23-\x7e]+"$/.test(value.conflict.rev))))throw fail('invalid_state');
     return value;
   }
-  const encode=s=>JSON.stringify({...s,syncBase:s.syncBase&&P.wire(s.syncBase)});
+  const encode=s=>JSON.stringify({...s,syncBase:null});
   function available(){
     return active&&(!id||!authFailed)&&!document.hidden&&navigator.onLine!==false&&state.enabled&&!state.needsLogin&&
       !M.locked&&!settingsChanged&&!switching&&!configuring&&!broken&&!!token();
@@ -83,12 +83,12 @@
   }
   // Compare the live session as well as its generation. A storage event may
   // still be queued when a suspended tab resumes a fetch or a form submit.
-  async function locked(work,credentials=!!credential,verify){
+  async function locked(work,options={}){
     try{
       return await profiles.run(ctx=>{
         if(!currentOnDisk()||(id&&credential&&!DesktopSync.same(ctx.session,credential)))throw fail('stale');
         return work(ctx);
-      },{credentials,verify});
+      },options);
     }catch(e){
       if(e.code==='stale')invalidate();
       throw e;
@@ -96,6 +96,16 @@
   }
   function putState(ctx,changes){
     const next={...state,...changes};
+    if(Object.hasOwn(changes,'syncBase'))delete next.resumeRev;
+    if(next.syncBase!==state.syncBase){
+      if(next.syncBase){
+        next.baseRef=profiles.epoch();
+        ctx.copies.put({baseRef:next.baseRef,text:P.serialize(next.syncBase)},key);
+      }else{
+        delete next.baseRef;
+        ctx.copies.delete(key);
+      }
+    }
     const text=encode(next);
     if(text!==stored)ctx.set(key,text);
     const previous=state,raw=stored;
@@ -108,7 +118,7 @@
       await locked(ctx=>{
         if(generation!==configGeneration||(request&&!request.current())||switching||broken)throw fail('aborted');
         putState(ctx,changes);
-      });
+      },{writes:[key]});
       return true;
     }catch(e){
       if(!settingsChanged&&e.code!=='aborted')storageError=quota;
@@ -116,7 +126,7 @@
     }finally{update();}
   }
   async function writePlan(value,{backup,commit,track,guard,verify}){
-    if(switching||broken){M.toast('档案切换中或配置损坏，已暂停写入。');return false;}
+    if(switching||broken){M.toast(broken?'未保存，存储不可用或配置损坏。请在设置中导出本机备份。':'档案切换中，已暂停写入。');return false;}
     const {id:profileKey,version:profileEpoch}=profiles,generation=configGeneration;
     try{
       return await locked(ctx=>{
@@ -129,13 +139,13 @@
           const bytes=new TextEncoder().encode(value).byteLength;
           if(bytes>P.MAX_SYNC_BYTES){M.toast(M.limitMessage(bytes));return false;}
         }
-        if(old&&backup)ctx.set(profiles.key+'.previous',old);
+        if(old&&backup)ctx.copies.put(old,profiles.key+'.previous');
         ctx.set(profiles.key,value);
         track(ctx);
         if(commit)putState(ctx,commit.changes);
         else if(!state.dirty)putState(ctx,{dirty:true});
         return true;
-      },!!credential,verify);
+      },{writes:[profiles.key,key],verify});
     }catch(e){
       if(settingsChanged){M.toast(stale);return false;}
       throw e;
@@ -230,7 +240,7 @@
           ctx.store.delete(id);
           credential=null;
           putState(ctx,revoked);
-        });
+        },{writes:[key]});
       }catch{
         // If IDB aborts, still drop the bearer and try to persist the pause.
         credential=null;
@@ -353,7 +363,18 @@
     await withOperation(async(controller,signal)=>{
       const client=createClient(controller);
       const {syncBase:base,remoteRev:baseRev}=state;
-      const result=await client.sync({base,baseRev,local:draft,signal});
+      let result;
+      if(id&&!base&&state.resumeRev){
+        result=await client.sync({signal});
+        if(!controller.current()||!currentOnDisk()||authFailed)return;
+        if(result.ok&&!DesktopSync.same(draft,result.plan)){
+          if(result.rev===state.resumeRev&&result.plan){
+            result=await client.sync({base:result.plan,baseRev:result.rev,local:draft,signal});
+          }else if(state.dirty||!result.plan){
+            result={ok:false,code:'Conflict',remoteRev:result.rev};
+          }
+        }
+      }else result=await client.sync({base,baseRev,local:draft,signal});
       if(!controller.current()||!currentOnDisk()||authFailed)return;
       if(!result.ok){await record(result,controller);return;}
       if(M.busy||M.blocksSyncUpdate&&!DesktopSync.same(draft,result.plan)){
@@ -530,13 +551,14 @@
   }
   async function start(){
     try{
-      stored=localStorage.getItem(key);
-      state=decode(stored,id);
+      const loaded=await profiles.loadSettings();
+      stored=loaded.raw;
+      state=decode(loaded.text,id);
       if(id){
         serverOrigin(location.origin);
         if(localStorage.getItem(profiles.key)===null)throw fail('invalid_state');
         let session;
-        try{session=await locked(ctx=>ctx.session,true);}catch{}
+        try{session=await locked(ctx=>ctx.session);}catch{}
         if(!state.needsLogin&&session?.profileKey===id&&session.serverUrl===location.origin&&session.username===state.username&&
            /^ms_[\w-]{42}[AEIMQUYcgkosw048]$/.test(session.token)&&state.sessionEpoch===profiles.version&&
            await profiles.identity(session.userId)===id){
@@ -550,7 +572,7 @@
         legacyCheck=true;
         state.enabled=false;
       }
-      if(state.enabled&&!M.locked){
+      if(state.enabled&&!M.locked&&!(id&&state.resumeRev)){
         const dirty=!DesktopSync.same(M.data,state.syncBase??P.initial());
         if(dirty!==state.dirty)await save({dirty});
       }
@@ -733,7 +755,7 @@
     let passwordChanged=false;
     try{
       if(action==='changePassword'){
-        await locked(()=>{},true);
+        await locked(()=>{});
         await auth(credential).changePassword(payload,{signal:AbortSignal.timeout(12000)});
         passwordChanged=true;
         message='密码已修改，请重新登录。';
@@ -743,18 +765,11 @@
       const previous=await locked(ctx=>{
         checkSwitch(target,keepConflict);
         const session=credential;
-        if(id&&target!==id&&state.enabled)ctx.set(key,encode({...state,enabled:false}));
-        if(next){
-          if(requireCandidate()!==next)throw fail('candidate_expired');
-          const preview=profiles.snapshot(target);
-          if(next.exists!==preview.some(v=>v!==null))throw fail('state_changed');
-          const config=next.exists?decode(preview[2],true):{...defaults,dirty:!!copy};
-          if(next.exists)DesktopSync.parse(preview[0]);
-          profiles.activate(ctx,next.session,preview,copy,{...config,lastError:'',
-            username:next.session.username,emailVerified:next.emailVerified});
-        }else profiles.activate(ctx,null);
+        if(next&&requireCandidate()!==next)throw fail('candidate_expired');
+        if(next&&next.exists!==profiles.exists(target))throw fail('state_changed');
+        profiles.activate(ctx,next?.session,copy,decode,{...defaults,dirty:!!copy,emailVerified:next?.emailVerified});
         return session;
-      },true);
+      },profiles.switchKeys(target));
       M.disposeView?.();
       clearTimeout(expiry);candidate=null;credential=null;
       if(logout){
@@ -810,7 +825,7 @@
         const profileKey=await profiles.identity(user.id);
         if(!currentOnDisk())throw fail('stale');
         const session={profileKey,userId:user.id,username:user.username,serverUrl:location.origin,token};
-        const exists=profiles.snapshot(profileKey).some(v=>v!==null);
+        const exists=profiles.exists(profileKey);
         candidate={session,until:Date.now()+300000,exists,emailVerified:user.emailVerified};
         expiry=setTimeout(cancelAccount,300000);
         return {username:user.username,exists,recoveryCode};

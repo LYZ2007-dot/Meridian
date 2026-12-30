@@ -13,6 +13,34 @@ const assetsDir=path.resolve(__dirname,'../ios/Zhaomu/Web');
 const token='meridian-mobile-test-secret';
 const key='shiyu.planner.v1';
 const cloudKey=key+'.cloud';
+// Check the committed bytes independently of the app's in-memory state.
+async function diskSnapshot(k){
+  const db=await new Promise((resolve,reject)=>{
+    const request=indexedDB.open('meridian-auth-v2',2);
+    request.onupgradeneeded=()=>{
+      if(!request.result.objectStoreNames.contains('sessions'))request.result.createObjectStore('sessions',{keyPath:'profileKey'});
+      request.result.createObjectStore('copies');
+    };
+    request.onsuccess=()=>resolve(request.result);
+    request.onerror=()=>reject(request.error);
+  });
+  try{
+    const store=db.transaction('copies').objectStore('copies');
+    const [parked,previous,base]=await Promise.all([k,k+'.previous',k+'.cloud'].map(name=>new Promise((resolve,reject)=>{
+      const request=store.get(name);
+      request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);
+    })));
+    const settings=JSON.parse(localStorage.getItem(k+'.cloud'));
+    if(settings?.baseRef){
+      if(settings.baseRef!==base?.baseRef||settings.syncBase!==null)throw Error('Mismatched sync base');
+      delete settings.baseRef;
+      settings.syncBase=JSON.parse(base.text);
+    }else if(base)throw Error('Leaked baseline');
+    const plan=localStorage.getItem(k);
+    if(parked!==undefined&&(plan!==null||previous!==undefined||base))throw Error('Leaked inactive profile data');
+    return [plan??parked??null,localStorage.getItem(k+'.previous')??previous??null,settings&&JSON.stringify(settings)];
+  }finally{db.close();}
+}
 const day='2026-12-24';
 const task=(title,hour)=>({...P.blank(),title,start:day+'T'+hour+':00',end:day+'T'+hour+':30',duration:30});
 const replaceTitle=(plan,id,title)=>({...plan,tasks:plan.tasks.map(t=>t.id===id?{...t,title}:t)});
@@ -104,7 +132,10 @@ async function accountScenarios(browser,mobile,engine,screenshots){
   const fill=(name,value)=>$('#auth-'+name).fill(value);
   const settings=async()=>{if(!await $('#cloudEnabled').isVisible())await tap('#settings');};
   const active=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('shiyu.planner.v2.active')));
-  const read=k=>page.evaluate(k=>localStorage.getItem(k),k);
+  const read=async k=>{
+    const name=k.replace(/\.(previous|cloud)$/,'');
+    return (await page.evaluate(diskSnapshot,name))[k===name?0:k.endsWith('.cloud')?2:1];
+  };
   const data=()=>page.evaluate(()=>Mobile.data);
   // A warm profile can already display the previous successful timestamp.
   // Wait for this handshake before deliberately going offline or reloading.
@@ -165,7 +196,11 @@ async function accountScenarios(browser,mobile,engine,screenshots){
   }
   const username='MeridianMobileAccountLongName123',email='phone@example.test';
   const password=randomBytes(18).toString('hex');
-  const offline=P.validate({...P.initial(),tasks:[task('仅在离线根','08')]});
+  // The offline root and its copy in B would exceed WebKit's LS quota together.
+  const fixtures=require('../scripts/perf/profiles.cjs');
+  const offline=fixtures.grow({...P.initial(),tasks:[task('仅在离线根','08')],
+    memos:fixtures.profile('1-year').memos},1700000,0,true);
+  assert.ok(P.serialize(offline).length>1310720);
   const auth=createAuthClient({baseUrl:origin});
   const remote=token=>createClient({baseUrl:origin,token});
   try{
@@ -516,7 +551,7 @@ async function accountScenarios(browser,mobile,engine,screenshots){
     await other.locator('#auth-password').fill(password);
     await other.locator('#authSubmit').tap();
     await other.locator('#copyOffline').tap();
-    assert.match(await other.locator('#confirmBody').innerText(),/1 件事项.*另一个账号.*摘要/);
+    await other.locator('#confirmBody').filter({hasText:/1 件事项.*另一个账号.*摘要/}).waitFor();
     await other.locator('#confirmCancel').tap();
     assert.equal((await active()).profileKey,aID);
     await other.locator('#copyOffline').tap();
@@ -717,7 +752,7 @@ async function verificationScenarios(browser,mobile){
         assert.equal(disabled.status,200);
       }
       await page.waitForFunction(code=>window.closedWith===code&&Mobile.sync.settings.needsLogin,code);
-      const snapshot=()=>page.evaluate(id=>MobileProfiles.snapshot(id),accountId);
+      const snapshot=()=>page.evaluate(diskSnapshot,'shiyu.planner.v2.'+accountId);
       const before=await snapshot();
       assert.equal(JSON.parse(before[2]).conflict.code,'Conflict');
       await tap('#logout');await tap('#confirmOK');
@@ -729,7 +764,10 @@ async function verificationScenarios(browser,mobile){
       await page.locator('#cloudToken').waitFor();
       assert.deepEqual(await sessionRows(page),[]);
       assert.equal(await page.evaluate(()=>MobileProfiles.id),null);
-      assert.deepEqual(await snapshot(),before);
+      const after=await snapshot();
+      assert.equal(after[0],before[0]);assert.equal(after[1],null);
+      assert.deepEqual(JSON.parse(after[2]).conflict,JSON.parse(before[2]).conflict);
+      assert.equal(JSON.parse(after[2]).syncBase,null);
       assert.deepEqual(JSON.parse(before[0]),P.wire(draft));
       console.log('PASS WS '+code+' with unresolved conflict requires two confirmations and preserves the account copy');
     }
@@ -776,7 +814,7 @@ async function accountRaces(browser,mobile){
     const peer=await context.newPage();
     await peer.goto(origin);await page.goto(origin);
     // Prepare the auth store through the app before checking that it stays empty.
-    await peer.evaluate(()=>MobileProfiles.run(()=>{},{credentials:true}));
+    await peer.evaluate(()=>MobileProfiles.run(()=>{}));
     let recovery,offline;
     for(const action of ['register','reset-password']){
       await openLogin();
@@ -825,7 +863,8 @@ async function accountRaces(browser,mobile){
       await tap('#'+action);await tap('#confirmOK');
       await $('#profileNotice').filter({hasText:/本机已退出，远端注销未确认/}).waitFor();
       await detached();
-      const saved=await page.evaluate(k=>[JSON.parse(localStorage.getItem(k)),JSON.parse(localStorage.getItem(k+'.cloud'))],accountKey);
+      const [plan,,config]=await page.evaluate(diskSnapshot,accountKey);
+      const saved=[JSON.parse(plan),JSON.parse(config)];
       assert.deepEqual(saved[0],P.wire(copy));assert.equal(saved[1].enabled,false);assert.equal(saved[1].dirty,true);
       await context.setOffline(false);
       await $('#cloudToken').waitFor();
@@ -877,8 +916,10 @@ async function accountRaces(browser,mobile){
     // publishes needsLogin while this window has its logout prompt open.
     await login();await tap('#logout');
     await page.evaluate(()=>dispatchEvent(new Event('pagehide')));
+    await until(()=>server.meridian.socketCount()===0,'old socket still closing');
     const listener=await context.newPage();
     await listener.goto(origin);
+    await listener.waitForFunction(()=>Mobile.sync.status.kind==='ready');
     await until(()=>server.meridian.socketCount()===1,'missing second-window socket');
     const session=await createAuthClient({baseUrl:origin}).login({identifier:email,password});
     await createAuthClient({baseUrl:origin,token:session.token}).logoutAll();
@@ -927,7 +968,7 @@ async function legacyRaces(browser,mobile,origin){
   const errors=[];
   page.on('pageerror',()=>errors.push('page error'));
   const $=selector=>page.locator(selector);
-  const config=()=>page.evaluate(k=>JSON.parse(localStorage.getItem(k)),cloudKey);
+  const config=async()=>JSON.parse((await page.evaluate(diskSnapshot,key))[2]);
   const target='https://second.example.test';
   const planA=P.validate({...P.initial(),tasks:[task('旧来源 A','10')]}),
     planB=P.validate({...P.initial(),tasks:[task('新来源 B','11')]});
@@ -1059,7 +1100,7 @@ async function collections(browser,mobile){
     return p;
   }
   const enable=p=>p.evaluate(token=>Mobile.sync.configure({enabled:true,serverUrl:location.origin,token}),token);
-  const saved=p=>p.evaluate(key=>[key,key+'.previous',key+'.cloud'].map(k=>localStorage.getItem(k)),key);
+  const saved=p=>p.evaluate(diskSnapshot,key);
   const ready=p=>p.waitForFunction(()=>Mobile.sync.status.kind==='ready');
   async function mergedLimit(deferred){
     const client=createClient({baseUrl:origin,token});
@@ -1181,15 +1222,49 @@ async function collections(browser,mobile){
     const cold=await open();
     await cold.evaluate(({key,plan})=>{
       localStorage.setItem(key,JSON.stringify(plan));
+      localStorage.setItem(key+'.previous',Planner.serialize({...Planner.initial(),zoom:90}));
       localStorage.setItem(key+'.cloud',JSON.stringify({enabled:false,dirty:false,syncBase:plan,remoteRev:'"old"',
         lastError:'',conflict:null,lastSyncedAt:null,token:'',serverUrl:''}));
     },{key,plan:legacy()});
     const raw=await saved(cold);await cold.reload();await cold.waitForSelector('#app:not([inert])');
-    assert.deepEqual(await saved(cold),raw);
+    const migrated=await saved(cold);
+    assert.deepEqual(migrated.slice(0,2),raw.slice(0,2));
+    assert.deepEqual(JSON.parse(migrated[2]),JSON.parse(raw[2]));
     assert.deepEqual(await cold.evaluate(()=>Mobile.data),P.initial());
     assert.ok(await cold.evaluate(()=>Mobile.change({...Mobile.data,zoom:84})));
     assert.deepEqual(JSON.parse((await saved(cold))[2]).syncBase,legacy());
-    console.log('PASS legacy wire baselines and original plan bytes survive cold load without empty arrays');
+    assert.equal(await cold.evaluate(k=>localStorage.getItem(k+'.previous'),key),null);
+    assert.equal(await cold.evaluate(()=>Mobile.previous()),raw[0]);
+    await cold.click('#settings');await cold.click('[data-action=previous]');await cold.click('#confirmOK');
+    await cold.waitForFunction(()=>!Mobile.busy&&Mobile.data.zoom===Planner.initial().zoom);
+    assert.equal(JSON.parse(await cold.evaluate(()=>Mobile.previous())).zoom,84);
+    console.log('PASS embedded legacy base and previous migrate, restore and rotate without rewriting the original on load');
+
+    const committed=await saved(cold);
+    // Crash after LS publication, before the IDB commit. The durable undo
+    // image is the only source from which the next page can roll back.
+    await cold.evaluate(async k=>{
+      const token='a'.repeat(32);
+      await MobileProfiles.run(({copies})=>copies.put({token,entries:[[k,localStorage.getItem(k)]]},'!undo'));
+      localStorage.setItem('meridian.profiles.pending',token);
+      localStorage.setItem(k,'interrupted');
+    },key);
+    await cold.reload();await cold.waitForSelector('#app:not([inert])');
+    assert.deepEqual(await saved(cold),committed);
+    // The IDB transaction completed before the marker was cleared.
+    await cold.evaluate(()=>localStorage.setItem('meridian.profiles.pending','b'.repeat(32)));
+    await cold.reload();await cold.waitForSelector('#app:not([inert])');
+    assert.deepEqual(await saved(cold),committed);
+    assert.equal(await cold.evaluate(()=>localStorage.getItem('meridian.profiles.pending')),null);
+    await cold.addInitScript(()=>Object.defineProperty(window,'indexedDB',{value:null}));
+    await cold.reload();await cold.waitForSelector('#app:not([inert])');
+    assert.equal(await cold.evaluate(()=>Mobile.change({...Mobile.data,zoom:84})),false);
+    assert.match(await cold.innerText('#toast'),/未保存.*导出/);
+    assert.equal(await cold.evaluate(k=>localStorage.getItem(k),key),committed[0]);
+    await cold.click('#settings');
+    const [download]=await Promise.all([cold.waitForEvent('download'),cold.click('[data-action=export]')]);
+    assert.equal(await fs.readFile(await download.path(),'utf8'),committed[0]);
+    console.log('PASS interrupted publication recovery, committed marker cleanup and read-only export with IDB blocked');
   }finally{
     for(const page of pages)if(!page.isClosed())await page.close();
     server.close();server.closeAllConnections();await fs.rm(dir,{recursive:true,force:true});

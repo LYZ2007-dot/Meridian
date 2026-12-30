@@ -84,6 +84,7 @@ window.Mobile = (() => {
       return;
     }
     try{
+      if(MobileProfiles.web)await MobileProfiles.recover();
       saved=native?await native.postMessage({action:'read'}):localStorage.getItem(key);
       if(saved!==null&&!(native&&saved===''))data=DesktopSync.parse(saved);
     }catch(error){
@@ -175,7 +176,7 @@ window.Mobile = (() => {
         }
       }
     }catch(e){
-      toast('未保存，请检查本机空间或存储权限后重试');
+      toast('未保存，请检查本机空间或存储权限。可在设置中导出本机备份。');
       return false;
     }finally{
       writing=false;
@@ -211,6 +212,7 @@ window.Mobile = (() => {
   }
   async function previous(){
     if(!MobileProfiles.current())throw MobileProfiles.fail('stale');
+    if(MobileProfiles.web)return MobileProfiles.previous();
     return native?native.postMessage({action:'readPrevious'}):localStorage.getItem(prevKey);
   }
   function toggle(id,slotId=null,scope='occurrence'){

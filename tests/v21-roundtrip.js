@@ -19,8 +19,9 @@ const same=(got,want,label)=>assert.ok(isDeepStrictEqual(got,want),label);
 
 async function open(browser,kind,origin,errors){
   const desktop=kind==='desktop',native=kind==='ios';
-  const page=await browser.newPage({...(desktop?{viewport:{width:1440,height:920}}:devices['iPhone 13']),
+  const context=await browser.newContext({...(desktop?{viewport:{width:1440,height:920}}:devices['iPhone 13']),
     locale:'zh-CN',timezoneId:'Asia/Shanghai',reducedMotion:'reduce'});
+  const page=await context.newPage();
   page.on('pageerror',e=>errors.push(e.message));
   page.setDefaultTimeout(10000);
   await page.clock.setFixedTime(new Date(expected().now));
@@ -91,17 +92,26 @@ async function open(browser,kind,origin,errors){
     assert.equal(await page.evaluate(()=>window.writes),0);
     if(native)assert.equal(await page.evaluate(k=>localStorage.getItem(k),key),null);
   }
+  // Edge can lose a just-seeded 2 MiB file: value when its only document
+  // unloads immediately. Check propagation in a script-free peer first.
+  const peer=desktop&&engine==='msedge'?await context.newPage():null;
+  if(peer){
+    await peer.goto(pathToFileURL(path.resolve(__dirname,'../src/template.html')).href);
+    await page.bringToFront();
+  }
   for(const name of ['limit','legacyLimit','empty','desktop','legacy']){
     const raw=samples[name],plan=JSON.parse(raw);
     await page.evaluate(({key,native,raw})=>{
       if(native)sessionStorage.plan=raw;
       else localStorage.setItem(key,raw);
     },{key,native,raw});
+    if(peer)await peer.waitForFunction(([k,value])=>localStorage.getItem(k)===value,[key,raw],{polling:20});
     await restart(raw,plan);
     if(name==='limit'||name==='legacyLimit')assert.equal(Buffer.byteLength(await read()),2097152);
     for(const field of ['monthlyGoals','memos'])assert.equal(Object.hasOwn(plan,field),name==='empty'||name==='limit');
   }
 
+  await peer?.close();
   if(desktop)await $('.task-row[data-id=old]').dblclick();
   else {await click('#top [data-tab=tasks]');await click('[data-edit=old]');}
   const edited=structuredClone(old);

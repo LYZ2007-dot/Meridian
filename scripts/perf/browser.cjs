@@ -139,7 +139,7 @@ async function bench(plan,opts){
   const samples=[];
   for(let i=0;i<opts.rounds;i++){
     const result=await round(plan,opts);
-    if(result.check.failure)console.warn('Observed save failure:',opts.target,result.check.failure);
+    for(const op of ['move','resize','check'])assert.ok(!result[op].failure,opts.target+' '+op+' did not persist');
     samples.push(result);
   }
   return samples;

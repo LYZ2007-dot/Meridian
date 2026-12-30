@@ -77,44 +77,68 @@ async function quota({browser,origin},bounds,open,opts){
     }
     assert.ok(rows.fits.attempts.every(x=>!x.failed)&&rows.exceeds.attempts.every(x=>x.failed),
       JSON.stringify({measured,fit:rows.fits,over:rows.exceeds}));
-    // Real write order when the baseline has already been downloaded.
-    for(const name of Object.keys(F.specs)){
-      const plan=F.profile(name);
-      const state=cloud(plan);
-      const fits=await page.evaluate(({raw,key,state})=>{
-        try{localStorage.setItem(key,raw);localStorage.setItem(key+'.cloud',state);return true;}
-        catch(e){if(e.name!=='QuotaExceededError')throw e;return false;}
-        finally{localStorage.clear();}
-      },{raw:P.serialize(plan),key,state});
-      if(!fits){rows[name].edit='baseline full';continue;}
-      const app=await open(opts,plan,state,true);
+    // Keep the legacy triplicate probe as a control. Seed the actual app via
+    // a real loopback sync, even when the old embedded baseline would not fit.
+    for(const name of [...Object.keys(F.specs),'ascii']){
+      const plan=extras[name]||F.profile(name);
+      const raw=P.serialize(plan);
+      Object.assign(opts.serverState,{raw,rev:'"base"',log:[]});
+      const app=await open(opts,plan);
       try{
+        await app.page.evaluate(async()=>{
+          const error=await Mobile.sync.configure({enabled:true,serverUrl:location.origin,token:'perf-fixture'});
+          if(error)throw Error(error);
+        });
+        await app.page.waitForFunction(()=>Mobile.sync.status.kind==='ready');
+        await app.page.addInitScript(()=>Object.defineProperty(navigator,'onLine',{value:false,configurable:true}));
+        await app.page.reload();
+        await app.page.waitForSelector('#app:not([inert])');
         const edit=await app.page.evaluate(async key=>{
-          const read=k=>localStorage.getItem(key+k);
-          const before=read(''),base=read('.cloud');
+          const before=localStorage.getItem(key);
           const next={...Mobile.data,tasks:Mobile.data.tasks.map((t,i)=>i?t:{...t,title:t.title+'A'})};
           const start=performance.now();
           const saved=await Mobile.change(next);
           const elapsed=performance.now()-start;
-          const intact=Mobile.currentOnDisk()&&(saved?
-            read('.previous')===before&&read('')===Planner.serialize(next):
-            read('.previous')===null&&read('')===before&&read('.cloud')===base);
-          return {saved,intact,elapsed,message:document.querySelector('#toast').textContent};
+          const previous=await Mobile.previous(),base=await MobileProfiles.loadSettings();
+          const intact=Mobile.currentOnDisk()&&previous===before&&localStorage.getItem(key)===Planner.serialize(next)
+            &&localStorage.getItem(key+'.previous')===null&&JSON.parse(base.raw).syncBase===null
+            &&JSON.stringify(JSON.parse(base.text).syncBase)===before;
+          const units=Object.keys(localStorage).reduce((n,k)=>n+k.length+localStorage.getItem(k).length,0);
+          const restored=intact&&await Mobile.change(DesktopSync.parse(previous),'',{restore:true})
+            &&localStorage.getItem(key)===before&&await Mobile.previous()===Planner.serialize(next);
+          return {saved,intact,restored,elapsed,units,message:document.querySelector('#toast').textContent};
         },key);
-        assert.ok(edit.intact);
-        assert.equal(edit.saved,!rows[name].attempts[0].failed);
+        assert.ok(edit.saved&&edit.intact&&edit.restored,JSON.stringify(edit));
+        // Exercise a real 409 retry with the hydrated ancestor. Independent
+        // edits change different tasks, including in the ASCII-heavy control.
+        const remote=structuredClone(plan);
+        remote.tasks[1].title+='B';
+        Object.assign(opts.serverState,{raw:P.serialize(remote),rev:'"other"',log:[]});
+        await app.page.evaluate(async()=>{
+          const next=structuredClone(Mobile.data);
+          next.tasks[0].title+='A';
+          if(!await Mobile.change(next))throw Error('offline edit');
+          delete navigator.onLine;
+          window.dispatchEvent(new Event('online'));
+        });
+        await app.page.waitForFunction(()=>Mobile.sync.status.kind==='ready'&&Mobile.data.tasks[1].title.endsWith('B'));
+        remote.tasks[0].title+='A';
+        assert.ok(opts.serverState.raw===P.serialize(remote));
+        edit.puts=opts.serverState.log.filter(x=>x.method==='PUT').map(x=>x.status);
+        assert.deepEqual(edit.puts,[409,200]);
         rows[name].edit=edit;
-      }finally{await app.context.close();}
+      }finally{await app.context.close();opts.serverState.raw=null;}
     }
-    // Force the second write to fail after rotating a smaller previous version.
+    // Force the active plan write to fail with a real previous version in IDB.
     const app=await open(opts,year,cloud(year),true);
     let rollback;
     try{
-      rollback=await app.page.evaluate(async({key,limit,old})=>{
+      rollback=await app.page.evaluate(async({key,limit})=>{
         const store=localStorage;
-        store.setItem(key+'.previous',old);
+        if(!await Mobile.change({...Mobile.data,zoom:84}))throw Error('seed previous');
+        const previous=await Mobile.previous();
         const used=Object.keys(store).reduce((n,k)=>n+k.length+store.getItem(k).length,0);
-        const remaining=limit-used-store.getItem(key).length+old.length;
+        const remaining=limit-used;
         store.setItem('f','汉'.repeat(remaining-256));
         const snapshot=()=>[key,key+'.previous',key+'.cloud'].map(k=>store.getItem(k));
         const before=snapshot();
@@ -126,12 +150,12 @@ async function quota({browser,origin},bounds,open,opts){
         };
         const next={...Mobile.data,tasks:Mobile.data.tasks.map((t,i)=>i?t:{...t,notes:t.notes+'增加正文以超过配额'.repeat(80)})};
         const saved=await Mobile.change(next);
-        const intact=snapshot().every((v,i)=>v===before[i])&&Mobile.currentOnDisk();
+        const intact=snapshot().every((v,i)=>v===before[i])&&Mobile.currentOnDisk()&&await Mobile.previous()===previous;
         const message=document.querySelector('#toast').textContent;
         store.removeItem('f');
         const retry=await Mobile.change(next);
         return {saved,intact,message,errors,retry};
-      },{key,limit:measured.units,old:P.serialize(F.profile('new-user'))});
+      },{key,limit:measured.units});
       assert.deepEqual(rollback.errors,[[key,'QuotaExceededError']]);
       assert.ok(!rollback.saved&&rollback.intact&&rollback.retry);
     }finally{await app.context.close();}

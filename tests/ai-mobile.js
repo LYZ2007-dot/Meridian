@@ -107,7 +107,7 @@ async function profileRaces(browser,origin){
       const peer=await page.context().newPage();
       await peer.goto(origin);await peer.waitForSelector('#app:not([inert])');
       await peer.evaluate(()=>MobileProfiles.run(ctx=>ctx.set(MobileProfiles.pointer,
-        JSON.stringify({profileKey:'b'.repeat(64),profileEpoch:'a'.repeat(32)}))));
+        JSON.stringify({profileKey:'b'.repeat(64),profileEpoch:'a'.repeat(32)})),{writes:[MobileProfiles.pointer]}));
       await page.bringToFront();
     }else{
       // Same key, new epoch. No 'storage' event in the writing document.
@@ -139,8 +139,8 @@ async function saveRaces(browser,origin,mock){
     await page.locator('[data-ai-status]').filter({hasText:/已生成/}).waitFor();
   };
   await generate();
-  const snapshot=()=>page.evaluate(()=>[MobileProfiles.key,MobileProfiles.key+'.previous',MobileProfiles.key+'.cloud']
-    .map(k=>localStorage.getItem(k)));
+  const snapshot=()=>page.evaluate(async()=>[localStorage.getItem(MobileProfiles.key),await Mobile.previous(),
+    localStorage.getItem(MobileProfiles.key+'.cloud')]);
   const before=await snapshot();
   const save=()=>page.evaluate(()=>{window.saving=document.querySelector('[data-ai-save]').onclick();});
   const finish=async()=>{
