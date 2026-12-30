@@ -873,6 +873,11 @@ test('MCP per-occurrence done vs whole-task scope, undo and unknown-field protec
   fs.writeFileSync(file,futureText);
   assert.ok((await raw('set_outcome',{taskId,placementId:sunId,outcome:'done',revision:undoneClose.revision})).isError);
   assert.equal(fs.readFileSync(file,'utf8'),futureText);
+  rawPlan.tasks[0].title='';
+  const invalidFuture=JSON.stringify(rawPlan);
+  fs.writeFileSync(file,invalidFuture);
+  assert.ok((await raw('create_task',{title:'不可覆盖'})).isError);
+  assert.equal(fs.readFileSync(file,'utf8'),invalidFuture);
 });
 
 const F=require('./helpers/v21-fixtures.cjs');
@@ -1128,4 +1133,16 @@ test('v21 real Writer CAS rejection invalidates all four previews and observatio
   }
   assert.equal(fs.readFileSync(file,'utf8'),text);
   assert.equal(fs.readFileSync(log,'utf8'),history);
+});
+
+test('continue_task 将普通当天的进度归回原次，撤销逐字恢复旧计划',async t=>{
+  const {call,file}=await fixture(t);
+  const created=await call('create_task',{title:'旧进度',day:'2026-12-25',progress:'历史'});
+  const taskId=created.task.id;
+  const plain=await call('update_task',{taskId,extendable:false,day:'2026-12-25',revision:created.revision});
+  const before=fs.readFileSync(file,'utf8');
+  const next=await call('continue_task',{taskId,day:'2026-12-26',revision:plain.revision});
+  assert.deepEqual(next.task.placements.map(s=>s.progress),['历史','']);
+  await call('undo_last_change',{revision:next.revision});
+  assert.equal(fs.readFileSync(file,'utf8'),before);
 });

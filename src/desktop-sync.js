@@ -21,6 +21,18 @@ const DesktopSync = (model=>{
     const rows=value=>Array.isArray(value)?value.filter(object):[];
     const known=(row,keys)=>{if(Object.keys(row).some(k=>!keys.includes(k)))throw new Incompatible();};
     if(object(input))known(input,[...Object.keys(model.initial()),'sessions','markers','doneStyle','academicCalendar']);
+    for(const g of rows(input?.groups))known(g,['id','name','tone','icon']);
+    for(const t of rows(input?.tasks))known(t,['id','title','location','notes','start','end','duration','color','done',
+      'sample','incomplete','starred','extendable','progress','deadline']);
+    for(const s of rows(input?.sessions)){
+      known(s,['id','title','day','start','end','items']);
+      for(const i of rows(s.items))known(i,['taskId','progress','done','incomplete']);
+    }
+    for(const m of rows(input?.markers))known(m,['id','title','at','color']);
+    if(object(input?.academicCalendar)){
+      known(input.academicCalendar,['enabled','terms']);
+      for(const t of rows(input.academicCalendar.terms))known(t,['name','startDate','weeks','type']);
+    }
     for(const g of rows(input?.monthlyGoals))
       known(g,['id','month','title','groupId','notes','progress','done','doneAt','createdAt','updatedAt']);
     for(const m of rows(input?.memos)){

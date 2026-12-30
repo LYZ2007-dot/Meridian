@@ -534,12 +534,25 @@ const Planner = (() => {
       {...plan,sessions:plan.sessions.filter(s=>s.id!==source.id)};
   }
   const replaceTask = (plan,task) => ({...plan,tasks:plan.tasks.map(t=>t.id===task.id?task:t)});
+  // Ordinary day-only placements may store the sole item's note on its owner.
+  function plainProgressSlot(plan,task){
+    if(!task?.progress||task.start||task.extendable!==false)return;
+    const slots=sessionsFor(plan,task.id);
+    if(slots.length===1&&isPlainSession(task,slots[0])&&!slots[0].items[0].progress)return slots[0];
+  }
+  function restoreProgress(plan,task,slot){
+    return putSession(plan,{...slot,items:[{...slot.items[0],progress:task.progress}]});
+  }
   function moveMember(plan,source,taskId,target){
     let item=sessionItem(source,taskId);
     if(!item||sessionItem(target,taskId))return plan;
     const task=plan.tasks.find(t=>t.id===taskId);
     if(target.items&&task?.extendable===false){
       const {extendable,...rest}=task;
+      if(plainProgressSlot(plan,task)?.id===source.id){
+        item={...item,progress:task.progress};
+        delete rest.progress;
+      }
       plan=replaceTask(plan,withOutcome(rest,'unmarked'));
       if(outcome(task)!=='unmarked')item=withItemOutcome(item,outcome(task));
     }
@@ -712,6 +725,11 @@ const Planner = (() => {
       {id:id(),title:'',...target,items:[item]};
     if(task.extendable===false){
       const {extendable,...rest}=task;
+      const old=plainProgressSlot(plan,task);
+      if(old){
+        plan=restoreProgress(plan,task,old);
+        delete rest.progress;
+      }
       plan=replaceTask(plan,rest);
     }
     return putSession(plan,next);
@@ -729,6 +747,7 @@ const Planner = (() => {
     const selected=new Map();
     function prepare({task,mark,progress},main=false){
       const owner=original.get(task.id);
+      const old=plainProgressSlot(plan,owner);
       const prior=sessionItem(source,task.id);
       const reopen=owner?.done&&!staysClosed(owner,mark,prior);
       if(reopen){
@@ -743,6 +762,11 @@ const Planner = (() => {
       }else{
         if(!reopen)task=withOutcome(task,owner?.done?'done':'unmarked');
         if(task.extendable===false){const {extendable,...rest}=task;task=rest;}
+      }
+      if(old){
+        // Editing the source replaces its note with the explicit draft (including empty).
+        if(old.id!==source?.id)plan=restoreProgress(plan,owner,old);
+        task={...task,progress:undefined};
       }
       selected.set(task.id,task);
       return withItemOutcome({taskId:task.id,progress:progress.trim()},explicitMark(mark,prior,task.done));

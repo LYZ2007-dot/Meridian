@@ -102,6 +102,13 @@ async function standalone(browser){
   try{
     await openPage(page);
     const newer=mixed();
+    const nested=mixed();
+    nested.tasks[0].title='';
+    nested.sessions[0].items[0].future='keep';
+    await load(JSON.stringify(nested));
+    assert.equal(await page.evaluate(()=>incompatibleDisk),true);
+    assert.equal(await page.evaluate(()=>change(initial(),'',true,true)),false);
+    assert.equal(await disk(page),JSON.stringify(nested));
     newer.memos[0].future='仍须保留';
     const raw=JSON.stringify(newer);
     await load(raw);

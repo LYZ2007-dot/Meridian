@@ -114,6 +114,7 @@ test('Muse discovers the Windows MCP tools and '+(readOnly?'queries an empty pro
           assert.equal(step,2);
           assert.equal(value.total,1);
           assert.equal(value.tasks[0].id,created.task.id);
+          assert.deepEqual(value.tasks[0].placements,created.task.placements);
           assert.equal(value.tasks[0].title,title);
           assert.equal(value.revision,created.revision);
         }

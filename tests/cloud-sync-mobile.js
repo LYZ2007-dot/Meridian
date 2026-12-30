@@ -1195,6 +1195,50 @@ async function collections(browser,mobile){
     server.close();server.closeAllConnections();await fs.rm(dir,{recursive:true,force:true});
   }
 }
+async function manualConflict(browser,mobile,origin){
+  const {sized}=require('./helpers/v21-fixtures.cjs');
+  for(const kind of ['bom','utf8','disconnect','abort']){
+    const page=await browser.newPage(mobile);
+    try{
+      await page.addInitScript(({key,token,kind,body})=>{
+        localStorage.setItem(key,body);
+        localStorage.setItem(key+'.cloud',JSON.stringify({enabled:true,serverUrl:'',token,
+          syncBase:null,remoteRev:null,dirty:true,conflict:{code:'Conflict',rev:'"first"'}}));
+        window.puts=0;
+        window.fetch=async(url,options)=>{
+          if(options.method!=='PUT')return new Response(null,{status:503});
+          window.puts++;
+          const stream=new ReadableStream({
+            start(c){
+              if(kind==='abort')return c.error(new DOMException('abort','AbortError'));
+              if(kind==='disconnect')return c.error(new TypeError('connection lost'));
+              if(kind==='bom'){
+                c.enqueue(new Uint8Array([239,187,191]));
+                c.enqueue(new TextEncoder().encode(body));
+              }else{
+                const bytes=new TextEncoder().encode(body);
+                bytes[body.indexOf('paper')]=255;
+                c.enqueue(bytes);c.close();
+              }
+            },
+            cancel(){window.cancelled=true;}
+          });
+          return new Response(stream,{status:409,headers:{ETag:'"other"'}});
+        };
+      },{key,token,kind,body:P.serialize(kind==='bom'?sized(P.MAX_SYNC_BYTES-2):P.initial())});
+      await page.goto(origin);
+      await page.locator('#cloudKeepLocal').click();
+      await page.locator('#cloudConflictError').waitFor();
+      const blocked=kind==='bom'||kind==='utf8';
+      assert.equal(await page.locator('#cloudKeepLocal').isDisabled(),blocked);
+      assert.equal(await page.evaluate(()=>window.puts),1);
+      if(kind==='bom')assert.ok(await page.evaluate(()=>window.cancelled));
+      const conflict=await page.evaluate(k=>JSON.parse(localStorage.getItem(k)).conflict,cloudKey);
+      assert.deepEqual(conflict,blocked?{code:'Incompatible',rev:'"other"'}:{code:'Conflict',rev:'"first"'});
+    }finally{await page.context().close();}
+  }
+}
+
 async function run(){
   const dir=await fs.mkdtemp(path.join(os.tmpdir(),'meridian-mobile-sync-'));
   const screenshots=process.env.SHIYU_TEST||dir;
@@ -1216,6 +1260,7 @@ async function run(){
     browser=engine==='webkit'?await webkit.launch():await chromium.launch({channel:engine});
     const mobile={...devices['iPhone 13'],viewport:{width:390,height:844},deviceScaleFactor:1,
       locale:'zh-CN',timezoneId:'Asia/Shanghai',acceptDownloads:true};
+    await manualConflict(browser,mobile,origin);
     await collections(browser,mobile);
     await lanPreview(browser,mobile);
     await legacyRaces(browser,mobile,origin);

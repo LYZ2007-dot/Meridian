@@ -784,3 +784,21 @@ test('MCP 生成提示词时完整遮蔽主卡和历史中的 Bearer 凭据',()=
   assert.doesNotMatch(JSON.stringify(result),/FAKEVALUE|SECRET123|Bearer/);
   assert.equal(result.clipboardText.match(/\[已隐藏\]/g).length,2);
 });
+
+test('普通当天的有效进度可查询、续排后保留并保护取消，共用时段不串读',()=>{
+  const {run}=fixture(),taskId=run('create_task',{title:'实验',day,progress:'旧'}).task.id;
+  const plain=run('update_task',{taskId,extendable:false,day}).task;
+  const placementId=plain.placements[0].placementId;
+  assert.equal(plain.progress,'旧');
+  assert.equal(plain.placements[0].progress,'旧');
+  const schedule=()=>run('get_schedule',{start:day,end:P.shift(day,1)}).events[0].items;
+  assert.equal(schedule()[0].progress,'旧');
+  const continued=run('continue_task',{taskId,day:P.shift(day,1),progress:'新'}).task;
+  assert.deepEqual(continued.placements.map(s=>s.progress),['旧','新']);
+  assert.throws(()=>run('cancel_placement',{taskId,placementId}),/discardProgress/);
+  run('cancel_placement',{taskId,placementId,discardProgress:true});
+  const shared=fixture({...P.initial(),tasks:['a','b'].map(id=>({...P.blank(),id,title:id,progress:'别处',extendable:false})),
+    sessions:[{id:'s',title:'',day,items:[{taskId:'a'},{taskId:'b',progress:'同伴'}]}]});
+  assert.deepEqual(shared.run('list_tasks').tasks.map(t=>t.placements[0].progress),['','同伴']);
+  assert.deepEqual(shared.run('get_schedule',{start:day,end:P.shift(day,1)}).events[0].items.map(i=>i.progress),['','同伴']);
+});

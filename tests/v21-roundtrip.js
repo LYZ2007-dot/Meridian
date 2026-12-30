@@ -53,7 +53,7 @@ async function open(browser,kind,origin,errors){
   await ready();
   if(kind==='pwa')await page.waitForFunction(()=>navigator.serviceWorker.controller);
   if(!desktop){
-    const future=JSON.stringify({...old,futureField:{keep:'保留原文'}},null,2)+'\n';
+    const future=JSON.stringify({...old,tasks:[{title:'',futureField:'保留原文'}]},null,2)+'\n';
     await page.evaluate(({key,native,future,previous})=>{
       if(native){sessionStorage.plan=future;sessionStorage.previous=previous;}
       else {localStorage.setItem(key,future);localStorage.setItem(key+'.previous',previous);}

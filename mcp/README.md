@@ -119,6 +119,7 @@ Muse 可以用 `set_outcome` 指定 `placementId` 来标记可延长或多次安
 - **只定日期（普通 vs 可延长）**：
   - 普通当天事项：`create_task({title: "买牛奶", day: "2026-12-25"})` -> 默认 `extendable: false`，显示在「当天」栏且不占空档/不引发冲突；`update_task({taskId, revision, start: "2026-12-25T18:00", end: "2026-12-25T18:30"})` 可直接转为普通指定时段；`set_outcome({taskId, revision, outcome: "incomplete"})` 标红叉并退出待办
   - 可延长当天事项：`create_task({title: "复习模电", day: "2026-12-25", extendable: true})`（或传 `progress`）-> 保留单次红叉与 `continue_task` 续排能力
+  - `list_tasks` 和 `get_schedule` 按每次安排显示有效进度。普通当天事项续排或加入共用时段时，已有进度归原安排。取消该次仍需确认移除进度。
 - **单次安排级完成与红叉**：
   - 普通红叉事项转可延长：`update_task({taskId, revision, extendable: true})` -> 红叉自动迁到历史安排，事项恢复 `unmarked` 回到待办
   - 可延长单次标完成/红叉：`set_outcome({taskId, placementId, revision, outcome: "done"})`（或 `"incomplete"`）-> 仅该次安排标完成/红叉，不影响其他天的续排，事项继续留在待办可 `continue_task` 续排

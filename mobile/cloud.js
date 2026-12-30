@@ -634,11 +634,13 @@
         const validRev=/^"[\x21\x23-\x7e]+"$/.test(rev||'');
         if(response.status===404||(response.status===409&&validRev)){
           if(response.status===409){
-            const raw=await response.text();
             try{
-              if(new TextEncoder().encode(raw).length>P.MAX_SYNC_BYTES||
-                P.planBytes(DesktopSync.parse(raw))>P.MAX_SYNC_BYTES)throw fail('payload_too_large');
-            }catch{
+              await CloudSync.readPlan(response);
+              if(!controller.current())return;
+            }catch(error){
+              if(!controller.current())return;
+              if(!(error instanceof DesktopSync.TooLarge||error instanceof CloudSync.InvalidResponse||
+                   error instanceof DesktopSync.Incompatible||error instanceof SyntaxError))throw error;
               await save({conflict:{code:'Incompatible',rev}},controller);
               showResolutionError('云端日程无法读取或超过容量限制，不能覆盖。');
               return;

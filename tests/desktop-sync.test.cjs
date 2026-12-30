@@ -410,3 +410,23 @@ test('桌面真实写入前按字节检查，包括 CAS 合并及连续失败',(
   assert.throws(()=>commit({CompareWrite:()=>{calls++;return false;},Read:()=>file(F.mixed())},file(F.mixed()),F.mixed()),Conflict);
   assert.equal(calls,3);
 });
+
+test('已知字段损坏不能掩盖未来字段，旧键和纯坏档仍按原有方式处理',()=>{
+  const {mixed}=require('./helpers/v21-fixtures.cjs');
+  for(const target of [p=>p.groups[0],p=>p.tasks[0],p=>p.sessions[0],p=>p.sessions[0].items[0],
+    p=>p.markers[0],p=>p.academicCalendar,p=>p.academicCalendar.terms[0]]){
+    const p=mixed();
+    p.tasks[0].title='';
+    p.academicCalendar={enabled:true,terms:[{name:'冬',startDate:'2026-10-05',weeks:8,type:'term'}]};
+    target(p).future=true;
+    assert.throws(()=>parse(file(p)),Incompatible);
+  }
+  for(const cal of [null,[],{},undefined]){
+    const p=mixed();p.academicCalendar=cal;p.tasks[0].title='';
+    assert.throws(()=>parse(file(p)),e=>e.constructor===Error);
+  }
+  const p=mixed();
+  p.theme='unknown';p.tasks[0].sample=true;delete p.markers[0].color;
+  Object.assign(p.sessions[1],{start:null,end:null});
+  assert.equal(parse(file(p)).theme,'paper');
+});

@@ -138,6 +138,64 @@ const CloudSync = ((desktop,model)=>{
     return null;
   }
 
+  const sizeCheck=text=>{
+    const bytes=new TextEncoder().encode(text).byteLength;
+    if(bytes>model.MAX_SYNC_BYTES)throw new desktop.TooLarge(bytes);
+  };
+  async function readPlanText(response,native){
+    let bytes;
+    if(response.body?.getReader){
+      const reader=response.body.getReader(),chunks=[];
+      let length=0;
+      try{
+        while(true){
+          const {done,value}=await reader.read();
+          if(done)break;
+          length+=value.byteLength;
+          if(length>model.MAX_SYNC_BYTES){
+            // A slow peer must not delay rejection by holding cancellation open.
+            reader.cancel().catch(()=>{});
+            throw new desktop.TooLarge(length);
+          }
+          if(value.byteLength)chunks.push(value);
+        }
+      }finally{reader.releaseLock();}
+      bytes=new Uint8Array(length);
+      let offset=0;
+      for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}
+    }else if(response.arrayBuffer){
+      bytes=await response.arrayBuffer();
+      if(bytes.byteLength>model.MAX_SYNC_BYTES)throw new desktop.TooLarge(bytes.byteLength);
+    }else if(native&&response.text){
+      // The Windows bridges only expose strings. SyncHttp.Read already
+      // bounds the raw stream and decodes with strict UTF-8 before IPC.
+      const raw=await response.text();
+      sizeCheck(raw);
+      return raw;
+    }else throw new InvalidResponse();
+    try{return new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes);}
+    catch{throw new InvalidResponse();}
+  }
+  async function readPlan(response,context={},native=false){
+    context.remoteRev=response.headers.get('ETag');
+    context.remote=null;
+    delete context.remoteText;
+    const raw=await readPlanText(response,native);
+    context.remoteText=raw;
+    // Preserve the original BOM in remoteText and count it against the cap.
+    context.remote=JSON.parse(raw.replace(/^\uFEFF/,''));
+    if(!validRev(context.remoteRev))throw new InvalidResponse();
+    try{
+      const plan=desktop.parse(raw);
+      sizeCheck(model.serialize(plan));
+      return plan;
+    }
+    catch(error){
+      if(error instanceof desktop.Incompatible||error instanceof desktop.TooLarge)throw error;
+      throw new InvalidResponse();
+    }
+  }
+
   function createClient({baseUrl='',token,fetchImpl=globalThis.fetch}={}){
     if(typeof token!=='string'||!token)throw new TypeError('A sync token is required.');
     const root=baseUrl.replace(/\/$/,'');
@@ -152,63 +210,6 @@ const CloudSync = ((desktop,model)=>{
       const fail=(code,message,extra)=>failure(code,message,{...context,...extra});
       const success=(plan,rev,status)=>({ok:true,plan,rev,status});
       const httpError=response=>fail('HTTP',`Sync server returned HTTP ${response.status}.`,{httpStatus:response.status});
-      const sizeCheck=text=>{
-        const bytes=new TextEncoder().encode(text).byteLength;
-        if(bytes>model.MAX_SYNC_BYTES)throw new desktop.TooLarge(bytes);
-      };
-      async function readPlanText(response){
-        let bytes;
-        if(response.body?.getReader){
-          const reader=response.body.getReader(),chunks=[];
-          let length=0;
-          try{
-            while(true){
-              const {done,value}=await reader.read();
-              if(done)break;
-              length+=value.byteLength;
-              if(length>model.MAX_SYNC_BYTES){
-                // A slow peer must not delay rejection by holding cancellation open.
-                reader.cancel().catch(()=>{});
-                throw new desktop.TooLarge(length);
-              }
-              if(value.byteLength)chunks.push(value);
-            }
-          }finally{reader.releaseLock();}
-          bytes=new Uint8Array(length);
-          let offset=0;
-          for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}
-        }else if(response.arrayBuffer){
-          bytes=await response.arrayBuffer();
-          if(bytes.byteLength>model.MAX_SYNC_BYTES)throw new desktop.TooLarge(bytes.byteLength);
-        }else if(token==='native'&&response.text){
-          // The Windows bridges only expose strings. SyncHttp.Read already
-          // bounds the raw stream and decodes with strict UTF-8 before IPC.
-          const raw=await response.text();
-          sizeCheck(raw);
-          return raw;
-        }else throw new InvalidResponse();
-        try{return new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes);}
-        catch{throw new InvalidResponse();}
-      }
-      async function readRemote(response){
-        context.remoteRev=response.headers.get('ETag');
-        context.remote=null;
-        delete context.remoteText;
-        const raw=await readPlanText(response);
-        context.remoteText=raw;
-        // Preserve the original BOM in remoteText and count it against the cap.
-        context.remote=JSON.parse(raw.replace(/^\uFEFF/,''));
-        if(!validRev(context.remoteRev))throw new InvalidResponse();
-        try{
-          const plan=desktop.parse(raw);
-          sizeCheck(model.serialize(plan));
-          return plan;
-        }
-        catch(error){
-          if(error instanceof desktop.Incompatible||error instanceof desktop.TooLarge)throw error;
-          throw new InvalidResponse();
-        }
-      }
       try{
         if((base===null)!==(baseRev===null)||(baseRev!==null&&!validRev(baseRev)))
           return fail('InvalidState','Pass the last synced plan and its exact ETag together.');
@@ -224,7 +225,7 @@ const CloudSync = ((desktop,model)=>{
           const response=await request('plan',{signal,headers:baseRev===null?{}:{'If-None-Match':baseRev}});
           if(response.status===304&&baseRev!==null)return success(ancestor,baseRev,'unchanged');
           if(response.status===200){
-            const remote=await readRemote(response);
+            const remote=await readPlan(response,context,token==='native');
             if(unbound&&!emptyLocal&&!desktop.same(draft,remote))
               return fail('Conflict','Both devices have plans but there is no shared baseline. Choose a plan before syncing.');
             return success(remote,context.remoteRev,'pulled');
@@ -250,7 +251,7 @@ const CloudSync = ((desktop,model)=>{
           if(response.status===404&&!unbound)
             return fail('Conflict','The previously synced cloud plan is missing.',{remote:null,remoteRev:null,remoteText:undefined});
           if(response.status!==409)return httpError(response);
-          const remote=await readRemote(response);
+          const remote=await readPlan(response,context,token==='native');
           if(desktop.same(draft,remote))return success(remote,context.remoteRev,'pulled');
           if(unbound)return fail('Conflict','Another device initialized the cloud plan. Choose a plan before syncing.');
           next=desktop.merge(ancestor,draft,remote);
@@ -316,7 +317,7 @@ const CloudSync = ((desktop,model)=>{
     const ceiling=Math.min(maxMs,initialMs*2**Math.max(0,attempt));
     return Math.round(ceiling*(0.5+0.5*random()));
   }
-  return {createClient,createAuthClient,registrationError,parseSocketMessage,createEventParser,reconnectDelay};
+  return {readPlan,InvalidResponse,createClient,createAuthClient,registrationError,parseSocketMessage,createEventParser,reconnectDelay};
 })(typeof module==='object'?require('./desktop-sync'):DesktopSync,
    typeof module==='object'?require('./model'):Planner);
 if(typeof module==='object')module.exports=CloudSync;

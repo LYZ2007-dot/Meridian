@@ -737,3 +737,31 @@ test('新集合上限包含归档卡片和历史批注，错误不反射原文',
   assert.throws(()=>P.updateMonthlyGoal(p,'goal',{done:true},'2026-02-29T00:00:00.000Z'));
   assert.throws(()=>P.createMemo({...cards,memos:cards.memos.slice(0,33)},{body:'卡片',refs:rows(card,33).map(r=>r.id)}));
 });
+
+test('普通当天进度只在转为历史或加入共用时段时回迁，显式编辑优先',()=>{
+  const t={...P.blank(),title:'日程',progress:'旧',extendable:false},peer={...P.blank(),title:'同伴'};
+  const source={id:'original',title:'',day,items:[{taskId:t.id}]};
+  const target={id:'together',title:'',day:P.shift(day,1),items:[{taskId:peer.id}]};
+  const plan=P.validate({...P.initial(),tasks:[t,peer],sessions:[source,target]});
+  const row={task:t,progress:'新',mark:'unmarked'},other={task:peer,progress:'',mark:'unmarked'};
+  const check=(next,id,note)=>{
+    assert.equal(next.tasks.find(x=>x.id===t.id).progress,undefined);
+    assert.equal(P.sessionItem(next.sessions.find(s=>s.id===id),t.id).progress,note);
+  };
+  for(const next of [P.appendPlacement(plan,t,target,'新'),
+    P.arrangeSession(plan,target,target,[other,row]),
+    P.arrangeSession(plan,null,{...target,id:'next'},[other],{...row,append:true})]){
+    check(next,'original','旧');
+    assert.equal(P.sessionsFor(next,t.id)[1].items.find(i=>i.taskId===t.id).progress,'新');
+  }
+  check(P.arrangeSession(plan,source,source,[row,other]),'original','新');
+  check(P.moveMember(plan,source,t.id,target),'together','旧');
+  assert.equal(plan.tasks[0].progress,'旧');
+  assert.deepEqual(plan.sessions[0],source);
+  const fixed={...t,start:day+'T10:00',end:day+'T11:00'};
+  const both={...plan,tasks:[fixed,peer]};
+  for(const next of [P.appendPlacement(both,fixed,target),P.moveMember(both,source,t.id,target)]){
+    assert.equal(next.tasks[0].progress,'旧');
+    assert.equal(P.sessionItem(next.sessions.at(-1),t.id).progress,undefined);
+  }
+});

@@ -204,7 +204,8 @@ function describeTask(t, index, now, includeNotes) {
   const placements = P.placements(t,sessions).sort(P.byStart).map(s => {
     const item = s === t ? null : s;
     return {
-      placementId:s.id,...timingOf(s),shared:!!s.shared,progress:s.progress || '',
+      placementId:s.id,...timingOf(s),shared:!!s.shared,
+      progress:s.shared?s.progress||'':P.occurrenceProgress(t,s),
       ...(item?.done?{done:true}:{}),...(item?.incomplete?{incomplete:true}:{}),
       outcome:P.itemOutcome(t,item)
     };
@@ -371,12 +372,13 @@ function schedule(plan, name, a) {
   const event = s => ({
     placementId:s.id,title:s.title,...timingOf(s),
     items:(s.items || [{taskId:s.id,progress:s.progress}]).map(entry=>{
-      const {taskId,progress} = entry;
+      const {taskId} = entry;
       const t = tasks.get(taskId);
       const isSession = !!s.items;
       return {taskId,title:t.title,location:t.location,outcome:P.itemOutcome(t,isSession?entry:null),
         taskOutcome:P.outcome(t),groupId:t.color,
-        starred:!!t.starred,deadline:t.deadline || null,progress:progress || '',
+        starred:!!t.starred,deadline:t.deadline || null,
+        progress:s.items?.length>1?entry.progress||'':P.occurrenceProgress(t,s),
         ...(isSession && entry.done ? {done:true} : {}),
         ...(isSession && entry.incomplete ? {incomplete:true} : {})};
     })

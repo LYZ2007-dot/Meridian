@@ -72,6 +72,10 @@ async function run() {
     for (let i=0;i<100 && app.exitCode===null;i++)await delay(50);
     assert.equal(app.exitCode,0);
     assert.equal((await call('get_sync_status')).desktopRunning,false);
+    const day=P.columnDate();
+    const entry=await call('create_task',{title:'当日进度',day,progress:'原次'});
+    const original=await call('update_task',{taskId:entry.task.id,day,extendable:false,revision:entry.revision});
+    assert.equal(original.task.placements[0].progress,'原次');
     assert.equal((await call('list_memos',{memoId})).memos[0].pinned,true);
     console.log('PASS desktop goal, memo, concurrent MCP annotation, undo and file watcher');
     const result = await call('list_tasks',{taskId});
