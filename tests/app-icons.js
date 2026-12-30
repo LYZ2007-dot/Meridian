@@ -108,6 +108,60 @@ async function testDesktop(browser){
     assert.equal(await hostPage.getAttribute('html','data-app-icon'),'washi');
     assert.deepEqual(hostErrors,[]);
   }finally{await hostPage.close();}
+
+  // Desktop slow-reply test: a host setAppIcon reply arriving after >5s must not time out or roll back.
+  const slowPage=await browser.newPage({viewport:{width:1440,height:920},locale:'zh-CN',timezoneId:'Asia/Shanghai',reducedMotion:'reduce'});
+  slowPage.setDefaultTimeout(6500);
+  const slowErrors=[];
+  slowPage.on('pageerror',e=>slowErrors.push(e.message));
+  try{
+    await slowPage.clock.install();
+    const initialPlan=JSON.stringify({version:1,tasks:[]});
+    await slowPage.addInitScript(planText=>{
+      window.__SHIYU_DESKTOP__=true;
+      window.__MERIDIAN_ICON__='sundial';
+      window.__pendingIconReply__=null;
+      let saved=planText, listener;
+      window.chrome={webview:{
+        hostObjects:{sync:{planStore:{
+          Read:()=>saved,
+          CompareWrite(exp,next){if(saved!==exp)return false;saved=next;return true;}
+        }}},
+        addEventListener:(_,fn)=>{listener=fn;},
+        postMessage(msg){
+          if(!msg.includes(':'))return;
+          const [kind]=msg.split(':');
+          const req=JSON.parse(msg.slice(kind.length+1));
+          if(kind==='ui'&&req.action==='setAppIcon'){
+            window.__pendingIconReply__=()=>listener({data:{uiReply:req.id,ok:true}});
+            return;
+          }
+          const reply=kind==='ui'?{uiReply:req.id,ok:true}:
+            kind==='cloud'?{cloudReply:req.id,value:{enabled:false,authMode:'none'}}:
+            {aiReply:req.id,ok:true,configVersion:'fixture',value:{baseUrl:'',configured:false,hasKey:false,customPerspectives:[],model:''}};
+          queueMicrotask(()=>listener({data:reply}));
+        }
+      }};
+    },initialPlan);
+    await slowPage.goto(desktopUrl);
+    await slowPage.waitForFunction(()=>window.__MERIDIAN_READY__);
+    await slowPage.click('#settingsBtn');
+    await slowPage.click('#appIconField [data-app-icon="sunbeam"]');
+    await slowPage.waitForFunction(()=>typeof window.__pendingIconReply__==='function');
+    // Advance virtual clock beyond the 5s default IPC timeout while host is still flushing shortcuts.
+    await slowPage.clock.fastForward(6500);
+    assert.deepEqual(await slowPage.evaluate(()=>({
+      attr:document.documentElement.dataset.appIcon,
+      err:document.querySelector('#appIconError').textContent,
+      pressed:document.querySelector('#appIconField [data-app-icon="sunbeam"]').getAttribute('aria-pressed')
+    })),{attr:'sunbeam',err:'',pressed:'true'});
+    // Now deliver the delayed host reply and verify clean completion without rollback.
+    await slowPage.evaluate(()=>{window.__pendingIconReply__();window.__pendingIconReply__=null;});
+    await slowPage.waitForFunction(()=>window.__MERIDIAN_ICON__==='sunbeam');
+    assert.equal(await slowPage.locator('#appIconError').textContent(),'');
+    assert.equal(await slowPage.getAttribute('html','data-app-icon'),'sunbeam');
+    assert.deepEqual(slowErrors,[]);
+  }finally{await slowPage.close();}
 }
 
 async function testMobile(browser,origin){

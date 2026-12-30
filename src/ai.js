@@ -31,7 +31,7 @@ const DesktopAI=(()=>{
       if(network&&request)return reject(failure('busy'));
       const id=++sequence;
       if(request)network=id;
-      const timer=['saveConfig','clearConfig','copyInsight'].includes(action)?null:setTimeout(()=>{
+      const timer=['saveConfig','clearConfig','copyInsight','setAppIcon'].includes(action)?null:setTimeout(()=>{
         settle(id,{...(ui?{uiReply:id}:{}),error:'timeout'});
         if(request)call('cancel',{targetId:id}).catch(()=>{});
       },request?50000:5000);
