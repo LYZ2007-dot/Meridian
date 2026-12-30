@@ -14,8 +14,11 @@ window.Mobile = (() => {
   const tasks=new Map(),groups=new Map(),history=new Map();
   const undoLog=[];
   const incompatibleMessage='本机日程含有当前版本不支持的数据。请先升级 Meridian。';
-  let data=P.initial(), protectedRead=false, incompatibleRead=false, writing=false, saved=null;
+  let data=P.initial(), protectedRead=false, incompatibleRead=false, writing=false, saved=null, iconBusy=false;
   let appIcon=(()=>{
+    if(native||window.__ZHAOMU_IOS__){
+      return AppIcons.normalize(typeof window.__MERIDIAN_ICON__==='string'?window.__MERIDIAN_ICON__:AppIcons.DEFAULT);
+    }
     try{return AppIcons.normalize(localStorage.getItem(AppIcons.STORAGE_KEY));}
     catch{return AppIcons.DEFAULT;}
   })();
@@ -27,10 +30,37 @@ window.Mobile = (() => {
     if(brand)brand.src=src;
     const favicon=$('#appFavicon');
     if(favicon){favicon.type='image/jpeg';favicon.href=src;}
+    for(const btn of document.querySelectorAll('#appIconCard [data-app-icon]'))
+      btn.setAttribute('aria-pressed',btn.dataset.appIcon===appIcon);
+    const link=$('#safariIconLink');
+    if(link)link.setAttribute('href','./icons/'+appIcon+'.html');
   }
-  function setAppIcon(id){
-    applyAppIcon(id);
+  async function setAppIcon(id){
+    const next=AppIcons.normalize(id), prev=appIcon;
+    if(native){
+      if(iconBusy)return false;
+      iconBusy=true;
+      applyAppIcon(next);
+      try{
+        const applied=await native.postMessage({action:'setAppIcon',icon:next});
+        const resolved=typeof applied==='string'?AppIcons.normalize(applied):next;
+        window.__MERIDIAN_ICON__=resolved;
+        applyAppIcon(resolved);
+        return true;
+      }catch(error){
+        window.__MERIDIAN_ICON__=prev;
+        applyAppIcon(prev);
+        toast(error?.message||'切换应用图标失败，请稍后重试');
+        return false;
+      }finally{iconBusy=false;}
+    }
+    if(missingBridge){
+      toast('无法连接本机存储，请重新载入');
+      return false;
+    }
+    applyAppIcon(next);
     try{localStorage.setItem(AppIcons.STORAGE_KEY,appIcon);}catch{}
+    return true;
   }
   applyAppIcon(appIcon);
 

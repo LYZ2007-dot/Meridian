@@ -9,6 +9,22 @@ final class PlannerBridge: NSObject, WKScriptMessageHandlerWithReply, UIDocument
     private let store: PlanStore
     private var selection: CheckedContinuation<URL?, Never>?
 
+    // Strict whitelist mapping in-app icon IDs to Info.plist alternate icon names.
+    private static let alternateIcons: [String: String?] = [
+        "sundial": nil,
+        "sunbeam": "AppIcon-Sunbeam",
+        "linen": "AppIcon-Linen",
+        "washi": "AppIcon-Washi"
+    ]
+
+    static func currentAppIconId() -> String {
+        guard let active = UIApplication.shared.alternateIconName else { return "sundial" }
+        for (id, name) in alternateIcons where name == active {
+            return id
+        }
+        return "sundial"
+    }
+
     init(host: PlannerController, store: PlanStore) {
         self.host = host
         self.store = store
@@ -39,6 +55,19 @@ final class PlannerBridge: NSObject, WKScriptMessageHandlerWithReply, UIDocument
                 let picker = UIDocumentPickerViewController(forExporting: [file], asCopy: true)
                 let destination = try await pick(picker, on: host)
                 return (destination == nil ? "" : "ok", nil)
+            case "getAppIcon":
+                return (Self.currentAppIconId(), nil)
+            case "setAppIcon":
+                guard let icon = body["icon"], let target = Self.alternateIcons[icon] else {
+                    return (nil, "无效的图标选项。")
+                }
+                guard UIApplication.shared.supportsAlternateIcons else {
+                    return (nil, "当前设备不支持更换应用图标。")
+                }
+                if UIApplication.shared.alternateIconName != target {
+                    try await UIApplication.shared.setAlternateIconName(target)
+                }
+                return (Self.currentAppIconId(), nil)
             default:
                 return (nil, "不支持的操作。")
             }

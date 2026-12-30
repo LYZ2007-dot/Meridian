@@ -31,9 +31,7 @@ final class PlannerController: UIViewController, WKNavigationDelegate, WKUIDeleg
         configuration.websiteDataStore = .nonPersistent()
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         // Never report a save to this nonpersistent web view as a durable native save.
-        configuration.userContentController.addUserScript(WKUserScript(
-            source: "window.__ZHAOMU_IOS__ = true;",
-            injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        installBootstrapScripts(on: configuration.userContentController)
         let bridge = PlannerBridge(host: self, store: store)
         configuration.userContentController.addScriptMessageHandler(bridge, contentWorld: .page, name: "planner")
         browser = WKWebView(frame: view.bounds, configuration: configuration)
@@ -62,9 +60,18 @@ final class PlannerController: UIViewController, WKNavigationDelegate, WKUIDeleg
         loadPage()
     }
 
+    private func installBootstrapScripts(on controller: WKUserContentController) {
+        controller.removeAllUserScripts()
+        let activeIcon = PlannerBridge.currentAppIconId()
+        controller.addUserScript(WKUserScript(
+            source: "window.__ZHAOMU_IOS__ = true; window.__MERIDIAN_ICON__ = \"\(activeIcon)\";",
+            injectionTime: .atDocumentStart, forMainFrameOnly: true))
+    }
+
     @objc private func loadPage() {
         guard let page else { retry.isHidden = false; return }
         retry.isHidden = true
+        installBootstrapScripts(on: browser.configuration.userContentController)
         // The only additional files this document can load are the bundled web assets.
         browser.loadFileURL(page, allowingReadAccessTo: page.deletingLastPathComponent())
     }

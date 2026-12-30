@@ -18,8 +18,8 @@ using Microsoft.Web.WebView2.WinForms;
 
 [assembly: AssemblyTitle("Meridian")]
 [assembly: AssemblyProduct("Meridian · 个人时间表")]
-[assembly: AssemblyVersion("2.1.1.0")]
-[assembly: AssemblyFileVersion("2.1.1.0")]
+[assembly: AssemblyVersion("2.1.2.0")]
+[assembly: AssemblyFileVersion("2.1.2.0")]
 
 namespace Shiyu {
   internal static class Program {
@@ -413,11 +413,7 @@ namespace Shiyu {
       string icoPath=Path.Combine(dataFolder,"app-icon.ico");
       if(File.Exists(icoPath)&&(File.GetAttributes(icoPath)&FileAttributes.ReparsePoint)!=0)return 0;
       byte[] bytes=Program.Resource("icon-"+safe+".ico");
-      string tmp=icoPath+".writing";
-      if(File.Exists(tmp)&&(File.GetAttributes(tmp)&FileAttributes.ReparsePoint)!=0)return 0;
-      File.WriteAllBytes(tmp,bytes);
-      if(File.Exists(icoPath))File.Replace(tmp,icoPath,null);
-      else File.Move(tmp,icoPath);
+      PlanFiles.ReplaceExclusive(icoPath,bytes);
       string expectedExe=Path.GetFullPath(exePath);
       int updated=0;
       Type shellType=Type.GetTypeFromProgID("WScript.Shell");
@@ -490,6 +486,10 @@ namespace Shiyu {
       if(activeSmallIcon!=null){activeSmallIcon.Dispose();activeSmallIcon=null;}
       if(activeBigIcon!=null){activeBigIcon.Dispose();activeBigIcon=null;}
     }
+    protected override void Dispose(bool disposing){
+      base.Dispose(disposing);
+      if(disposing)DisposeAppIcons();
+    }
     protected override void OnHandleCreated(EventArgs e){
       base.OnHandleCreated(e);
       if(activeSmallIcon!=null)SendMessage(Handle,WM_SETICON,ICON_SMALL,activeSmallIcon.Handle);
@@ -521,7 +521,7 @@ namespace Shiyu {
       watcher.Error+=delegate{Interlocked.Exchange(ref dirty,1);};
       syncTimer.Tick+=CheckPlan;
       NetworkChange.NetworkAvailabilityChanged+=Availability;
-      FormClosed+=delegate{NetworkChange.NetworkAvailabilityChanged-=Availability;if(ai!=null)ai.Dispose();if(cloud!=null)cloud.Dispose();syncTimer.Dispose();minimizeTimer.Dispose();watcher.Dispose();DisposeAppIcons();};
+      FormClosed+=delegate{NetworkChange.NetworkAvailabilityChanged-=Availability;if(ai!=null)ai.Dispose();if(cloud!=null)cloud.Dispose();syncTimer.Dispose();minimizeTimer.Dispose();watcher.Dispose();};
       minimizeTimer.Tick+=delegate{
         minimizeTimer.Stop();
         if(cloud!=null&&WindowState==FormWindowState.Minimized)cloud.PauseEvents(true);

@@ -126,7 +126,27 @@ test('PWA icons, manifests, and Safari install pages are complete and opaque',()
     assert.ok(html.includes(`<link rel="manifest" href="/icons/${id}.webmanifest">`));
     assert.ok(html.includes(`location.replace('/')`));
     assert.ok(html.includes(`href="/"`));
+    // All internal asset links in guide pages must be root-absolute so Cloudflare Assets
+    // 307 redirects (/icons/<id>.html -> /icons/<id>) resolve identically.
+    for(const [,href] of html.matchAll(/\b(?:href|src)="([^"]+)"/g)){
+      assert.ok(href.startsWith('/'),`${id}.html link must be root-absolute: ${href}`);
+    }
   }
+});
+
+test('Native iOS Swift bridge wires strict whitelist, setAlternateIconName and startup injection',()=>{
+  const bridge=fs.readFileSync(file('ios','Zhaomu','PlannerBridge.swift'),'utf8');
+  const app=fs.readFileSync(file('ios','Zhaomu','ZhaomuApp.swift'),'utf8');
+  assert.ok(bridge.includes('"sundial": nil'));
+  assert.ok(bridge.includes('"sunbeam": "AppIcon-Sunbeam"'));
+  assert.ok(bridge.includes('"linen": "AppIcon-Linen"'));
+  assert.ok(bridge.includes('"washi": "AppIcon-Washi"'));
+  assert.ok(bridge.includes('UIApplication.shared.supportsAlternateIcons'));
+  assert.ok(bridge.includes('UIApplication.shared.setAlternateIconName'));
+  assert.ok(bridge.includes('case "getAppIcon":'));
+  assert.ok(bridge.includes('case "setAppIcon":'));
+  assert.ok(app.includes('window.__MERIDIAN_ICON__'));
+  assert.ok(app.includes('PlannerBridge.currentAppIconId()'));
 });
 
 test('Static sync-server routes /icons/* with 200 without interfering with /api/health',async t=>{

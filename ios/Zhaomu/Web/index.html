@@ -10,7 +10,7 @@
 <meta name="apple-mobile-web-app-title" content="Meridian">
 <meta name="mobile-web-app-capable" content="yes">
 <title>Meridian · 随身时间表</title>
-<meta name="meridian-version" content="2.1.1">
+<meta name="meridian-version" content="2.1.2">
 <link rel="apple-touch-icon" href="./icon-180.png">
 <link rel="icon" id="appFavicon" type="image/png" href="./icon-192.png">
 <style>/* Shared palette and sheet geometry */
@@ -3566,8 +3566,11 @@ window.Mobile = (() => {
   const tasks=new Map(),groups=new Map(),history=new Map();
   const undoLog=[];
   const incompatibleMessage='本机日程含有当前版本不支持的数据。请先升级 Meridian。';
-  let data=P.initial(), protectedRead=false, incompatibleRead=false, writing=false, saved=null;
+  let data=P.initial(), protectedRead=false, incompatibleRead=false, writing=false, saved=null, iconBusy=false;
   let appIcon=(()=>{
+    if(native||window.__ZHAOMU_IOS__){
+      return AppIcons.normalize(typeof window.__MERIDIAN_ICON__==='string'?window.__MERIDIAN_ICON__:AppIcons.DEFAULT);
+    }
     try{return AppIcons.normalize(localStorage.getItem(AppIcons.STORAGE_KEY));}
     catch{return AppIcons.DEFAULT;}
   })();
@@ -3579,10 +3582,37 @@ window.Mobile = (() => {
     if(brand)brand.src=src;
     const favicon=$('#appFavicon');
     if(favicon){favicon.type='image/jpeg';favicon.href=src;}
+    for(const btn of document.querySelectorAll('#appIconCard [data-app-icon]'))
+      btn.setAttribute('aria-pressed',btn.dataset.appIcon===appIcon);
+    const link=$('#safariIconLink');
+    if(link)link.setAttribute('href','./icons/'+appIcon+'.html');
   }
-  function setAppIcon(id){
-    applyAppIcon(id);
+  async function setAppIcon(id){
+    const next=AppIcons.normalize(id), prev=appIcon;
+    if(native){
+      if(iconBusy)return false;
+      iconBusy=true;
+      applyAppIcon(next);
+      try{
+        const applied=await native.postMessage({action:'setAppIcon',icon:next});
+        const resolved=typeof applied==='string'?AppIcons.normalize(applied):next;
+        window.__MERIDIAN_ICON__=resolved;
+        applyAppIcon(resolved);
+        return true;
+      }catch(error){
+        window.__MERIDIAN_ICON__=prev;
+        applyAppIcon(prev);
+        toast(error?.message||'切换应用图标失败，请稍后重试');
+        return false;
+      }finally{iconBusy=false;}
+    }
+    if(missingBridge){
+      toast('无法连接本机存储，请重新载入');
+      return false;
+    }
+    applyAppIcon(next);
     try{localStorage.setItem(AppIcons.STORAGE_KEY,appIcon);}catch{}
+    return true;
   }
   applyAppIcon(appIcon);
 
@@ -6125,8 +6155,9 @@ window.Mobile = (() => {
             ${item.isDefault?'<span class="icon-picker-badge">默认</span>':''}
           </button>`).join('')}
         </div>
+        ${native||M.missingBridge?`<p class="icon-picker-note">轻点即可切换应用内与主屏幕图标。</p>`:`
         <p class="icon-picker-note">应用内图标已切换；受 iOS 限制，如需更换主屏幕桌面图标，请用 Safari 打开此图标专属页并点「添加到主屏幕」。</p>
-        ${!native?`<a class="icon-picker-safari" id="safariIconLink" href="./icons/${M.appIcon}.html" target="_blank" rel="noopener">${icon('ArrowUpRight',16)}<span>在 Safari 中设为桌面图标</span></a>`:''}
+        <a class="icon-picker-safari" id="safariIconLink" href="./icons/${M.appIcon}.html" target="_blank" rel="noopener">${icon('ArrowUpRight',16)}<span>在 Safari 中设为桌面图标</span></a>`}
       </section>
       <p class="menu-label">我的手帐</p>
       <div class="menu">
@@ -6163,10 +6194,7 @@ window.Mobile = (() => {
     M.webApp?.refresh();
     if(M.sync)wireCloudSettings();
     for(const btn of form.querySelectorAll('[data-app-icon]'))btn.onclick=()=>{
-      M.setAppIcon(btn.dataset.appIcon);
-      for(const other of form.querySelectorAll('[data-app-icon]'))other.setAttribute('aria-pressed',other.dataset.appIcon===M.appIcon);
-      const link=form.querySelector('#safariIconLink');
-      if(link)link.setAttribute('href','./icons/'+M.appIcon+'.html');
+      void M.setAppIcon(btn.dataset.appIcon);
     };
     for(const field of form.querySelectorAll('[data-pref],#showOverdue')){
       field.disabled=M.locked;

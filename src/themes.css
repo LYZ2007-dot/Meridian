@@ -13,6 +13,8 @@
 .app-icon-name{display:inline-flex;align-items:center;justify-content:center;gap:3px;max-width:100%;flex-wrap:wrap}
 .app-icon-tag{font-style:normal;font-size:10.5px;line-height:1.2;padding:1px 4px;border-radius:4px;background:var(--wash,var(--soft));color:var(--ink-soft,var(--muted));font-weight:500}
 .app-icon-grid button[aria-pressed=true] .app-icon-tag{background:color-mix(in srgb,var(--accent) 14%,var(--page,white));color:var(--accent)}
+.app-icon-error{margin-top:6px;font-size:12.5px;line-height:1.45}
+.app-icon-error:empty{display:none}
 .theme-grid i{width:100%;height:39px;border-radius:5px;border:1px solid #18243717;position:relative;background:linear-gradient(90deg,var(--sw-side) 27%,var(--sw-main) 27%);overflow:hidden}
 .theme-grid i:before,.theme-grid i:after{content:"";position:absolute;left:35%;top:15%;width:24%;height:48%;border-radius:2px;background:var(--sw-card);border-left:2px solid var(--sw-rule)}
 .theme-grid i:after{left:66%;top:53%;height:33%;background:var(--sw-swatch)}

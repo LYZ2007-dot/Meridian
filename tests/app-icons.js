@@ -47,6 +47,67 @@ async function testDesktop(browser){
     assert.equal(await page.getAttribute('html','data-app-icon'),'sundial');
     assert.deepEqual(errors,[]);
   }finally{await page.close();}
+
+  // Desktop host bridge failure rollback + recovery test.
+  const hostPage=await browser.newPage({viewport:{width:1440,height:920},locale:'zh-CN',timezoneId:'Asia/Shanghai',reducedMotion:'reduce'});
+  hostPage.setDefaultTimeout(6500);
+  const hostErrors=[];
+  hostPage.on('pageerror',e=>hostErrors.push(e.message));
+  try{
+    const initialPlan=JSON.stringify({version:1,tasks:[]});
+    await hostPage.addInitScript(planText=>{
+      window.__SHIYU_DESKTOP__=true;
+      window.__MERIDIAN_ICON__='linen';
+      window.__failSetIcon__=true;
+      window.__sentIcons__=[];
+      let saved=planText, listener;
+      window.chrome={webview:{
+        hostObjects:{sync:{planStore:{
+          Read:()=>saved,
+          CompareWrite(exp,next){if(saved!==exp)return false;saved=next;return true;}
+        }}},
+        addEventListener:(_,fn)=>{listener=fn;},
+        postMessage(msg){
+          if(!msg.includes(':'))return;
+          const [kind]=msg.split(':');
+          const req=JSON.parse(msg.slice(kind.length+1));
+          let reply;
+          if(kind==='ui'&&req.action==='setAppIcon'){
+            window.__sentIcons__.push(req.payload.icon);
+            reply=window.__failSetIcon__?{uiReply:req.id,ok:false,error:'storage'}:{uiReply:req.id,ok:true};
+          }else if(kind==='ui'){
+            reply={uiReply:req.id,ok:true};
+          }else if(kind==='cloud'){
+            reply={cloudReply:req.id,value:{enabled:false,authMode:'none'}};
+          }else{
+            reply={aiReply:req.id,ok:true,configVersion:'fixture',value:{baseUrl:'',configured:false,hasKey:false,customPerspectives:[],model:''}};
+          }
+          queueMicrotask(()=>listener({data:reply}));
+        }
+      }};
+    },initialPlan);
+    await hostPage.goto(desktopUrl);
+    await hostPage.waitForFunction(()=>window.__MERIDIAN_READY__);
+    assert.equal(await hostPage.getAttribute('html','data-app-icon'),'linen');
+    await hostPage.click('#settingsBtn');
+    await hostPage.click('#appIconField [data-app-icon="washi"]');
+    await hostPage.locator('#appIconError').filter({hasText:/切换应用图标失败/}).waitFor();
+    assert.deepEqual(await hostPage.evaluate(()=>({
+      attr:document.documentElement.dataset.appIcon,
+      injected:window.__MERIDIAN_ICON__,
+      brand:document.querySelector('#brandIcon').src===AppIcons.dataUri('linen'),
+      fav:document.querySelector('#appFavicon').href===AppIcons.dataUri('linen'),
+      linenPressed:document.querySelector('#appIconField [data-app-icon="linen"]').getAttribute('aria-pressed'),
+      washiPressed:document.querySelector('#appIconField [data-app-icon="washi"]').getAttribute('aria-pressed'),
+      sent:window.__sentIcons__
+    })),{attr:'linen',injected:'linen',brand:true,fav:true,linenPressed:'true',washiPressed:'false',sent:['washi']});
+    await hostPage.evaluate(()=>{window.__failSetIcon__=false;});
+    await hostPage.click('#appIconField [data-app-icon="washi"]');
+    await hostPage.waitForFunction(()=>window.__MERIDIAN_ICON__==='washi');
+    assert.equal(await hostPage.locator('#appIconError').textContent(),'');
+    assert.equal(await hostPage.getAttribute('html','data-app-icon'),'washi');
+    assert.deepEqual(hostErrors,[]);
+  }finally{await hostPage.close();}
 }
 
 async function testMobile(browser,origin){
@@ -116,6 +177,58 @@ async function testMobile(browser,origin){
     }finally{await standalonePage.close();}
     assert.deepEqual(errors,[]);
   }finally{await page.close();}
+
+  // Simulated native iOS bridge: reads __MERIDIAN_ICON__ (not localStorage), hides Safari guide,
+  // calls native setAppIcon, and rolls back with toast on failure.
+  const iosPage=await browser.newPage({...devices['iPhone 13'],viewport:{width:390,height:844},deviceScaleFactor:1,
+    locale:'zh-CN',timezoneId:'Asia/Shanghai',reducedMotion:'reduce'});
+  iosPage.setDefaultTimeout(6500);
+  const iosErrors=[];
+  iosPage.on('pageerror',e=>iosErrors.push(e.message));
+  try{
+    await iosPage.addInitScript(()=>{
+      localStorage.setItem('meridian.appIcon.v1','washi');
+      window.__ZHAOMU_IOS__=true;
+      window.__MERIDIAN_ICON__='linen';
+      window.__iosIconCalls__=[];
+      window.__failIosIcon__=false;
+      window.webkit={messageHandlers:{planner:{
+        async postMessage(msg){
+          if(msg.action==='read')return '';
+          if(msg.action==='setAppIcon'){
+            window.__iosIconCalls__.push(msg.icon);
+            if(window.__failIosIcon__)throw new Error('系统拒绝更改图标');
+            return msg.icon;
+          }
+          throw new Error('Unexpected action '+msg.action);
+        }
+      }}};
+    });
+    await iosPage.goto(pathToFileURL(path.join(assetsDir,'index.html')).href);
+    await iosPage.waitForSelector('#app:not([inert])');
+    assert.equal(await iosPage.getAttribute('html','data-app-icon'),'linen');
+    await iosPage.locator('#settings').tap();
+    assert.equal(await iosPage.locator('#safariIconLink').count(),0,'Native iOS must hide Safari home screen button');
+    assert.ok(!(await iosPage.locator('#appIconCard').innerText()).includes('Safari'));
+    await iosPage.locator('#appIconCard [data-app-icon="sunbeam"]').tap();
+    await iosPage.waitForFunction(()=>window.__MERIDIAN_ICON__==='sunbeam');
+    assert.deepEqual(await iosPage.evaluate(()=>({
+      attr:document.documentElement.dataset.appIcon,
+      brand:document.querySelector('#brandIcon').src===AppIcons.dataUri('sunbeam'),
+      pressed:document.querySelector('#appIconCard [data-app-icon="sunbeam"]').getAttribute('aria-pressed'),
+      calls:window.__iosIconCalls__
+    })),{attr:'sunbeam',brand:true,pressed:'true',calls:['sunbeam']});
+    await iosPage.evaluate(()=>{window.__failIosIcon__=true;});
+    await iosPage.locator('#appIconCard [data-app-icon="washi"]').tap();
+    await iosPage.locator('#toast').filter({hasText:/系统拒绝更改图标/}).waitFor();
+    assert.deepEqual(await iosPage.evaluate(()=>({
+      attr:document.documentElement.dataset.appIcon,
+      injected:window.__MERIDIAN_ICON__,
+      sunbeamPressed:document.querySelector('#appIconCard [data-app-icon="sunbeam"]').getAttribute('aria-pressed'),
+      washiPressed:document.querySelector('#appIconCard [data-app-icon="washi"]').getAttribute('aria-pressed')
+    })),{attr:'sunbeam',injected:'sunbeam',sunbeamPressed:'true',washiPressed:'false'});
+    assert.deepEqual(iosErrors,[]);
+  }finally{await iosPage.close();}
 }
 
 async function main(){

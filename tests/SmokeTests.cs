@@ -93,9 +93,18 @@ namespace Shiyu{
       }
       form.ApplyAppIcon("not-a-valid-icon",false);
       if(form.CurrentAppIcon!="sundial")throw new Exception("Invalid icon did not fall back to sundial");
-      // Isolated shortcut refresh test (never touches user Desktop or Start Menu).
+      // Exercise Dispose(bool) icon cleanup after base.Dispose(bool).
+      using(var probeWin=new PlannerWindow()){
+        probeWin.ApplyAppIcon("washi",false);
+        if(probeWin.CurrentAppIcon!="washi")throw new Exception("Probe window icon apply failed");
+      }
+      // Isolated shortcut & random exclusive temp file test (never touches user Desktop or Start Menu).
       string iso=Path.Combine(Program.Folder,"shortcut-iso");
       Directory.CreateDirectory(iso);
+      string sentinelIcoWriting=Path.Combine(iso,"app-icon.ico.writing");
+      string sentinelJsonWriting=Path.Combine(Program.Folder,"app-icon.json.writing");
+      File.WriteAllText(sentinelIcoWriting,"keep-ico");
+      File.WriteAllText(sentinelJsonWriting,"keep-json");
       string targetExe=Path.Combine(iso,"Meridian.exe"), otherExe=Path.Combine(iso,"Other.exe");
       File.WriteAllBytes(targetExe,new byte[0]);
       File.WriteAllBytes(otherExe,new byte[0]);
@@ -125,6 +134,8 @@ namespace Shiyu{
             throw new Exception("Isolated shortcut update mismatch: count="+count);
         }finally{Marshal.FinalReleaseComObject(shell);}
       }
+      if(File.ReadAllText(sentinelIcoWriting)!="keep-ico"||Directory.GetFiles(iso,"*.tmp").Length!=0)
+        throw new Exception("Shortcut icon write touched fixed .writing file or leaked .tmp");
       string planBefore=storage.Read();
       var uiOk=await web.ExecuteScriptAsync(@"(()=>{
         openSettings();
@@ -140,10 +151,32 @@ namespace Shiyu{
       for(int i=0;i<30&&form.CurrentAppIcon!="sunbeam";i++)await Task.Delay(40);
       if(form.CurrentAppIcon!="sunbeam"||storage.files.AppIconPreference()!="sunbeam")
         throw new Exception("Host did not apply/persist sunbeam icon");
+      if(File.ReadAllText(sentinelJsonWriting)!="keep-json"||Directory.GetFiles(Program.Folder,"app-icon.json.*.tmp").Length!=0)
+        throw new Exception("app-icon.json write touched fixed .writing file or leaked .tmp");
       await web.ExecuteScriptAsync("window.badIconErr='';DesktopAI.ui('setAppIcon',{icon:'evil'}).then(()=>badIconErr='unexpected',e=>badIconErr=e.code)");
       for(int i=0;i<30&&await web.ExecuteScriptAsync("window.badIconErr")=="\"\"";i++)await Task.Delay(40);
       if(await web.ExecuteScriptAsync("window.badIconErr")!="\"invalid_request\"")
         throw new Exception("Invalid icon IPC was not rejected");
+      // Verify desktop UI rolls back and displays an error when host setAppIcon fails.
+      await web.ExecuteScriptAsync(@"window.rollbackOk=null;(async()=>{
+        openSettings();
+        const orig=DesktopAI.ui;
+        DesktopAI.ui=()=>Promise.reject(Object.assign(Error(),{code:'storage'}));
+        try{
+          const ok=await setAppIcon('washi');
+          window.rollbackOk=!ok &&
+            document.documentElement.dataset.appIcon==='sunbeam' &&
+            window.__MERIDIAN_ICON__==='sunbeam' &&
+            $('#brandIcon').src===AppIcons.dataUri('sunbeam') &&
+            $('#appFavicon').href===AppIcons.dataUri('sunbeam') &&
+            $('[data-app-icon=""sunbeam""]').getAttribute('aria-pressed')==='true' &&
+            $('[data-app-icon=""washi""]').getAttribute('aria-pressed')==='false' &&
+            $('#appIconError').textContent.includes('切换应用图标失败');
+        }finally{DesktopAI.ui=orig;$('#settings').close();}
+      })()");
+      for(int i=0;i<30&&await web.ExecuteScriptAsync("window.rollbackOk")=="null";i++)await Task.Delay(40);
+      if(await web.ExecuteScriptAsync("window.rollbackOk")!="true")
+        throw new Exception("Desktop UI did not roll back icon on host failure");
       if(form.CurrentAppIcon!="sunbeam"||storage.Read()!=planBefore)
         throw new Exception("Icon switch unexpectedly modified plan.json or state");
     }

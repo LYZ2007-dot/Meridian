@@ -937,7 +937,7 @@ function showNow(){
   col.insertAdjacentHTML('beforeend',`<div id="now" style="top:${minutes*data.zoom/60}px" title="现在 ${clock(now)}"></div>`);
 }
 const viewKey='meridian.view.v21', viewNames=['week','month','memos'];
-let mainView='week',monthMetric='minutes',weekScroll=null,appIcon=AppIcons.DEFAULT;
+let mainView='week',monthMetric='minutes',weekScroll=null,appIcon=AppIcons.DEFAULT,iconBusy=false;
 function applyAppIcon(id){
   appIcon=AppIcons.normalize(id);
   document.documentElement.dataset.appIcon=appIcon;
@@ -955,15 +955,31 @@ function restoreAppIcon(){
   }catch{}
   applyAppIcon(saved);
 }
-function setAppIcon(id){
-  const next=AppIcons.normalize(id);
-  applyAppIcon(next);
+async function setAppIcon(id){
+  const next=AppIcons.normalize(id), prev=appIcon;
+  const errEl=$('#appIconError');
+  if(errEl)errEl.textContent='';
   if(nativeStore){
-    window.__MERIDIAN_ICON__=next;
-    DesktopAI.ui('setAppIcon',{icon:next}).catch(()=>{});
-  }else{
-    try{localStorage.setItem(AppIcons.STORAGE_KEY,next);}catch{}
+    if(iconBusy)return false;
+    iconBusy=true;
+    applyAppIcon(next);
+    try{
+      await DesktopAI.ui('setAppIcon',{icon:next});
+      window.__MERIDIAN_ICON__=next;
+      return true;
+    }catch{
+      window.__MERIDIAN_ICON__=prev;
+      applyAppIcon(prev);
+      const msg='切换应用图标失败，已恢复原图标。请检查本机写入权限后重试。';
+      const status=$('#appIconError');
+      if(status)status.textContent=msg;
+      toast(msg);
+      return false;
+    }finally{iconBusy=false;}
   }
+  applyAppIcon(next);
+  try{localStorage.setItem(AppIcons.STORAGE_KEY,next);}catch{}
+  return true;
 }
 function restoreView(){
   try{

@@ -178,7 +178,7 @@ namespace Shiyu {
       get {
         NoLink(root);
         string path=Path.Combine(root,"app-icon.json");
-        NoLink(path); NoLink(path+".writing");
+        NoLink(path);
         return path;
       }
     }
@@ -196,7 +196,7 @@ namespace Shiyu {
           catch{return "sundial";}
         }
         string safe=NormalizeAppIcon(replacement);
-        Replace(path,Json().Serialize(new {icon=safe}),null);
+        ReplaceExclusive(path,Utf8.GetBytes(Json().Serialize(new {icon=safe})));
         return safe;
       }
     }
@@ -598,6 +598,28 @@ namespace Shiyu {
         state.lastError=result.error;
         SaveState(state);
         return true;
+      }
+    }
+    internal static void ReplaceExclusive(string target,byte[] bytes,string backup=null) {
+      string tmp=target+"."+Guid.NewGuid().ToString("N")+".tmp";
+      try{
+        using(var stream=new FileStream(tmp,FileMode.CreateNew,FileAccess.Write,FileShare.None)) {
+          stream.Write(bytes,0,bytes.Length);
+          stream.Flush(true);
+        }
+        if(!File.Exists(target)){File.Move(tmp,target);return;}
+        for(int attempt=0;;attempt++){
+          try{File.Replace(tmp,target,backup);return;}
+          catch(IOException ex){
+            // A reader outside plan.lock can briefly deny sharing or deletion.
+            int code=ex.HResult&0xffff;
+            if((code!=32&&code!=33)||attempt>=5||!File.Exists(tmp))throw;
+            Thread.Sleep(15);
+          }
+        }
+      }catch{
+        try{if(File.Exists(tmp))File.Delete(tmp);}catch{}
+        throw;
       }
     }
     static void Replace(string target,string text,string backup) {
