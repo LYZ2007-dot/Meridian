@@ -1083,6 +1083,40 @@ async function lanPreview(browser,mobile){
   }finally{await context.close();}
 }
 
+async function concurrentMigration(browser,mobile,origin){
+  const context=await browser.newContext(mobile);
+  try{
+    const gate=await context.newPage();
+    await gate.route(origin+'/seed',route=>route.fulfill({contentType:'text/html',body:'<!doctype html>'}));
+    await gate.goto(origin+'/seed');
+    const plan=P.serialize({...P.initial(),zoom:84}),previous=P.serialize({...P.initial(),zoom:90});
+    const settings={enabled:false,dirty:true,syncBase:P.wire(P.initial()),remoteRev:'"old"',
+      lastError:'',conflict:null,lastSyncedAt:null,token:'',serverUrl:''};
+    await gate.evaluate(({key,plan,previous,settings})=>{
+      localStorage.setItem(key,plan);
+      localStorage.setItem(key+'.previous',previous);
+      localStorage.setItem(key+'.cloud',JSON.stringify(settings));
+    },{key,plan,previous,settings});
+    // Both tabs must see the legacy keys before either can start migrating.
+    await holdProfileLock(gate);
+    const tabs=[await context.newPage(),await context.newPage()];
+    await Promise.all(tabs.map(tab=>tab.goto(origin)));
+    await until(()=>gate.evaluate(async()=>(await navigator.locks.query()).pending
+      .filter(lock=>lock.name==='meridian-profiles-v2').length===2),'both migrations must queue');
+    await gate.evaluate(()=>window.releaseProfileLock());
+    for(const tab of tabs){
+      await tab.waitForSelector('#app:not([inert])');
+      assert.deepEqual(await tab.evaluate(async()=>[Mobile.sync.stale,Mobile.sync.status.kind,
+        Planner.serialize(Mobile.data),await Mobile.previous()]),[false,'off',plan,previous]);
+    }
+    assert.deepEqual(await gate.evaluate(k=>[localStorage.getItem(k+'.previous'),
+      JSON.parse(localStorage.getItem(k+'.cloud')).syncBase],key),[null,null]);
+    const [current,backup,cloud]=await gate.evaluate(diskSnapshot,key);
+    assert.deepEqual([current,backup,JSON.parse(cloud)],[plan,previous,settings]);
+    console.log('PASS two tabs migrate legacy copies concurrently without blocking either profile');
+  }finally{await context.close();}
+}
+
 async function collections(browser,mobile){
   const {sized,mixed,legacy}=require('./helpers/v21-fixtures.cjs');
   const dir=await fs.mkdtemp(path.join(os.tmpdir(),'mv-phone-'));
@@ -1335,6 +1369,7 @@ async function run(){
     browser=engine==='webkit'?await webkit.launch():await chromium.launch({channel:engine});
     const mobile={...devices['iPhone 13'],viewport:{width:390,height:844},deviceScaleFactor:1,
       locale:'zh-CN',timezoneId:'Asia/Shanghai',acceptDownloads:true};
+    await concurrentMigration(browser,mobile,origin);
     await manualConflict(browser,mobile,origin);
     await collections(browser,mobile);
     await lanPreview(browser,mobile);

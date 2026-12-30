@@ -167,7 +167,7 @@ const MobileProfiles=(()=>{
 
   // Copy old values durably before reclaiming their space. Interrupted
   // migrations can be repeated even when LS has no room for another key.
-  async function migrate(){
+  function collectMoves(){
     const names=new Set([key]);
     for(const k of Object.keys(localStorage)){
       const name=k.replace(/\.(previous|cloud)$/,'');
@@ -189,12 +189,21 @@ const MobileProfiles=(()=>{
       }
       if(name!==key&&get(name)!==null)moves.push([name,get(name),null,get(name)]);
     }
-    if(!moves.length)return;
+    return moves;
+  }
+  async function migrate(){
+    if(!collectMoves().length)return;
     await exclusive(async()=>{
+      // Another tab may have finished migrating while we waited for the lock.
+      const moves=collectMoves();
+      if(!moves.length)return;
       await transaction([],({copies})=>{
         if(!current()||get(pending))throw fail('stale');
-        for(const [k,old,,copy] of moves){
-          if(get(k)!==old)throw fail('stale');
+        for(const [k,old,value,copy] of moves){
+          // A peer's last storage update can arrive while IndexedDB opens.
+          const raw=get(k);
+          if(raw===value)continue;
+          if(raw!==old)throw fail('stale');
           copies.put(copy,k);
         }
       });
