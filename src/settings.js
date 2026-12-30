@@ -394,6 +394,7 @@ function openSettings(options){
   const choices=(key,label,items)=>`<label class="pref"><span>${label}</span><select id="${key}">${items.map(([v,n])=>`<option value="${v}" ${data[key]===v?'selected':''}>${n}</option>`).join('')}</select></label>`;
   el.innerHTML=`${titleBar('设置与备份')}
     <div id="themeField"><strong>界面外观</strong><div class="theme-grid">${[['clear','清爽日历'],['paper','纸质手帐'],['focus','专业效率'],['blue','湖蓝']].map(([id,name])=>`<button data-appearance="${id}" aria-pressed="${data.theme===id}"><i></i>${name}</button>`).join('')}</div></div>
+    <div id="appIconField"><strong>应用图标</strong><div class="app-icon-grid" role="group" aria-label="应用图标">${AppIcons.LIST.map(item=>`<button type="button" data-app-icon="${item.id}" aria-pressed="${appIcon===item.id}"><span class="app-icon-frame"><img src="${item.src}" alt="" width="46" height="46"></span><span class="app-icon-name">${esc(item.name)}${item.isDefault?'<em class="app-icon-tag">默认</em>':''}</span></button>`).join('')}</div></div>
     <div class="pref" id="doneStyleField"><span>完成标记样式</span>
       <div class="done-style-switch" role="group" aria-label="完成标记样式">
         <button type="button" data-done-choice="check" aria-pressed="${style==='check'}"><svg class="done-swatch" viewBox="0 0 18 14" aria-hidden="true"><path d="M2.5 7.5 7 11.5 15.5 2.5"/></svg>绿色对勾</button>
@@ -542,6 +543,9 @@ function bindAppearanceSettings(el){
     if(btn.dataset.appearance===data.theme)return;
     if(!await change({...data,theme:btn.dataset.appearance},''))return;
     for(const other of $$('[data-appearance]',el))other.setAttribute('aria-pressed',other===btn);
+  };
+  for(const btn of $$('[data-app-icon]',el))btn.onclick=()=>{
+    setAppIcon(btn.dataset.appIcon);
   };
   for(const btn of $$('[data-done-choice]',el))btn.onclick=async()=>{
     if(btn.dataset.doneChoice===doneStyle(data))return;

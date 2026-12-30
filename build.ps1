@@ -51,7 +51,9 @@ try{
     '/reference:System.Net.Http.dll','/reference:System.Security.dll','/reference:System.Web.Extensions.dll',
     '/reference:System.dll','/reference:System.Core.dll','/reference:System.Windows.Forms.dll','/reference:System.Drawing.dll',"/reference:$core","/reference:$forms",
     "/resource:$core,Microsoft.Web.WebView2.Core.dll","/resource:$forms,Microsoft.Web.WebView2.WinForms.dll","/resource:$loader,WebView2Loader.dll",
-    "/resource:$name.html,planner.html",'/resource:src\LICENSE-WebView2.txt,LICENSE-WebView2.txt')
+    "/resource:$name.html,planner.html",'/resource:src\LICENSE-WebView2.txt,LICENSE-WebView2.txt',
+    '/resource:src\icons\sundial.ico,icon-sundial.ico','/resource:src\icons\sunbeam.ico,icon-sunbeam.ico',
+    '/resource:src\icons\linen.ico,icon-linen.ico','/resource:src\icons\washi.ico,icon-washi.ico')
   & $compiler @options @files
   if($LASTEXITCODE){throw 'C# compilation failed'}
   Build-PlanWriter

@@ -20,7 +20,14 @@ for (const [name, type] of [
   ['sw.js', 'text/javascript; charset=utf-8'],
   ['icon-180.png', 'image/png'],
   ['icon-192.png', 'image/png'],
-  ['icon-512.png', 'image/png']
+  ['icon-512.png', 'image/png'],
+  ...['sundial', 'sunbeam', 'linen', 'washi'].flatMap(id => [
+    [`icons/${id}.html`, 'text/html; charset=utf-8'],
+    [`icons/${id}.webmanifest`, 'application/manifest+json; charset=utf-8'],
+    [`icons/${id}-180.png`, 'image/png'],
+    [`icons/${id}-192.png`, 'image/png'],
+    [`icons/${id}-512.png`, 'image/png']
+  ])
 ]) {
   const file = path.join(dir, name);
   try {

@@ -126,6 +126,18 @@
         <p>不用填密钥，随心记里可以直接复制提示词、粘贴回复。</p>
         <div id="aiConfig"></div>
       </details>
+      <p class="menu-label">应用图标</p>
+      <section class="icon-picker-card" id="appIconCard">
+        <div class="icon-picker-grid" role="group" aria-label="应用图标">
+          ${AppIcons.LIST.map(item=>`<button type="button" data-app-icon="${item.id}" aria-pressed="${M.appIcon===item.id}">
+            <span class="icon-picker-thumb"><img src="${item.src}" alt="" width="48" height="48"></span>
+            <span class="icon-picker-name">${esc(item.name)}</span>
+            ${item.isDefault?'<span class="icon-picker-badge">默认</span>':''}
+          </button>`).join('')}
+        </div>
+        <p class="icon-picker-note">应用内图标已切换；受 iOS 限制，如需更换主屏幕桌面图标，请用 Safari 打开此图标专属页并点「添加到主屏幕」。</p>
+        ${!native?`<a class="icon-picker-safari" id="safariIconLink" href="./icons/${M.appIcon}.html" target="_blank" rel="noopener">${icon('ArrowUpRight',16)}<span>在 Safari 中设为桌面图标</span></a>`:''}
+      </section>
       <p class="menu-label">我的手帐</p>
       <div class="menu">
         ${row('groups','编辑分组','NotebookTabs',M.locked)}
@@ -160,6 +172,12 @@
     },{capture:true,signal:settingsLife.signal});
     M.webApp?.refresh();
     if(M.sync)wireCloudSettings();
+    for(const btn of form.querySelectorAll('[data-app-icon]'))btn.onclick=()=>{
+      M.setAppIcon(btn.dataset.appIcon);
+      for(const other of form.querySelectorAll('[data-app-icon]'))other.setAttribute('aria-pressed',other.dataset.appIcon===M.appIcon);
+      const link=form.querySelector('#safariIconLink');
+      if(link)link.setAttribute('href','./icons/'+M.appIcon+'.html');
+    };
     for(const field of form.querySelectorAll('[data-pref],#showOverdue')){
       field.disabled=M.locked;
       field.onchange=async()=>{

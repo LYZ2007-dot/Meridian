@@ -80,3 +80,43 @@
 .symbols input:checked+span{background:var(--tint);color:var(--accent)}
 .delete-group{margin-top:26px}
 [data-action=deleteGroup]{color:var(--danger)}
+.icon-picker-card{background:var(--surface);border-radius:16px;padding:12px 12px 11px;margin-bottom:18px}
+.icon-picker-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.icon-picker-grid button{
+  display:flex;flex-direction:column;align-items:center;justify-content:flex-start;gap:5px;
+  padding:8px 3px 7px;min-height:44px;border-radius:12px;border:1.5px solid var(--line);
+  background:var(--paper);color:var(--ink);font-size:12px;line-height:1.25;font-weight:520
+}
+.icon-picker-grid button[aria-pressed=true]{
+  border-color:var(--accent);box-shadow:0 0 0 1px var(--accent);
+  background:color-mix(in srgb,var(--accent) 7%,var(--surface));color:var(--accent);font-weight:620
+}
+.icon-picker-thumb{
+  width:48px;height:48px;border-radius:11px;overflow:hidden;flex:none;
+  box-shadow:0 2px 5px rgba(45,32,20,.16),0 0 0 1px rgba(45,32,20,.09)
+}
+.icon-picker-thumb img{width:100%;height:100%;object-fit:cover;display:block}
+.icon-picker-name{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.icon-picker-badge{
+  font-size:10px;line-height:1.2;padding:1px 5px;border-radius:999px;
+  background:var(--surface);color:var(--muted);border:1px solid var(--line);font-weight:500
+}
+.icon-picker-grid button[aria-pressed=true] .icon-picker-badge{
+  color:var(--accent);border-color:color-mix(in srgb,var(--accent) 36%,var(--line))
+}
+.icon-picker-note{margin-top:10px;font-size:12.5px;line-height:1.55;color:var(--muted)}
+.icon-picker-safari{
+  display:flex;align-items:center;justify-content:center;gap:6px;margin-top:10px;
+  min-height:44px;padding:8px 12px;border-radius:11px;
+  background:color-mix(in srgb,var(--accent) 9%,var(--surface));
+  border:1px solid color-mix(in srgb,var(--accent) 24%,var(--line));
+  color:var(--accent);text-decoration:none;font-size:14px;font-weight:600
+}
+.icon-picker-safari:active{opacity:.72}
+.icon-picker-safari:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+@media(max-width:350px){
+  .icon-picker-card{padding:10px 9px}
+  .icon-picker-grid{gap:5px}
+  .icon-picker-grid button{padding:7px 2px 6px;font-size:11px}
+  .icon-picker-thumb{width:42px;height:42px;border-radius:10px}
+}

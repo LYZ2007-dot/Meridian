@@ -68,6 +68,85 @@ namespace Shiyu{
         if(form.BeginCloseCheck(system)||system.Cancel)throw new Exception("System close blocked: "+reason);
       }
     }
+    static async Task CheckAppIcons(WebView2 web,PlanStore storage,bool restart){
+      var form=(PlannerWindow)web.FindForm();
+      if(restart){
+        if(form.CurrentAppIcon!="sunbeam")throw new Exception("App icon did not persist across restart: "+form.CurrentAppIcon);
+        var restored=await web.ExecuteScriptAsync("window.__MERIDIAN_ICON__==='sunbeam'&&document.documentElement.dataset.appIcon==='sunbeam'");
+        if(restored!="true")throw new Exception("WebView did not restore appIcon: "+restored);
+        string corruptDir=Path.Combine(Program.Folder,"icon-corrupt");
+        Directory.CreateDirectory(corruptDir);
+        File.WriteAllText(Path.Combine(corruptDir,"app-icon.json"),"{\"icon\":\"../evil\"}");
+        if(PlanFiles.ReadAppIcon(corruptDir)!="sundial")throw new Exception("Invalid app-icon.json did not fall back");
+        File.WriteAllText(Path.Combine(corruptDir,"app-icon.json"),"{broken");
+        if(PlanFiles.ReadAppIcon(corruptDir)!="sundial")throw new Exception("Corrupt app-icon.json did not fall back");
+        return;
+      }
+      foreach(var id in PlanFiles.AppIcons){
+        using(var small=PlannerWindow.LoadEmbeddedIcon(id,SystemInformation.SmallIconSize))
+        using(var big=PlannerWindow.LoadEmbeddedIcon(id,SystemInformation.IconSize)){
+          if(small.Handle==IntPtr.Zero||big.Handle==IntPtr.Zero)throw new Exception("Embedded icon handle invalid: "+id);
+        }
+        form.ApplyAppIcon(id,false);
+        if(form.CurrentAppIcon!=id||form.Icon==null||form.Icon.Handle==IntPtr.Zero)
+          throw new Exception("ApplyAppIcon failed for "+id);
+      }
+      form.ApplyAppIcon("not-a-valid-icon",false);
+      if(form.CurrentAppIcon!="sundial")throw new Exception("Invalid icon did not fall back to sundial");
+      // Isolated shortcut refresh test (never touches user Desktop or Start Menu).
+      string iso=Path.Combine(Program.Folder,"shortcut-iso");
+      Directory.CreateDirectory(iso);
+      string targetExe=Path.Combine(iso,"Meridian.exe"), otherExe=Path.Combine(iso,"Other.exe");
+      File.WriteAllBytes(targetExe,new byte[0]);
+      File.WriteAllBytes(otherExe,new byte[0]);
+      string matchLnk=Path.Combine(iso,"Meridian.lnk"), otherLnk=Path.Combine(iso,"Other.lnk");
+      Type shellType=Type.GetTypeFromProgID("WScript.Shell");
+      if(shellType!=null){
+        object shell=Activator.CreateInstance(shellType);
+        try{
+          Action<string,string,string> makeLnk=(lnk,target,iconLoc)=>{
+            object sc=shellType.InvokeMember("CreateShortcut",System.Reflection.BindingFlags.InvokeMethod,null,shell,new object[]{lnk});
+            try{
+              sc.GetType().InvokeMember("TargetPath",System.Reflection.BindingFlags.SetProperty,null,sc,new object[]{target});
+              sc.GetType().InvokeMember("IconLocation",System.Reflection.BindingFlags.SetProperty,null,sc,new object[]{iconLoc});
+              sc.GetType().InvokeMember("Save",System.Reflection.BindingFlags.InvokeMethod,null,sc,null);
+            }finally{Marshal.FinalReleaseComObject(sc);}
+          };
+          Func<string,string> readIcon=lnk=>{
+            object sc=shellType.InvokeMember("CreateShortcut",System.Reflection.BindingFlags.InvokeMethod,null,shell,new object[]{lnk});
+            try{return sc.GetType().InvokeMember("IconLocation",System.Reflection.BindingFlags.GetProperty,null,sc,null) as string;}
+            finally{Marshal.FinalReleaseComObject(sc);}
+          };
+          makeLnk(matchLnk,targetExe,targetExe+",0");
+          makeLnk(otherLnk,otherExe,otherExe+",0");
+          int count=PlannerWindow.UpdateShortcutsInFolders("linen",iso,targetExe,new[]{matchLnk,otherLnk},false);
+          string expectedIco=Path.Combine(iso,"app-icon.ico");
+          if(count!=1||!File.Exists(expectedIco)||readIcon(matchLnk)!=expectedIco+",0"||readIcon(otherLnk)!=otherExe+",0")
+            throw new Exception("Isolated shortcut update mismatch: count="+count);
+        }finally{Marshal.FinalReleaseComObject(shell);}
+      }
+      string planBefore=storage.Read();
+      var uiOk=await web.ExecuteScriptAsync(@"(()=>{
+        openSettings();
+        $('[data-app-icon=""sunbeam""]').click();
+        const ok=document.documentElement.dataset.appIcon==='sunbeam'&&
+          $('#brandIcon').src===AppIcons.dataUri('sunbeam')&&
+          $('#appFavicon').href===AppIcons.dataUri('sunbeam')&&
+          $('[data-app-icon=""sunbeam""]').getAttribute('aria-pressed')==='true';
+        $('#settings').close();
+        return ok;
+      })()");
+      if(uiOk!="true")throw new Exception("Desktop UI icon switch failed: "+uiOk);
+      for(int i=0;i<30&&form.CurrentAppIcon!="sunbeam";i++)await Task.Delay(40);
+      if(form.CurrentAppIcon!="sunbeam"||storage.files.AppIconPreference()!="sunbeam")
+        throw new Exception("Host did not apply/persist sunbeam icon");
+      await web.ExecuteScriptAsync("window.badIconErr='';DesktopAI.ui('setAppIcon',{icon:'evil'}).then(()=>badIconErr='unexpected',e=>badIconErr=e.code)");
+      for(int i=0;i<30&&await web.ExecuteScriptAsync("window.badIconErr")=="\"\"";i++)await Task.Delay(40);
+      if(await web.ExecuteScriptAsync("window.badIconErr")!="\"invalid_request\"")
+        throw new Exception("Invalid icon IPC was not rejected");
+      if(form.CurrentAppIcon!="sunbeam"||storage.Read()!=planBefore)
+        throw new Exception("Icon switch unexpectedly modified plan.json or state");
+    }
     static async Task CheckCalendar(WebView2 web){
       var protectedRows=await web.ExecuteScriptAsync(@"(()=>{
         openSettings({expandAcademic:true});
@@ -172,9 +251,10 @@ namespace Shiyu{
           document.querySelectorAll('.done-stamp path').length===2 &&
           data.tasks.find(t=>t.title==='羽毛球').incomplete===true");
         if(hasData!="true")throw new Exception("Saved state failed to load after restart");
+        await CheckAppIcons(web,storage,true);
         await CheckCalendar(web);
         CheckClosing((PlannerWindow)web.FindForm());
-        File.WriteAllText(Program.Result,"PASS: native restart preserved location, deadline, highlights, outcomes and linked sessions");
+        File.WriteAllText(Program.Result,"PASS: native restart preserved location, deadline, highlights, outcomes, app icon and linked sessions");
         return;
       }
       AiHostTests.CheckLocal();
@@ -215,8 +295,9 @@ namespace Shiyu{
           {id:'day-slot',title:'',day:weekDay,items:[{taskId:data.tasks[0].id}]}
         ]});
         nativeStore.Write(JSON.stringify({...data,tasks:data.tasks.map((t,i)=>({...t,sample:i>0}))}));");
+      await CheckAppIcons(web,storage,false);
       await CheckWindow(web);
-      File.WriteAllText(Program.Result,"PASS: native save, backup and export, integrated caption, sizing frame, maximize, restore and minimize");
+      File.WriteAllText(Program.Result,"PASS: native save, backup and export, app icon switching, integrated caption, sizing frame, maximize, restore and minimize");
     }
   }
 }

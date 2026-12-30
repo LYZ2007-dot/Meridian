@@ -15,6 +15,24 @@ window.Mobile = (() => {
   const undoLog=[];
   const incompatibleMessage='本机日程含有当前版本不支持的数据。请先升级 Meridian。';
   let data=P.initial(), protectedRead=false, incompatibleRead=false, writing=false, saved=null;
+  let appIcon=(()=>{
+    try{return AppIcons.normalize(localStorage.getItem(AppIcons.STORAGE_KEY));}
+    catch{return AppIcons.DEFAULT;}
+  })();
+  function applyAppIcon(id){
+    appIcon=AppIcons.normalize(id);
+    document.documentElement.dataset.appIcon=appIcon;
+    const src=AppIcons.dataUri(appIcon);
+    const brand=$('#brandIcon');
+    if(brand)brand.src=src;
+    const favicon=$('#appFavicon');
+    if(favicon){favicon.type='image/jpeg';favicon.href=src;}
+  }
+  function setAppIcon(id){
+    applyAppIcon(id);
+    try{localStorage.setItem(AppIcons.STORAGE_KEY,appIcon);}catch{}
+  }
+  applyAppIcon(appIcon);
 
   function index(){
     tasks.clear();groups.clear();
@@ -26,6 +44,7 @@ window.Mobile = (() => {
     document.documentElement.dataset.theme=data.theme;
     document.documentElement.dataset.doneStyle=P.doneStyle(data);
     document.documentElement.style.setProperty('--task-size',data.titleSize+'px');
+    applyAppIcon(appIcon);
     $('meta[name="theme-color"]').content=getComputedStyle(document.documentElement).getPropertyValue('--paper').trim();
   }
   async function load(){
@@ -280,6 +299,7 @@ window.Mobile = (() => {
   });
   return {$,esc,icon,pretty,short,rangeText,native,missingBridge,state,tasks,groups,history,
     get data(){return data;},get canUndo(){return !!undoLog.length;},
+    get appIcon(){return appIcon;},setAppIcon,
     get locked(){return protectedRead;},get incompatible(){return incompatibleRead;},get busy(){return writing;},
     incompatibleMessage,canOverwrite,
     get blocksSyncUpdate(){return writing||Mobile.hasViewDraft?.()||!prompt.hidden||(activeSheet&&!activeSheet.allowSync);},

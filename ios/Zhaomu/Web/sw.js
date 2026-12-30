@@ -2,7 +2,7 @@
 // Only cache this app's assets. Personal plans never enter the HTTP cache.
 const scope = self.registration.scope;
 const prefix = 'zhaomu:' + scope + ':';
-const name = prefix + 'b43ecf9f3ba7dcba';
+const name = prefix + '33578363a008e5dd';
 const assets = ['./','manifest.webmanifest','icon-180.png','icon-192.png','icon-512.png']
   .map(path => new URL(path, scope).href);
 // A login page, including a 200 response from an access gateway, must never

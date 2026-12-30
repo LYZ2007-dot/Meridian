@@ -19,6 +19,7 @@ namespace Shiyu {
   internal sealed class AiHost : IDisposable {
     readonly PlanFiles files;
     readonly Form owner;
+    readonly Action<string> onAppIcon;
     Action<object> post;
     int lastId,lastUi,running;
     bool modal;
@@ -29,10 +30,11 @@ namespace Shiyu {
     const string Suffix="\n</meridian_data>";
     const int MaxCommand=160*1024;
 
-    internal AiHost(PlanFiles files,Form owner,Action<object> post){
+    internal AiHost(PlanFiles files,Form owner,Action<object> post,Action<string> onAppIcon=null){
       this.files=files;
       this.owner=owner;
       this.post=post;
+      this.onAppIcon=onAppIcon;
     }
     public void Dispose(){
       post=null;
@@ -417,6 +419,12 @@ namespace Shiyu {
         Require(p!=null);
         if(ui){
           if(action=="saveView")files.ViewPreference(View(p));
+          else if(action=="setAppIcon"){
+            string chosen=Field(Fields(p,"icon"),"icon");
+            Require(PlanFiles.AppIcons.Contains(chosen));
+            files.AppIconPreference(chosen);
+            if(onAppIcon!=null)onAppIcon(chosen);
+          }
           else if(action=="copyInsight")Copy(Field(Fields(p,"text"),"text"));
           else throw new Failure("invalid_request");
           Reply(new {uiReply=id,ok=true});

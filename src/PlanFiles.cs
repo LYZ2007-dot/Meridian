@@ -170,6 +170,45 @@ namespace Shiyu {
         return replacement;
       }
     }
+    internal static readonly string[] AppIcons=new[]{"sundial","sunbeam","linen","washi"};
+    internal static string NormalizeAppIcon(string id){
+      return id!=null&&AppIcons.Contains(id)?id:"sundial";
+    }
+    string AppIconPath {
+      get {
+        NoLink(root);
+        string path=Path.Combine(root,"app-icon.json");
+        NoLink(path); NoLink(path+".writing");
+        return path;
+      }
+    }
+    static string ParseAppIcon(string raw){
+      if(String.IsNullOrEmpty(raw))return "sundial";
+      var map=Json().Deserialize<Dictionary<string,object>>(raw);
+      if(map==null||!map.ContainsKey("icon")||!(map["icon"] is string))return "sundial";
+      return NormalizeAppIcon((string)map["icon"]);
+    }
+    internal string AppIconPreference(string replacement=null){
+      using(RootLock()){
+        var path=AppIconPath;
+        if(replacement==null){
+          try{return ParseAppIcon(ReadShared(path,true));}
+          catch{return "sundial";}
+        }
+        string safe=NormalizeAppIcon(replacement);
+        Replace(path,Json().Serialize(new {icon=safe}),null);
+        return safe;
+      }
+    }
+    internal static string ReadAppIcon(string rootFolder){
+      try{
+        if(String.IsNullOrEmpty(rootFolder)||!Directory.Exists(rootFolder))return "sundial";
+        if((File.GetAttributes(rootFolder)&FileAttributes.ReparsePoint)!=0)return "sundial";
+        string path=Path.Combine(rootFolder,"app-icon.json");
+        if(!File.Exists(path)||(File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0)return "sundial";
+        return ParseAppIcon(ReadShared(path,true));
+      }catch{return "sundial";}
+    }
     internal string ReadLocked() {
       using(Lock())return Read();
     }

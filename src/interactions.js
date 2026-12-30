@@ -535,6 +535,7 @@ if(!readFailed&&needsMigration())withPlanWrite(()=>{
 });
 else saveState();
 prepareWrite();
+restoreAppIcon();
 restoreView();
 render();
 if(mainView==='week')scrollStart();

@@ -1,0 +1,22 @@
+{
+  "name": "Meridian · 随身时间表",
+  "short_name": "Meridian",
+  "lang": "zh-CN",
+  "display": "standalone",
+  "scope": "/",
+  "start_url": "/",
+  "theme_color": "#faf7ef",
+  "background_color": "#faf7ef",
+  "icons": [
+    {
+      "src": "/icons/washi-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/icons/washi-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}

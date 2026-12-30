@@ -937,7 +937,34 @@ function showNow(){
   col.insertAdjacentHTML('beforeend',`<div id="now" style="top:${minutes*data.zoom/60}px" title="现在 ${clock(now)}"></div>`);
 }
 const viewKey='meridian.view.v21', viewNames=['week','month','memos'];
-let mainView='week',monthMetric='minutes',weekScroll=null;
+let mainView='week',monthMetric='minutes',weekScroll=null,appIcon=AppIcons.DEFAULT;
+function applyAppIcon(id){
+  appIcon=AppIcons.normalize(id);
+  document.documentElement.dataset.appIcon=appIcon;
+  const src=AppIcons.dataUri(appIcon);
+  const brand=$('#brandIcon');
+  if(brand)brand.src=src;
+  const favicon=$('#appFavicon');
+  if(favicon){favicon.type='image/jpeg';favicon.href=src;}
+  for(const btn of $$('[data-app-icon]'))btn.setAttribute('aria-pressed',btn.dataset.appIcon===appIcon);
+}
+function restoreAppIcon(){
+  let saved=AppIcons.DEFAULT;
+  try{
+    saved=nativeStore&&typeof window.__MERIDIAN_ICON__==='string'?window.__MERIDIAN_ICON__:localStorage.getItem(AppIcons.STORAGE_KEY);
+  }catch{}
+  applyAppIcon(saved);
+}
+function setAppIcon(id){
+  const next=AppIcons.normalize(id);
+  applyAppIcon(next);
+  if(nativeStore){
+    window.__MERIDIAN_ICON__=next;
+    DesktopAI.ui('setAppIcon',{icon:next}).catch(()=>{});
+  }else{
+    try{localStorage.setItem(AppIcons.STORAGE_KEY,next);}catch{}
+  }
+}
 function restoreView(){
   try{
     const pref=nativeStore?window.__MERIDIAN_VIEW__:JSON.parse(localStorage.getItem(viewKey));

@@ -33,7 +33,7 @@ const env = {...process.env,NODE_PATH:modulePath()};
 const files = fs.readdirSync(__dirname).sort();
 const dualEngine = new Set([
   'mobile.js','cloud-sync-mobile.js','mobile-preview.js','mobile-roundtrip.js',
-  'multiview-mobile.js','ai-mobile.js','v21-roundtrip.js','settings-version.js','theme-consistency.js'
+  'multiview-mobile.js','ai-mobile.js','v21-roundtrip.js','settings-version.js','theme-consistency.js','app-icons.js'
 ]);
 const results = [];
 const started = performance.now();

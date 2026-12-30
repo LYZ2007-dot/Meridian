@@ -118,7 +118,9 @@ async function check(browser,origin,mobile,theme,colorScheme){
 
   if(!mobile)await view('week');
   await click(mobile?'#settings':'#settingsBtn');
-  await sample('settings',['#settings','#cloudSection','#accountUse','#settings select'],['#sheetForm','.cloud-settings']);
+  await sample('settings',
+    ['#settings','#appIconField [data-app-icon=sundial]','#appIconField [data-app-icon=sunbeam]','#cloudSection','#accountUse','#settings select'],
+    ['#sheetForm','#appIconCard','#appIconCard [data-app-icon=sundial]','#appIconCard [data-app-icon=sunbeam]','#safariIconLink','.cloud-settings']);
   await click('#aiSettings summary');
   await page.locator('#aiSettings').evaluate(el=>el.scrollIntoView());
   await sample('config',['#settings','#aiSettings','#aiBase'],['#sheetForm','#aiSettings','[data-ai-url]']);

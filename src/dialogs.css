@@ -219,7 +219,7 @@ dialog p{font-size:14px;line-height:1.8;color:var(--muted);overflow-wrap:anywher
 .auth-check input{width:17px;height:17px;accent-color:var(--accent)}
 @media (max-width:420px){
   #settings .pref,.auth-links{flex-wrap:wrap;gap:6px}
-  #settings .theme-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  #settings .theme-grid,#settings .app-icon-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
   #settings .backup{flex-wrap:wrap}
   #settings .backup button{padding-inline:8px}
   #accountSummary .secondary{padding-inline:10px}

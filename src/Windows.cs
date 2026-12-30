@@ -361,12 +361,21 @@ namespace Shiyu {
     }
   }
   internal sealed class PlannerWindow:Form {
+    const int WM_SETICON=0x0080;
+    static readonly IntPtr ICON_SMALL=IntPtr.Zero;
+    static readonly IntPtr ICON_BIG=new IntPtr(1);
+    [DllImport("user32.dll",CharSet=CharSet.Auto)]
+    static extern IntPtr SendMessage(IntPtr hWnd,int msg,IntPtr wParam,IntPtr lParam);
+    [DllImport("shell32.dll")]
+    static extern void SHChangeNotify(uint wEventId,uint uFlags,IntPtr dwItem1,IntPtr dwItem2);
     CloudHost cloud;
     AiHost ai;
     WebView2 web;
     PlanStore storage;
     internal WebView2 Page {get{return web;}}
-    string notice;
+    string notice, currentIcon="sundial";
+    Icon activeFormIcon, activeSmallIcon, activeBigIcon;
+    internal string CurrentAppIcon {get{return currentIcon;}}
     bool reloading;
     readonly FileSystemWatcher watcher=new FileSystemWatcher(Program.Folder,"plan.json");
     readonly System.Windows.Forms.Timer syncTimer=new System.Windows.Forms.Timer{Interval=180};
@@ -384,11 +393,113 @@ namespace Shiyu {
         return p;
       }
     }
+    internal static Icon LoadEmbeddedIcon(string id,Size size){
+      string safe=PlanFiles.NormalizeAppIcon(id);
+      byte[] bytes=Program.Resource("icon-"+safe+".ico");
+      using(var ms=new MemoryStream(bytes))return new Icon(ms,size);
+    }
+    static bool IsProductionMode(){
+#if VERIFY
+      return false;
+#else
+      if(!String.IsNullOrEmpty(Environment.GetEnvironmentVariable("SHIYU_TEST")))return false;
+      return String.Equals(Program.Folder,PlanFiles.ProductionFolder,StringComparison.OrdinalIgnoreCase);
+#endif
+    }
+    internal static int UpdateShortcutsInFolders(string id,string dataFolder,string exePath,IEnumerable<string> shortcutPaths,bool notifyShell){
+      string safe=PlanFiles.NormalizeAppIcon(id);
+      if(String.IsNullOrEmpty(dataFolder)||String.IsNullOrEmpty(exePath)||!Directory.Exists(dataFolder))return 0;
+      if((File.GetAttributes(dataFolder)&FileAttributes.ReparsePoint)!=0)return 0;
+      string icoPath=Path.Combine(dataFolder,"app-icon.ico");
+      if(File.Exists(icoPath)&&(File.GetAttributes(icoPath)&FileAttributes.ReparsePoint)!=0)return 0;
+      byte[] bytes=Program.Resource("icon-"+safe+".ico");
+      string tmp=icoPath+".writing";
+      if(File.Exists(tmp)&&(File.GetAttributes(tmp)&FileAttributes.ReparsePoint)!=0)return 0;
+      File.WriteAllBytes(tmp,bytes);
+      if(File.Exists(icoPath))File.Replace(tmp,icoPath,null);
+      else File.Move(tmp,icoPath);
+      string expectedExe=Path.GetFullPath(exePath);
+      int updated=0;
+      Type shellType=Type.GetTypeFromProgID("WScript.Shell");
+      if(shellType!=null&&shortcutPaths!=null){
+        object shell=null;
+        try{
+          shell=Activator.CreateInstance(shellType);
+          foreach(string lnk in shortcutPaths){
+            if(String.IsNullOrEmpty(lnk)||!File.Exists(lnk))continue;
+            if((File.GetAttributes(lnk)&FileAttributes.ReparsePoint)!=0)continue;
+            object shortcut=null;
+            try{
+              shortcut=shellType.InvokeMember("CreateShortcut",BindingFlags.InvokeMethod,null,shell,new object[]{lnk});
+              string target=shortcut.GetType().InvokeMember("TargetPath",BindingFlags.GetProperty,null,shortcut,null) as string;
+              if(!String.IsNullOrEmpty(target)&&
+                 String.Equals(Path.GetFullPath(target),expectedExe,StringComparison.OrdinalIgnoreCase)){
+                shortcut.GetType().InvokeMember("IconLocation",BindingFlags.SetProperty,null,shortcut,new object[]{icoPath+",0"});
+                shortcut.GetType().InvokeMember("Save",BindingFlags.InvokeMethod,null,shortcut,null);
+                updated++;
+              }
+            }catch{}
+            finally{
+              if(shortcut!=null&&Marshal.IsComObject(shortcut))Marshal.FinalReleaseComObject(shortcut);
+            }
+          }
+        }finally{
+          if(shell!=null&&Marshal.IsComObject(shell))Marshal.FinalReleaseComObject(shell);
+        }
+      }
+      if(notifyShell)SHChangeNotify(0x08000000,0,IntPtr.Zero,IntPtr.Zero);
+      return updated;
+    }
+    static void UpdateProductionShortcuts(string id){
+      if(!IsProductionMode())return;
+      try{
+        var candidates=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        string desktop=Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+        if(!String.IsNullOrEmpty(desktop))candidates.Add(Path.Combine(desktop,"Meridian.lnk"));
+        string programs=Environment.GetFolderPath(Environment.SpecialFolder.Programs);
+        if(!String.IsNullOrEmpty(programs))candidates.Add(Path.Combine(programs,"Meridian.lnk"));
+        string startMenu=Environment.GetFolderPath(Environment.SpecialFolder.StartMenu);
+        if(!String.IsNullOrEmpty(startMenu))candidates.Add(Path.Combine(startMenu,"Programs","Meridian.lnk"));
+        UpdateShortcutsInFolders(id,Program.Folder,Application.ExecutablePath,candidates,true);
+      }catch{/* Never interrupt UI on shortcut update failure. */}
+    }
+    internal void ApplyAppIcon(string id,bool updateShortcut){
+      string safe=PlanFiles.NormalizeAppIcon(id);
+      var nextSmall=LoadEmbeddedIcon(safe,SystemInformation.SmallIconSize);
+      var nextBig=LoadEmbeddedIcon(safe,SystemInformation.IconSize);
+      var nextForm=(Icon)nextBig.Clone();
+      var oldForm=activeFormIcon;
+      var oldSmall=activeSmallIcon;
+      var oldBig=activeBigIcon;
+      currentIcon=safe;
+      activeFormIcon=nextForm;
+      activeSmallIcon=nextSmall;
+      activeBigIcon=nextBig;
+      Icon=nextForm;
+      if(IsHandleCreated){
+        SendMessage(Handle,WM_SETICON,ICON_SMALL,nextSmall.Handle);
+        SendMessage(Handle,WM_SETICON,ICON_BIG,nextBig.Handle);
+      }
+      if(oldForm!=null)oldForm.Dispose();
+      if(oldSmall!=null)oldSmall.Dispose();
+      if(oldBig!=null)oldBig.Dispose();
+      if(updateShortcut)UpdateProductionShortcuts(safe);
+    }
+    void DisposeAppIcons(){
+      if(activeFormIcon!=null){activeFormIcon.Dispose();activeFormIcon=null;}
+      if(activeSmallIcon!=null){activeSmallIcon.Dispose();activeSmallIcon=null;}
+      if(activeBigIcon!=null){activeBigIcon.Dispose();activeBigIcon=null;}
+    }
+    protected override void OnHandleCreated(EventArgs e){
+      base.OnHandleCreated(e);
+      if(activeSmallIcon!=null)SendMessage(Handle,WM_SETICON,ICON_SMALL,activeSmallIcon.Handle);
+      if(activeBigIcon!=null)SendMessage(Handle,WM_SETICON,ICON_BIG,activeBigIcon.Handle);
+    }
     internal PlannerWindow(){
       Text="Meridian · 我的时间表";
       BackColor=Color.FromArgb(255,253,246);
       StartPosition=FormStartPosition.CenterScreen;
-      Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+      ApplyAppIcon(PlanFiles.ReadAppIcon(Program.Folder),false);
       AutoScaleMode=AutoScaleMode.Dpi;
       AutoScaleDimensions=new SizeF(96,96);
       MinimumSize=new Size(830,590);
@@ -410,7 +521,7 @@ namespace Shiyu {
       watcher.Error+=delegate{Interlocked.Exchange(ref dirty,1);};
       syncTimer.Tick+=CheckPlan;
       NetworkChange.NetworkAvailabilityChanged+=Availability;
-      FormClosed+=delegate{NetworkChange.NetworkAvailabilityChanged-=Availability;if(ai!=null)ai.Dispose();if(cloud!=null)cloud.Dispose();syncTimer.Dispose();minimizeTimer.Dispose();watcher.Dispose();};
+      FormClosed+=delegate{NetworkChange.NetworkAvailabilityChanged-=Availability;if(ai!=null)ai.Dispose();if(cloud!=null)cloud.Dispose();syncTimer.Dispose();minimizeTimer.Dispose();watcher.Dispose();DisposeAppIcons();};
       minimizeTimer.Tick+=delegate{
         minimizeTimer.Stop();
         if(cloud!=null&&WindowState==FormWindowState.Minimized)cloud.PauseEvents(true);
@@ -494,7 +605,7 @@ namespace Shiyu {
         Action<object> post=value=>{
           if(loaded&&page==web&&!closing&&!web.IsDisposed)web.CoreWebView2.PostWebMessageAsJson(PlanFiles.Json().Serialize(value));
         };
-        ai=new AiHost(storage.files,this,post);
+        ai=new AiHost(storage.files,this,post,iconId=>ApplyAppIcon(iconId,true));
         cloud=new CloudHost(storage.files,post,web.ExecuteScriptAsync,Reload);
         if(!reloading)CoreWebView2Environment.SetLoaderDllFolderPath(Program.Lib);
         var runtime=await CoreWebView2Environment.CreateAsync(null,Path.Combine(Program.Folder,"WebView"),null);
@@ -515,7 +626,9 @@ namespace Shiyu {
         view.DownloadStarting+=SaveBackup;
         view.AddHostObjectToScript("planStore",storage);
         view.NavigationCompleted+=PageReady;
-        string html=Encoding.UTF8.GetString(Program.Resource("planner.html")).Replace("<script>","<script>window.__SHIYU_DESKTOP__=true;window.__MERIDIAN_VIEW__="+ai.InitialView()+";\n");
+        string html=Encoding.UTF8.GetString(Program.Resource("planner.html")).Replace("<script>",
+          "<script>window.__SHIYU_DESKTOP__=true;window.__MERIDIAN_VIEW__="+ai.InitialView()+
+          ";window.__MERIDIAN_ICON__="+PlanFiles.Json().Serialize(currentIcon)+";\n");
 #if VERIFY
         if(Encoding.UTF8.GetByteCount(html)>=2*1024*1024)throw new InvalidDataException("Oversized WebView page");
         if(AiHostTests.Enabled)AiHostTests.Watch(view);

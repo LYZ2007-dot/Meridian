@@ -36,7 +36,7 @@ b,strong,h1,h2{font-weight:680}
 #app{display:grid;height:100%;grid-template-columns:var(--side) minmax(0,1fr);grid-template-rows:var(--bar) minmax(0,1fr)}
 .bar{grid-column:1/-1;display:flex;user-select:none}
 .brand{display:flex;align-items:center;width:var(--side);padding:0 20px 0 25px;gap:12px}
-.brand img{height:40px;width:40px;filter:drop-shadow(0 3px 4px #2742a21c)}
+.brand .brand-icon{height:36px;width:36px;border-radius:9px;object-fit:cover;box-shadow:0 2px 6px rgba(34,24,18,.16),0 0 0 1px rgba(24,36,55,.09)}
 .brand strong{font-size:24px;font-weight:760;letter-spacing:.4px;color:#162950}
 .brand .icon-btn{margin-left:auto}
 .tools{flex:1;display:flex;align-items:center;gap:17px;padding:0 21px 0 7px;min-width:0}

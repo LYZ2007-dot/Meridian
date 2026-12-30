@@ -1,10 +1,18 @@
 /* Appearance switcher */
-.wordmark,#weekIndex{display:none}
+#weekIndex{display:none}
 #dateLabel{display:flex;align-items:baseline;gap:.17em}
-#themeField{font-size:14px;margin:0 0 12px}
-.theme-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px;margin-top:10px}
+#themeField,#appIconField{font-size:14px;margin:0 0 12px}
+.theme-grid,.app-icon-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px;margin-top:10px}
 .theme-grid button{display:flex;flex-direction:column;gap:6px;font:500 13px "Noto Sans SC","Microsoft YaHei UI",sans-serif;padding:6px 5px;border:1px solid var(--line);border-radius:10px;color:var(--ink)}
 .theme-grid button[aria-pressed=true]{box-shadow:0 0 0 1px var(--accent);border-color:var(--accent);color:var(--accent)}
+.app-icon-grid button{display:flex;flex-direction:column;align-items:center;gap:7px;padding:9px 5px 8px;border:1px solid var(--line);border-radius:10px;background:var(--page,white);color:var(--ink);font:500 12.5px/1.25 "Noto Sans SC","Microsoft YaHei UI",sans-serif;transition:border-color .14s,box-shadow .14s,background .14s}
+.app-icon-grid button:hover{background:var(--wash,var(--soft))}
+.app-icon-grid button[aria-pressed=true]{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent);color:var(--accent);background:color-mix(in srgb,var(--accent) 7%,var(--page,white));font-weight:600}
+.app-icon-frame{width:46px;height:46px;border-radius:11px;overflow:hidden;box-shadow:0 2px 6px rgba(34,24,18,.16),0 0 0 1px rgba(24,36,55,.09);flex:none}
+.app-icon-frame img{width:100%;height:100%;object-fit:cover;display:block}
+.app-icon-name{display:inline-flex;align-items:center;justify-content:center;gap:3px;max-width:100%;flex-wrap:wrap}
+.app-icon-tag{font-style:normal;font-size:10.5px;line-height:1.2;padding:1px 4px;border-radius:4px;background:var(--wash,var(--soft));color:var(--ink-soft,var(--muted));font-weight:500}
+.app-icon-grid button[aria-pressed=true] .app-icon-tag{background:color-mix(in srgb,var(--accent) 14%,var(--page,white));color:var(--accent)}
 .theme-grid i{width:100%;height:39px;border-radius:5px;border:1px solid #18243717;position:relative;background:linear-gradient(90deg,var(--sw-side) 27%,var(--sw-main) 27%);overflow:hidden}
 .theme-grid i:before,.theme-grid i:after{content:"";position:absolute;left:35%;top:15%;width:24%;height:48%;border-radius:2px;background:var(--sw-card);border-left:2px solid var(--sw-rule)}
 .theme-grid i:after{left:66%;top:53%;height:33%;background:var(--sw-swatch)}
@@ -12,13 +20,11 @@
 [data-appearance=paper]{--sw-side:#eee5d3;--sw-main:#fffaf0;--sw-rule:#b69562;--sw-card:#d9e4d6;--sw-swatch:#efd6c6}
 [data-appearance=focus]{--sw-side:#eceeef;--sw-main:white;--sw-rule:#23262c;--sw-card:#e6e8eb;--sw-swatch:#eef0f3}
 [data-appearance=blue]{--sw-side:#d7e3fd;--sw-main:#f7f9ff;--sw-rule:#456df8;--sw-card:#d5e6ff;--sw-swatch:#d5d0f7}
-@media(max-width:480px){.theme-grid{gap:5px}.theme-grid button{font-size:12px;padding:5px 2px}}
+@media(max-width:480px){.theme-grid,.app-icon-grid{gap:5px}.theme-grid button,.app-icon-grid button{font-size:12px;padding:6px 2px}.app-icon-frame{width:40px;height:40px;border-radius:9px}}
 
 /* Shared navigation and item structure for the three new appearances */
 :root:not([data-theme=blue]){--dark:var(--accent);--soft:var(--rail);--muted:var(--ink-soft);background:var(--page)}
-:root:not([data-theme=blue]) .brand img{display:none}
-:root:not([data-theme=blue]) .wordmark{display:block}
-:root:not([data-theme=blue]) .brand{color:var(--ink);gap:9px;padding-left:23px}
+:root:not([data-theme=blue]) .brand{color:var(--ink);gap:10px;padding-left:23px}
 :root:not([data-theme=blue]) .brand strong{color:inherit;font-size:22px;font-weight:680;letter-spacing:.3px}
 :root:not([data-theme=blue]) :is(.brand,aside){background:var(--rail);border-right:1px solid var(--line)}
 :root:not([data-theme=blue]) :is(.tools,#calendar){background:var(--page)}
@@ -133,9 +139,8 @@
 [data-theme=paper] .c2{--tint:#f6e1d9;--deep:#6c3126;--sub:#894739;--edge:#eccdc0;--color:#be715d}
 :root[data-theme=paper] :is(.brand,aside){border-right:1px solid #d9cfbd;box-shadow:inset -5px 0 8px -7px #6b533442}
 :root[data-theme=paper] .brand{gap:11px;padding-left:26px}
+:root[data-theme=paper] .brand .brand-icon{box-shadow:0 2px 6px rgba(74,47,26,.18),0 0 0 1px rgba(96,68,42,.15)}
 :root[data-theme=paper] .brand strong{font:710 23px var(--book);letter-spacing:.03em}
-[data-theme=paper] .wordmark{color:#8d492d}
-[data-theme=paper] .wordmark path{stroke-width:2.1}
 :root[data-theme=paper] .tools{padding-left:32px;border-bottom:1px solid var(--line);gap:20px}
 [data-theme=paper] #dateBtn{font:630 32px/1.3 var(--book);letter-spacing:.01em}
 [data-theme=paper] #dateLabel{align-items:baseline;flex-direction:row-reverse;gap:12px}
@@ -206,8 +211,8 @@
 :root[data-theme=focus] :is(.tools,.brand){border-bottom:1px solid #e0e1e3}
 :root[data-theme=focus] .tools{padding:0 19px;gap:13px}
 :root[data-theme=focus] .brand{padding:0 12px 0 19px;gap:9px}
+:root[data-theme=focus] .brand .brand-icon{width:28px;height:28px;border-radius:7px;box-shadow:0 1px 3px rgba(0,0,0,.14),0 0 0 1px rgba(0,0,0,.09)}
 :root[data-theme=focus] .brand strong{font-size:18px;letter-spacing:.2px}
-[data-theme=focus] .wordmark{width:26px;height:26px;padding:3px;border-radius:6px;background:#202122;color:white;--accent:white}
 [data-theme=focus] #dateBtn{font:640 21px var(--digits)}
 [data-theme=focus] #dateBtn svg{width:14px}
 [data-theme=focus] #weekIndex:not(:empty){display:block;font:13px var(--mono);color:#55575b;background:#f3f3f4;padding:2px 6px;border:1px solid var(--line);border-radius:4px}
