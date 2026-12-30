@@ -34,7 +34,12 @@ async function run(){
     await page.goto(f.origin);await ready();
     assert.deepEqual(await $('#nav [data-tab]').allTextContents(),['日程','月视图','随心记']);
     await tap('#top [data-tab=tasks]');await $('[data-fold]').first().waitFor();
-    await tap('#top [data-tab=all]');await fill('#search','A');
+    const lists=require('./helpers/paged-lists.cjs');
+    assert.ok(await page.evaluate(plan=>Mobile.change(plan),lists.manyTasks(F.mixed())));
+    await tap('#top [data-tab=all]');
+    await lists.tasks(page,false);
+    assert.ok(await page.evaluate(plan=>Mobile.change(plan),F.mixed()));
+    await fill('#search','A');
     await tap('[data-schedule-home]');await tap('[data-display=grid]');
     await tab('month');
     assert.equal(await $('#top [data-tab]').count(),0);
@@ -171,9 +176,10 @@ async function run(){
     await tap('[data-memo-post]');await page.waitForFunction(()=>!document.querySelector('#memoComposer').value);
     assert.ok(await page.evaluate(()=>{
       let plan=Mobile.data;
-      for(let i=0;i<40;i++)plan=Planner.createMemo(plan,{body:'分页 '+i}).plan;
+      for(let i=0;i<40;i++)plan=Planner.createMemo(plan,{body:'分页 '+i+'长'.repeat(600)}).plan;
       return Mobile.change(plan);
     }));
+    await lists.cards(page,false);
     assert.equal(await $('[data-memo-id]').count(),30);await tap('[data-memo-more]');assert.ok(await $('[data-memo-id]').count()>30);
     console.log('PASS offline prompt, denied clipboard fallback, untruncated paste, explicit annotation, quota rollback, pagination and no API requests');
 

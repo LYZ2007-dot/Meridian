@@ -9,7 +9,7 @@ const injectIcons=text=>['sundial','sunbeam','linen','washi'].reduce(
 );
 const css=['layout.css','dialogs.css','themes.css','sessions.css','month.css','memos.css'].map(read).join('\n')
   .replace('PAPER_RULE64',Buffer.from(read('paper-rule.svg')).toString('base64'));
-const js=['icons.js','app-icons.js','academic-weeks.js','memo-utils.js','model.js','festivals.js','month-utils.js','ai-prompts.js','desktop-sync.js','cloud-sync.js','app.js','dialogs.js','settings.js','sessions.js','groups.js','ai.js','month.js','memos.js','interactions.js'].map(read).join('\n');
+const js=['icons.js','app-icons.js','academic-weeks.js','memo-utils.js','model.js','festivals.js','month-utils.js','ai-prompts.js','desktop-sync.js','cloud-sync.js','list-ui.js','app.js','dialogs.js','settings.js','sessions.js','groups.js','ai.js','month.js','memos.js','interactions.js'].map(read).join('\n');
 const html=injectIcons(read('template.html').replace('/*APP_STYLE*/',()=>css)
   .replace('/*APP_SCRIPT*/',()=>js)
   .replace('<!--APP_VERSION-->',()=>`<meta name="meridian-version" content="${version}">`)

@@ -175,7 +175,7 @@ const DesktopAI=(()=>{
     if(!source)return;
     const box=mvDialog('AI 洞察','<p role="status">正在本机查找相关旧记…</p>','ai-panel');
     const base=lastSaved,index=await DesktopMemos.index(plan);
-    if(!box.open||disposed)return;
+    if(!index||!box.open||disposed)return;
     const card=id=>plan.memos.find(m=>m.id===id);
     const suggestions=AiPrompts.suggest(plan,memoId,{index,month});
     let request=0,config,version,result,bound,changed=false;

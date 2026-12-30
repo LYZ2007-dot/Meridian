@@ -20,7 +20,7 @@ const injectIcons = text => iconList.reduce(
 );
 const css = join(['mobile/app.css','mobile/agenda.css','mobile/lists.css','mobile/editor.css','mobile/cloud.css','mobile/month.css','mobile/memos.css']);
 const js = join(['src/icons.js','src/app-icons.js','src/academic-weeks.js','src/memo-utils.js','src/model.js','src/festivals.js',
-  'src/month-utils.js','src/ai-prompts.js','src/desktop-sync.js','src/cloud-sync.js',
+  'src/month-utils.js','src/ai-prompts.js','src/desktop-sync.js','src/cloud-sync.js','src/list-ui.js',
   'mobile/profiles.js','mobile/core.js','mobile/cloud.js','mobile/agenda.js','mobile/lists.js',
   'mobile/account-ui.js','mobile/ai.js','mobile/settings.js','mobile/editor.js','mobile/month.js','mobile/memos.js','mobile/app.js']);
 const html = injectIcons(read('mobile/index.html')

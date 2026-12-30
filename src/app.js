@@ -29,7 +29,7 @@ function deadlineNote(t){
   const day=state==='today'?'今天':state==='tomorrow'?'明天':date;
   return `<time class="deadline-note ${state}" datetime="${value}" title="${deadlineText(t)}">${day}${clock(value)?' '+clock(value):''} ${state==='late'?'已逾期':'截止'}</time>`;
 }
-const detail = t => [t.title,slotText(slotFor(t)),deadlineText(t),t.location,t.notes].filter(Boolean).join('\n');
+const detail = (t,slot=slotFor(t)) => [t.title,slotText(slot),deadlineText(t),t.location,t.notes].filter(Boolean).join('\n');
 const byId = id => data.tasks.find(t=>t.id===id);
 const markerById = id => (data.markers||[]).find(m=>m.id===id);
 const markerText = m => m.at.slice(0,4)+'年'+pretty(m.at)+' '+clock(m.at);
@@ -563,14 +563,14 @@ function stampHtml(t,item=null){
   if(mark==='incomplete')return '<svg class="outcome-stamp incomplete-stamp" viewBox="0 0 80 64" aria-hidden="true"><path d="M14 7L66 57M66 7L14 57" fill="none" stroke="currentColor" stroke-linecap="round"/></svg>';
   return '';
 }
-function taskRow(t,isOld){
-  const now=nowKey(),slot=slotFor(t,now),continuing=canContinue(t);
+function taskRow(t,isOld,now,slot){
+  const continuing=canContinue(t);
   const waiting=continuing&&(slot.end<=now||itemMarked(t,slot));
   const desc=waiting&&!isOld?'待续 · '+(previousProgress(t,now)||slotText(slot)):slot?slotText(slot):t.location;
   const glyph=!slot?'MapPin':isOld?'History':slot.day&&!continuing?'CalendarDays':slot.items?'ListChecks':'Clock3';
   const unplanned=slot?'':'<span class="unplanned-label">未安排</span>';
   const hint=continuing?'\n拖到时间表续排，保留原安排':'';
-  return `<div class="task-row c${toneOf(t)} ${slot?'planned':'unplanned'} ${outcome(t)}" role="button" tabindex="0" data-id="${t.id}" title="${esc((t.starred?'重点 · ':'')+detail(t)+hint)}">
+  return `<div class="task-row c${toneOf(t)} ${slot?'planned':'unplanned'} ${outcome(t)}" role="button" tabindex="0" data-id="${t.id}" title="${esc((t.starred?'重点 · ':'')+detail(t,slot)+hint)}">
     ${highlightFrame(t,true)}
     ${check(t)}
     <span class="task-text"><b>${esc(t.title)}</b>${desc?`<small>${icon(glyph,12)}<span>${esc(desc)}</span></small>`:''}
@@ -580,7 +580,7 @@ function taskRow(t,isOld){
     <button class="small-edit" title="编辑事项" data-edit="${t.id}">${icon('Pencil',14)}</button>
   </div>`;
 }
-function groupHtml(k,tasks){
+function groupHtml(k,tasks,now,slots){
   const old=k===OVERDUE, foldedUp=folded.has(k);
   const group=old?{name:'已过时间，待处理',tone:3,icon:'History'}:groupAt(k);
   const name=esc(group.name);
@@ -594,7 +594,7 @@ function groupHtml(k,tasks){
     </div>
     ${foldedUp?'':`<div class="stack">
     ${openGroup===k?`<form id="quickForm" class="quick"><input aria-label="添加${name}" maxlength="300" autocomplete="off" placeholder="写下事项，回车保存"><button type="submit" title="保存">${icon('CornerDownLeft',16)}</button></form>`:''}
-    ${(old&&!showOlder?tasks.slice(0,2):tasks).map(t=>taskRow(t,old)).join('')}
+    ${(old&&!showOlder?tasks.slice(0,2):tasks).map(t=>taskRow(t,old,now,slots.get(t))).join('')}
     ${old&&tasks.length>2?`<button id="moreOld">${showOlder?'收起较早的事项':'还有 '+(tasks.length-2)+' 条待处理，点击展开'}</button>`:''}
     ${!tasks.length&&openGroup!==k?`<button class="empty-add" data-quick="${k}">${icon('Plus',15)}添加待办</button>`:''}
     </div>`}
@@ -619,7 +619,7 @@ function renderSide(){
   $('#allNum').textContent=data.tasks.length;
   const oldInput=$('#quickForm input');
   const draft=oldInput?.value, typing=document.activeElement===oldInput;
-  $('#inbox').innerHTML=(old.length?groupHtml(OVERDUE,old):'')+data.groups.map(g=>groupHtml(g.id,groupTasks(g.id,now,slots))).join('');
+  $('#inbox').innerHTML=(old.length?groupHtml(OVERDUE,old,now,slots):'')+data.groups.map(g=>groupHtml(g.id,groupTasks(g.id,now,slots),now,slots)).join('');
   if($('#moreOld'))$('#moreOld').onclick=()=>{showOlder=!showOlder;renderSide();};
   if(openGroup!==-1 && $('#quickForm')){
     const form=$('#quickForm'), field=$('input',form);
@@ -843,9 +843,10 @@ function showMarker(m){
 }
 function alignDayColumns(){
   const width=scrollArea.offsetWidth-scrollArea.clientWidth;
-  $('#weekhead').style.paddingRight=width+'px';
-  const lists=$('#dayLists');
-  lists.style.paddingRight=Math.max(0,width-(lists.offsetWidth-lists.clientWidth))+'px';
+  const head=$('#weekhead'),lists=$('#dayLists');
+  const padding=Math.max(0,width-(lists.offsetWidth-lists.clientWidth))+'px';
+  if(head.style.paddingRight!==width+'px')head.style.paddingRight=width+'px';
+  if(lists.style.paddingRight!==padding)lists.style.paddingRight=padding;
 }
 const chineseWords=typeof Intl.Segmenter==='function'?new Intl.Segmenter('zh-Hans',{granularity:'word'}):null;
 function titleHtml(title){

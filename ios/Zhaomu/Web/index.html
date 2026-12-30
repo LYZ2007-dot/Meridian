@@ -3440,6 +3440,44 @@ const CloudSync = ((desktop,model)=>{
 if(typeof module==='object')module.exports=CloudSync;
 
 'use strict';
+// Some IMEs send a final input after compositionend. Commit that value once.
+function bindSearch(input,update){
+  let composing=false,last;
+  input.addEventListener('compositionstart',()=>{composing=true;});
+  input.addEventListener('compositionend',()=>{
+    composing=false;
+    update(last=input.value);
+  });
+  input.oninput=e=>{
+    if(!composing&&!e.isComposing&&input.value!==last)update(input.value);
+    last=undefined;
+  };
+}
+
+// The owning view retains the page size across edits, not across searches.
+function taskPages(){
+  let limit=60;
+  return function render(out,items,row,reset){
+    if(reset)limit=60;
+    out.innerHTML=items.slice(0,limit).map(row).join('');
+    if(items.length<=limit)return;
+    const more=document.createElement('button');
+    more.dataset.taskMore='';
+    more.className='more-old';
+    const label=()=>more.textContent='显示更多（剩余 '+(items.length-limit)+' 条）';
+    label();out.append(more);
+    more.onclick=e=>{
+      const start=limit;
+      limit+=60;
+      more.insertAdjacentHTML('beforebegin',items.slice(start,limit).map(row).join(''));
+      if(!e.detail)out.children[start].querySelector('[data-edit]')?.focus();
+      if(limit>=items.length)more.remove();
+      else label();
+    };
+  };
+}
+
+'use strict';
 // A document owns exactly one profile. Only a reload may change its keys,
 // in-memory plan, undo history and editing surface.
 const MobileProfiles=(()=>{
@@ -5041,9 +5079,8 @@ window.Mobile = (() => {
         <i class="marker-dot" aria-hidden="true"></i><time>${P.columnLabel(at)}</time><span>${esc(m.title)}</span>${extra?'<strong>+'+extra+'</strong>':''}
       </button>`).join('');
   }
-  function timeline(scheduled,due,markers){
+  function timeline(blocks,due,markers){
     const scale=(M.data.zoom+22)/60,height=1440*scale;
-    const blocks=P.layout(scheduled,S.day);
     const placed=P.placeBlocks(blocks,{scale,minHeight:40,compactHeight:20,inset:1,gap:1});
     const lanes=Math.max(1,...blocks.map(b=>b.count));
     const now=P.columnOffset(P.nowKey(),S.day);
@@ -5124,7 +5161,7 @@ window.Mobile = (() => {
     $('#today').onclick=()=>M.goDay(P.columnDate());
     const dayOnly=loose.length?`<section class="loose"><h3>当天清单</h3>${loose.map(s=>card(s)).join('')}</section>`:'';
     const hasItems=count||due.length||markers.length;
-    $('#view').innerHTML=dayOnly+(S.grid?timeline(scheduled,due,markers):hasItems?list(blocks,due,markers):empty())+
+    $('#view').innerHTML=dayOnly+(S.grid?timeline(blocks,due,markers):hasItems?list(blocks,due,markers):empty())+
       (!S.grid&&hasItems?`<div class="agenda-foot"><button class="inline-button add-line" data-new>${icon('Plus',17)}添加日程</button><button class="inline-button add-line add-marker" data-new-marker>${icon('Bookmark',16)}添加时间点</button></div>`:'');
   }
   function scrollAgenda(range){
@@ -5214,7 +5251,8 @@ window.Mobile = (() => {
     $('#view').innerHTML=(old.length?groupList({id:-1,name:'已过时间，待处理',icon:'History',tone:3},old,slots):'')+
       M.data.groups.map(g=>groupList(g,items.filter(t=>t.color===g.id).sort(compare),slots)).join('');
   }
-  function results(){
+  const pages=taskPages();
+  function results(reset=false){
     const q=S.query.trim().toLowerCase(),now=P.nowKey();
     const items=M.data.tasks.filter(t=>{
       if(q&&![t.title,t.location,t.notes,groups.get(t.color).name].some(s=>s.toLowerCase().includes(q)))return false;
@@ -5229,18 +5267,19 @@ window.Mobile = (() => {
     if(S.filter==='due')items.sort((a,b)=>Number(P.outcome(a)!=='unmarked')-Number(P.outcome(b)!=='unmarked')||
       P.deadlineAt(a.deadline).localeCompare(P.deadlineAt(b.deadline)));
     $('#resultCount').textContent=items.length+' 项';
-    $('#view').innerHTML=items.length?'<div class="results">'+items.map(t=>row(t,P.nextSlot(t,history.get(t.id),now),true)).join('')+'</div>':
+    $('#view').innerHTML=items.length?'<div class="results"></div>':
       `<div class="no-matches">${icon('Inbox',36)}<p>${q||S.filter!=='any'?'没有匹配的事项':'还没有事项'}</p></div>`;
+    if(items.length)pages($('.results'),items,t=>row(t,P.nextSlot(t,history.get(t.id),now),true),reset);
   }
   function library(){
     $('#tools').innerHTML='';
-    const lastScroll=$('.filters')?.scrollLeft||0;
+    const filtersOpen=$('.filters'),lastScroll=filtersOpen?.scrollLeft||0;
     $('#top').innerHTML=`<div class="heading"><h1>全部事项</h1><span class="count" id="resultCount"></span></div>
       <label class="search">${icon('Search',19)}<input type="search" id="search" value="${esc(S.query)}" placeholder="搜索标题、地点、备注或分组" aria-label="搜索事项"></label>
       <div class="filters">${Object.entries(filters).map(([id,name])=>`<button data-filter="${id}" aria-pressed="${id===S.filter}">${name}</button>`).join('')}</div>`;
     $('.filters').scrollLeft=lastScroll;
-    $('#search').oninput=e=>{S.query=e.target.value;results();$('#view').scrollTop=0;};
-    results();
+    bindSearch($('#search'),value=>{S.query=value;results(true);$('#view').scrollTop=0;});
+    results(!filtersOpen);
   }
   function pickPending(){
     const items=M.data.tasks.filter(t=>P.outcome(t)==='unmarked'&&!P.hasPlacement(t,history.get(t.id)));
@@ -7345,7 +7384,8 @@ window.Mobile = (() => {
   const find=id=>M.data.memos.find(m=>m.id===id);
   const today=()=>P.dateKey();
   const recent=new Map(),expanded=new Set();
-  let compose,search,composing=false,querying=false,posted=false,edited=false,indexJob,rendered;
+  let compose,search,composing=false,posted=false,edited=false,indexJob,rendered;
+  let candidates,sizeSource,filtered=[];
   let tag,date,archived='active',pinned,year,limit=30,walk,returnY=0,results=[],tree=[],suggestions=[],selected=0;
   function invalidateMemoIndex(){indexJob=null;}
   function memoIndex(){
@@ -7379,7 +7419,8 @@ window.Mobile = (() => {
       M.toast('档案已切换。请先复制未保存的速记，再刷新页面。');
     }else if(compose)compose.value='';
     if(search)search.value='';
-    rendered=walk=tag=date=year=pinned=undefined;
+    rendered=walk=tag=date=year=pinned=candidates=sizeSource=undefined;
+    filtered=[];
     archived='active';tree=[];results=[];limit=30;
     if(!MobileProfiles.current()&&compose){
       suggestions=[];
@@ -7426,6 +7467,7 @@ window.Mobile = (() => {
     if(start<0)return esc(text);
     return esc(text.slice(0,start))+'<mark>'+esc(text.slice(start,start+q.length))+'</mark>'+esc(text.slice(start+q.length));
   }
+  const brief=m=>m.body.slice(0,260).split('\n').slice(0,6).join('\n')+'…';
   function card(m){
     const open=walk||expanded.has(m.id),long=m.body.length>260||m.body.split('\n').length>6;
     const short=!open&&long;
@@ -7433,7 +7475,7 @@ window.Mobile = (() => {
     return `<article class="mv-box mv-card" data-memo-id="${m.id}">
       <div class="mv-line"><small>${dateTime(m.createdAt)}${m.pinned?' · 置顶':''}${m.archived?' · 已归档':''}</small>
       <button data-memo-menu aria-label="更多操作">•••</button></div>
-      <div class="mv-text">${highlight(short?m.body.slice(0,260).split('\n').slice(0,6).join('\n')+'…':m.body)}</div>
+      <div class="mv-text">${highlight(short?brief(m):m.body)}</div>
       ${noteMatch?`<small>批注含「${esc(search.value.trim())}」</small>`:''}
       ${long&&!walk?`<button data-memo-expand aria-expanded="${!!open}">${open?'收起':'展开全文'}</button>`:''}
       <div class="mv-tags">${m.tags.map(path=>tagButton({path})).join('')}</div>
@@ -7462,9 +7504,12 @@ window.Mobile = (() => {
         <button class="mv-primary" data-memo-next ${count<2?'disabled':''}>再来一条</button></div>`;
       show();return;
     }
-    const all=U.filter(M.data.memos,{archived});
-    tree=U.tagTree(all);
-    const filtered=U.filter(all,{archived,tag,pinned,query:search.value});
+    if(candidates?.source!==M.data.memos||candidates.archived!==archived){
+      const all=U.filter(M.data.memos,{archived});
+      tree=U.tagTree(all);
+      candidates={source:M.data.memos,archived,all,tags:flatten(tree)};
+    }
+    filtered=U.filter(candidates.all,{archived,tag,pinned,query:search.value});
     const stats=U.stats(filtered,{today:today()});
     results=date?filtered.filter(m=>U.localDay(m.createdAt)===date):filtered;
     $('#memoFilters').innerHTML=`<div class="mv-row">
@@ -7474,11 +7519,18 @@ window.Mobile = (() => {
       <button data-memo-tree>全部标签</button></div>
       <div class="mv-tags">${tag?`<button data-memo-tag="" aria-pressed="true">#${esc(tag)} ×</button>`:tree.slice(0,3).map(tagButton).join('')}</div>`;
     $('#memoStats').textContent=`${stats.total} 条 · 连续 ${stats.streak} 天 · 累计 ${stats.recordDays} 天 · ${stats.tagCount} 个标签`;
+    drawHeat();
+    $('#memoDay').innerHTML=date?`${date} · ${results.length} 条 <button data-memo-date="">清除日期</button>`:'';
+    if(sizeSource!==M.data){
+      sizeSource=M.data;
+      $('#memoSize').innerHTML=M.capacity();
+    }
+    show();
+  }
+  function drawHeat(){
+    if(!root.isConnected||!$('#memoOverview').open)return;
     $('#memoHeat').innerHTML=heat(filtered);
     $('#memoDate').onchange=e=>{const d=e.target.value;if(!d||P.validDate(d)&&d<=today()){date=d;refresh(true);}};
-    $('#memoDay').innerHTML=date?`${date} · ${results.length} 条 <button data-memo-date="">清除日期</button>`:'';
-    $('#memoSize').innerHTML=M.capacity();
-    show();
   }
   function drawWalk(scope){
     const {ids,recentIds}=U.sample(M.data.memos,{tag:scope,recentIds:recent.get(scope)});
@@ -7511,7 +7563,7 @@ window.Mobile = (() => {
     const cursor=tagAtCursor();
     if(!cursor)return;
     const {start,end,q}=cursor;
-    suggestions=flatten(tree).filter(n=>n.path.startsWith(q)).slice(0,8).map(n=>({...n,start,end}));
+    suggestions=(candidates?.tags||[]).filter(n=>n.path.startsWith(q)).slice(0,8).map(n=>({...n,start,end}));
     $('#memoSuggestions').innerHTML=suggestions.map((n,i)=>`<button data-memo-option="${i}" aria-pressed="${!i}">#${esc(n.path)} · ${n.count}</button>`).join('');
   }
   function accept(i){
@@ -7569,9 +7621,8 @@ window.Mobile = (() => {
         Array.from($('#memoSuggestions').children).forEach((b,i)=>b.setAttribute('aria-pressed',i===selected));
       }
     };
-    search.addEventListener('compositionstart',()=>querying=true);
-    search.addEventListener('compositionend',()=>{querying=false;refresh(true);});
-    search.oninput=()=>{if(!querying)refresh(true);};
+    $('#memoOverview').ontoggle=drawHeat;
+    bindSearch(search,()=>refresh(true));
     root.onclick=actions;
   }
   function render(){
@@ -7595,7 +7646,13 @@ window.Mobile = (() => {
     if('memoPost' in d)return post();
     if('memoTree' in d)return tags();
     if('memoTag' in d)return setTag(d.memoTag);
-    if('memoMore' in d){limit+=30;return show();}
+    if('memoMore' in d){
+      b.insertAdjacentHTML('beforebegin',results.slice(limit,limit+30).map(card).join(''));
+      limit+=30;
+      if(limit>=results.length)b.remove();
+      else b.textContent='更多 · 还剩 '+(results.length-limit)+' 条';
+      return;
+    }
     if('memoScope' in d)return wander(d.memoScope||undefined);
     if('memoNext' in d)return wander(walk.tag);
     if('memoExit' in d)return exit();
@@ -7609,7 +7666,12 @@ window.Mobile = (() => {
     }
     const m=find(b.closest('[data-memo-id]')?.dataset.memoId);
     if(!m)return refresh(true);
-    if('memoExpand' in d){expanded.has(m.id)?expanded.delete(m.id):expanded.add(m.id);show();}
+    if('memoExpand' in d){
+      const open=!expanded.has(m.id);
+      open?expanded.add(m.id):expanded.delete(m.id);
+      b.closest('[data-memo-id]').querySelector('.mv-text').innerHTML=highlight(open?m.body:brief(m));
+      b.setAttribute('aria-expanded',open);b.textContent=open?'收起':'展开全文';
+    }
     if('memoMenu' in d)menu(m);
     if('memoNotes' in d)notes(m);
     if('memoRelated' in d)related(m);
@@ -7826,7 +7888,7 @@ window.Mobile = (() => {
       for(const btn of document.querySelectorAll('[data-filter]'))
         btn.setAttribute('aria-pressed',btn===b);
       b.scrollIntoView({block:'nearest',inline:'nearest'});
-      M.results();$('#view').scrollTop=0;
+      M.results(true);$('#view').scrollTop=0;
     }
     if('hour' in d){
       const box=b.getBoundingClientRect(),step=M.data.step;

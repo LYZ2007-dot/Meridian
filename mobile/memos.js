@@ -6,7 +6,8 @@
   const find=id=>M.data.memos.find(m=>m.id===id);
   const today=()=>P.dateKey();
   const recent=new Map(),expanded=new Set();
-  let compose,search,composing=false,querying=false,posted=false,edited=false,indexJob,rendered;
+  let compose,search,composing=false,posted=false,edited=false,indexJob,rendered;
+  let candidates,sizeSource,filtered=[];
   let tag,date,archived='active',pinned,year,limit=30,walk,returnY=0,results=[],tree=[],suggestions=[],selected=0;
   function invalidateMemoIndex(){indexJob=null;}
   function memoIndex(){
@@ -40,7 +41,8 @@
       M.toast('档案已切换。请先复制未保存的速记，再刷新页面。');
     }else if(compose)compose.value='';
     if(search)search.value='';
-    rendered=walk=tag=date=year=pinned=undefined;
+    rendered=walk=tag=date=year=pinned=candidates=sizeSource=undefined;
+    filtered=[];
     archived='active';tree=[];results=[];limit=30;
     if(!MobileProfiles.current()&&compose){
       suggestions=[];
@@ -87,6 +89,7 @@
     if(start<0)return esc(text);
     return esc(text.slice(0,start))+'<mark>'+esc(text.slice(start,start+q.length))+'</mark>'+esc(text.slice(start+q.length));
   }
+  const brief=m=>m.body.slice(0,260).split('\n').slice(0,6).join('\n')+'…';
   function card(m){
     const open=walk||expanded.has(m.id),long=m.body.length>260||m.body.split('\n').length>6;
     const short=!open&&long;
@@ -94,7 +97,7 @@
     return `<article class="mv-box mv-card" data-memo-id="${m.id}">
       <div class="mv-line"><small>${dateTime(m.createdAt)}${m.pinned?' · 置顶':''}${m.archived?' · 已归档':''}</small>
       <button data-memo-menu aria-label="更多操作">•••</button></div>
-      <div class="mv-text">${highlight(short?m.body.slice(0,260).split('\n').slice(0,6).join('\n')+'…':m.body)}</div>
+      <div class="mv-text">${highlight(short?brief(m):m.body)}</div>
       ${noteMatch?`<small>批注含「${esc(search.value.trim())}」</small>`:''}
       ${long&&!walk?`<button data-memo-expand aria-expanded="${!!open}">${open?'收起':'展开全文'}</button>`:''}
       <div class="mv-tags">${m.tags.map(path=>tagButton({path})).join('')}</div>
@@ -123,9 +126,12 @@
         <button class="mv-primary" data-memo-next ${count<2?'disabled':''}>再来一条</button></div>`;
       show();return;
     }
-    const all=U.filter(M.data.memos,{archived});
-    tree=U.tagTree(all);
-    const filtered=U.filter(all,{archived,tag,pinned,query:search.value});
+    if(candidates?.source!==M.data.memos||candidates.archived!==archived){
+      const all=U.filter(M.data.memos,{archived});
+      tree=U.tagTree(all);
+      candidates={source:M.data.memos,archived,all,tags:flatten(tree)};
+    }
+    filtered=U.filter(candidates.all,{archived,tag,pinned,query:search.value});
     const stats=U.stats(filtered,{today:today()});
     results=date?filtered.filter(m=>U.localDay(m.createdAt)===date):filtered;
     $('#memoFilters').innerHTML=`<div class="mv-row">
@@ -135,11 +141,18 @@
       <button data-memo-tree>全部标签</button></div>
       <div class="mv-tags">${tag?`<button data-memo-tag="" aria-pressed="true">#${esc(tag)} ×</button>`:tree.slice(0,3).map(tagButton).join('')}</div>`;
     $('#memoStats').textContent=`${stats.total} 条 · 连续 ${stats.streak} 天 · 累计 ${stats.recordDays} 天 · ${stats.tagCount} 个标签`;
+    drawHeat();
+    $('#memoDay').innerHTML=date?`${date} · ${results.length} 条 <button data-memo-date="">清除日期</button>`:'';
+    if(sizeSource!==M.data){
+      sizeSource=M.data;
+      $('#memoSize').innerHTML=M.capacity();
+    }
+    show();
+  }
+  function drawHeat(){
+    if(!root.isConnected||!$('#memoOverview').open)return;
     $('#memoHeat').innerHTML=heat(filtered);
     $('#memoDate').onchange=e=>{const d=e.target.value;if(!d||P.validDate(d)&&d<=today()){date=d;refresh(true);}};
-    $('#memoDay').innerHTML=date?`${date} · ${results.length} 条 <button data-memo-date="">清除日期</button>`:'';
-    $('#memoSize').innerHTML=M.capacity();
-    show();
   }
   function drawWalk(scope){
     const {ids,recentIds}=U.sample(M.data.memos,{tag:scope,recentIds:recent.get(scope)});
@@ -172,7 +185,7 @@
     const cursor=tagAtCursor();
     if(!cursor)return;
     const {start,end,q}=cursor;
-    suggestions=flatten(tree).filter(n=>n.path.startsWith(q)).slice(0,8).map(n=>({...n,start,end}));
+    suggestions=(candidates?.tags||[]).filter(n=>n.path.startsWith(q)).slice(0,8).map(n=>({...n,start,end}));
     $('#memoSuggestions').innerHTML=suggestions.map((n,i)=>`<button data-memo-option="${i}" aria-pressed="${!i}">#${esc(n.path)} · ${n.count}</button>`).join('');
   }
   function accept(i){
@@ -230,9 +243,8 @@
         Array.from($('#memoSuggestions').children).forEach((b,i)=>b.setAttribute('aria-pressed',i===selected));
       }
     };
-    search.addEventListener('compositionstart',()=>querying=true);
-    search.addEventListener('compositionend',()=>{querying=false;refresh(true);});
-    search.oninput=()=>{if(!querying)refresh(true);};
+    $('#memoOverview').ontoggle=drawHeat;
+    bindSearch(search,()=>refresh(true));
     root.onclick=actions;
   }
   function render(){
@@ -256,7 +268,13 @@
     if('memoPost' in d)return post();
     if('memoTree' in d)return tags();
     if('memoTag' in d)return setTag(d.memoTag);
-    if('memoMore' in d){limit+=30;return show();}
+    if('memoMore' in d){
+      b.insertAdjacentHTML('beforebegin',results.slice(limit,limit+30).map(card).join(''));
+      limit+=30;
+      if(limit>=results.length)b.remove();
+      else b.textContent='更多 · 还剩 '+(results.length-limit)+' 条';
+      return;
+    }
     if('memoScope' in d)return wander(d.memoScope||undefined);
     if('memoNext' in d)return wander(walk.tag);
     if('memoExit' in d)return exit();
@@ -270,7 +288,12 @@
     }
     const m=find(b.closest('[data-memo-id]')?.dataset.memoId);
     if(!m)return refresh(true);
-    if('memoExpand' in d){expanded.has(m.id)?expanded.delete(m.id):expanded.add(m.id);show();}
+    if('memoExpand' in d){
+      const open=!expanded.has(m.id);
+      open?expanded.add(m.id):expanded.delete(m.id);
+      b.closest('[data-memo-id]').querySelector('.mv-text').innerHTML=highlight(open?m.body:brief(m));
+      b.setAttribute('aria-expanded',open);b.textContent=open?'收起':'展开全文';
+    }
     if('memoMenu' in d)menu(m);
     if('memoNotes' in d)notes(m);
     if('memoRelated' in d)related(m);

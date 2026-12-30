@@ -118,11 +118,14 @@ async function round(plan,opts){
     }else result.all=await measure('all');
     result.all.elements=await page.evaluate(()=>document.getElementsByTagName('*').length);
     const hits=await page.locator(desktop?'#results .result':'.results [data-edit]').count();
-    assert.equal(hits,plan.tasks.length);
+    assert.equal(hits,Math.min(60,plan.tasks.length));
+    assert.equal(await page.locator(desktop?'#libraryCount':'#resultCount').innerText(),plan.tasks.length+' 项');
     result.queries=[];
     for(const q of ['模电','线代','电磁学','机器人','模电','线代','电磁学','机器人']){
       const row=await measure('query',q);
-      assert.equal(row.hits,plan.tasks.filter(t=>t.title.includes(q)).length);
+      const total=plan.tasks.filter(t=>t.title.includes(q)).length;
+      assert.equal(row.hits,Math.min(60,total));
+      assert.equal(await page.locator(desktop?'#libraryCount':'#resultCount').innerText(),total+' 项');
       result.queries.push(row);
     }
     assert.deepEqual(errors,[]);

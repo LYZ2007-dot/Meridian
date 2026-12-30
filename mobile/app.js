@@ -122,7 +122,7 @@
       for(const btn of document.querySelectorAll('[data-filter]'))
         btn.setAttribute('aria-pressed',btn===b);
       b.scrollIntoView({block:'nearest',inline:'nearest'});
-      M.results();$('#view').scrollTop=0;
+      M.results(true);$('#view').scrollTop=0;
     }
     if('hour' in d){
       const box=b.getBoundingClientRect(),step=M.data.step;

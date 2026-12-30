@@ -218,9 +218,8 @@
         <i class="marker-dot" aria-hidden="true"></i><time>${P.columnLabel(at)}</time><span>${esc(m.title)}</span>${extra?'<strong>+'+extra+'</strong>':''}
       </button>`).join('');
   }
-  function timeline(scheduled,due,markers){
+  function timeline(blocks,due,markers){
     const scale=(M.data.zoom+22)/60,height=1440*scale;
-    const blocks=P.layout(scheduled,S.day);
     const placed=P.placeBlocks(blocks,{scale,minHeight:40,compactHeight:20,inset:1,gap:1});
     const lanes=Math.max(1,...blocks.map(b=>b.count));
     const now=P.columnOffset(P.nowKey(),S.day);
@@ -301,7 +300,7 @@
     $('#today').onclick=()=>M.goDay(P.columnDate());
     const dayOnly=loose.length?`<section class="loose"><h3>当天清单</h3>${loose.map(s=>card(s)).join('')}</section>`:'';
     const hasItems=count||due.length||markers.length;
-    $('#view').innerHTML=dayOnly+(S.grid?timeline(scheduled,due,markers):hasItems?list(blocks,due,markers):empty())+
+    $('#view').innerHTML=dayOnly+(S.grid?timeline(blocks,due,markers):hasItems?list(blocks,due,markers):empty())+
       (!S.grid&&hasItems?`<div class="agenda-foot"><button class="inline-button add-line" data-new>${icon('Plus',17)}添加日程</button><button class="inline-button add-line add-marker" data-new-marker>${icon('Bookmark',16)}添加时间点</button></div>`:'');
   }
   function scrollAgenda(range){

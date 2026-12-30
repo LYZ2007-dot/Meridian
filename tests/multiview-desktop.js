@@ -224,11 +224,18 @@ async function run(){
     assert.ok(await page.evaluate(()=>saveFailure.includes('字节')));
     console.log('PASS standalone editing, capacity, drag and Shift, IME, references, walk, 6 golden prompts, clipboard fallback');
     await page.reload();
+    const lists=require('./helpers/paged-lists.cjs');
+    await load(lists.manyTasks(mixed()));
+    await page.keyboard.press('Control+k');
+    await lists.tasks(page,true);
+    await close();
     const dense=mixed();
     dense.monthlyGoals[0].title+=' · '+'设计'.repeat(90);
     dense.memos.push(...Array.from({length:40},(_,i)=>({...dense.memos[1],id:'card'+i,body:'A'.repeat(600)})));
     await load(dense,'memos');
     assert.equal(await $('.memo-card').count(),30);
+    await lists.cards(page,true);
+    assert.equal(await page.evaluate(async()=>DesktopMemos.index({...data})),null);
     await click('[data-memo-more]');assert.equal(await $('.memo-card').count(),43);
     await shot('long-text');
     await load(mixed());

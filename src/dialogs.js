@@ -445,43 +445,52 @@ function openDayMarkers(day){
   $('#addMarkerHere').onclick=()=>openMarkerEditor(null,stamp(day,Math.max(9,data.startHour)*60));
   if(!editor.open)editor.showModal();
 }
+const libraryPages=taskPages();
 function openLibrary(dueDay=''){
   library.dataset.dueDay=dueDay;
   const filters=['全部','未标记','已完成','没完成','未安排','重点'];
   if(dueDay||data.tasks.some(t=>t.deadline))filters.push(dueDay?pretty(dueDay)+' 截止':'截止时间');
   library.innerHTML=`${titleBar('全部事项')}
-    <label class="field search-field">${icon('Search',17)}<input type="search" id="query" placeholder="搜索标题、地点或备注" aria-label="搜索事项"></label>
+    <label class="field search-field">${icon('Search',17)}<input type="search" id="query" placeholder="搜索标题、地点或备注" aria-label="搜索事项"><small id="libraryCount" aria-live="polite"></small></label>
     <div class="lib-filters">${filters.map((label,i)=>`<button class="${i===(dueDay?6:0)?'active':''}" data-filter="${i}">${label}</button>`).join('')}</div>
     <div id="results"></div>`;
-  $('#query').oninput=renderLibrary;
+  bindSearch($('#query'),()=>renderLibrary(true));
   for(const btn of $$('[data-filter]'))btn.onclick=()=>{
-    $('.lib-filters .active').classList.remove('active'); btn.classList.add('active'); renderLibrary();
+    $('.lib-filters .active').classList.remove('active'); btn.classList.add('active'); renderLibrary(true);
   };
-  library.showModal(); renderLibrary();$('#query').focus();
+  library.showModal(); renderLibrary(true);$('#query').focus();
 }
-function renderLibrary(){
+function renderLibrary(reset=false){
   const q=$('#query').value.toLowerCase().trim();
   const filter=+$('.lib-filters .active').dataset.filter;
   const day=library.dataset.dueDay;
   const matches=data.tasks.filter(t=>{
     const include=filter===6?t.deadline&&(!day||outcome(t)==='unmarked'&&columnDate(deadlineAt(t.deadline))===day):
-      [true,outcome(t)==='unmarked',t.done,t.incomplete,!slotFor(t),t.starred][filter];
-    return include&&[t.title,t.location,t.notes,groupAt(t.color).name,t.start||'',t.deadline||''].join(' ').toLowerCase().includes(q);
+      filter===0?true:filter===1?outcome(t)==='unmarked':filter===2?t.done:filter===3?t.incomplete:
+      filter===4?!Planner.hasPlacement(t,sessionsFor(t)):t.starred;
+    return include&&(!q||[t.title,t.location,t.notes,groupAt(t.color).name,t.start||'',t.deadline||''].join(' ').toLowerCase().includes(q));
   });
   if(filter===6)matches.sort((a,b)=>Number(outcome(a)!=='unmarked')-Number(outcome(b)!=='unmarked')||
     deadlineAt(a.deadline).localeCompare(deadlineAt(b.deadline)));
   else matches.sort((a,b)=>Number(a.done)-Number(b.done)||(a.start||'').localeCompare(b.start||''));
-  function locate(t){
-    if(t.deadline&&outcome(t)==='unmarked'&&(filter===6||!slotFor(t)))
+  function locate(t,slot){
+    if(t.deadline&&outcome(t)==='unmarked'&&(filter===6||!slot))
       return `<button title="在时间表中查看截止线" class="icon-btn" data-locate-deadline="${t.id}">${icon('CalendarClock')}</button>`;
-    return slotFor(t)?`<button title="在时间表中查看" class="icon-btn" data-locate="${t.id}">${icon('CalendarDays')}</button>`:'';
+    return slot?`<button title="在时间表中查看" class="icon-btn" data-locate="${t.id}">${icon('CalendarDays')}</button>`:'';
   }
-  $('#results').innerHTML=matches.map(t=>`<article class="result c${toneOf(t)} ${t.done?'done':''}">
+  $('#libraryCount').textContent=matches.length+' 项';
+  const now=nowKey(),out=$('#results');
+  libraryPages(out,matches,t=>{
+    const slot=slotFor(t,now);
+    return `<article class="result c${toneOf(t)} ${t.done?'done':''}">
     ${highlightFrame(t,true)}
-    ${check(t)}<button data-edit="${t.id}"><b>${esc(t.title)}</b><small>${esc(groupAt(t.color).name)} · ${t.start?t.start.slice(0,4)+'年':''}${slotText(slotFor(t))} ${esc(t.location)}</small>${deadlineNote(t)}</button>
+    ${check(t)}<button data-edit="${t.id}"><b>${esc(t.title)}</b><small>${esc(groupAt(t.color).name)} · ${t.start?t.start.slice(0,4)+'年':''}${slotText(slot)} ${esc(t.location)}</small>${deadlineNote(t)}</button>
     ${t.done?'<span class="done-badge">已完成</span>':t.incomplete?'<span class="incomplete-badge">没完成</span>':''}
-    ${locate(t)}
-    </article>`).join('')||'<p class="empty-results">没有符合条件的事项</p>';
+    ${locate(t,slot)}
+    </article>`;
+  },reset);
+  if(reset)out.scrollTop=0;
+  if(!matches.length)out.innerHTML='<p class="empty-results">没有符合条件的事项</p>';
 }
 
 

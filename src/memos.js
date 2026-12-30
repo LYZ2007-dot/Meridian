@@ -6,12 +6,15 @@ const DesktopMemos=(()=>{
   const dateLabel=iso=>M.localDay(iso)+' '+new Date(iso).toTimeString().slice(0,5);
   const recent=new Map(),expanded=new Set(),closedTags=new Set();
   let query='',tag,day='',mode='active',year,limit=30,walk,composer,cache,tags=[],rows=[],mapOpen=true;
+  let tagCache,displayed=[];
   let choices=[],cursor=0,composing=false,savedTop=0;
   function index(plan=data){
     if(cache?.plan===plan)return cache.promise;
     const it=M.buildIndex.steps(plan.memos);
-    const promise=new Promise(resolve=>{
+    const job=cache={plan};
+    return job.promise=new Promise(resolve=>{
       function step(){
+        if(cache!==job||plan!==data)return resolve(null);
         const end=performance.now()+8;
         do{
           const res=it.next();
@@ -21,12 +24,11 @@ const DesktopMemos=(()=>{
       }
       step();
     });
-    cache={plan,promise};
-    return promise;
   }
   function reset(){
     recent.clear();expanded.clear();closedTags.clear();
-    composer=walk=cache=tag=year=undefined;
+    composer=walk=cache=tagCache=tag=year=undefined;
+    displayed=[];
     rows=[];tags=[];choices=[];day=query='';limit=30;mode='active';
     root.replaceChildren();
   }
@@ -88,7 +90,7 @@ const DesktopMemos=(()=>{
         $('#toast').append(go);
       }
     };
-    $('#memoQuery').oninput=e=>{query=e.target.value;filter();};
+    bindSearch($('#memoQuery'),value=>{query=value;filter();});
   }
   function hideSuggestions(){choices=[];$('#memoSuggestions').hidden=true;}
   function candidate(){
@@ -154,8 +156,14 @@ const DesktopMemos=(()=>{
     if(!composer)init();
     if(cache?.plan!==data)cache=null;
     const archived=mode==='archived'?'archived':'active';
-    tags=[];
-    $('#memoTree').innerHTML=tree(M.tagTree(data.memos.filter(m=>m.archived===(mode==='archived'))))||'<small>用 # 添加第一个标签</small>';
+    if(tagCache?.source!==data.memos||tagCache.archived!==archived){
+      tagCache={source:data.memos,archived,nodes:M.tagTree(data.memos.filter(m=>m.archived===(mode==='archived')))};
+    }
+    if(!tagCache.drawn||tagCache.tag!==tag){
+      tags=[];
+      $('#memoTree').innerHTML=tree(tagCache.nodes)||'<small>用 # 添加第一个标签</small>';
+      tagCache.drawn=true;tagCache.tag=tag;
+    }
     for(const b of $$('[data-memo-mode]'))b.setAttribute('aria-pressed',b.dataset.memoMode===mode);
     $('#walkRange option[value=tag]').disabled=!tag;
     if(!tag)$('#walkRange').value='all';
@@ -176,6 +184,7 @@ const DesktopMemos=(()=>{
   }
   function cards(){
     const all=walk?M.filter(data.memos,{tag:walk.tag}):day?M.filter(rows,{from:day,before:shift(day,1),archived:'all'}):rows;
+    displayed=all;
     const list=walk?all.filter(m=>m.id===walk.id):all.slice(0,limit);
     $('#memoFilters').innerHTML=walk?
       `<b>随机漫步 · ${walk.tag?'#'+esc(walk.tag):'全部未归档'}</b><span class="grow"></span>
@@ -223,7 +232,7 @@ const DesktopMemos=(()=>{
     const plan=data;
     out.textContent='正在本机查找相关记录…';
     const idx=await index(plan);
-    if(!out.isConnected||plan!==data||out.hidden||out.dataset.mode!=='related')return;
+    if(!idx||!out.isConnected||plan!==data||out.hidden||out.dataset.mode!=='related')return;
     const matches=M.related(idx,m.id);
     function row(other,reason='',add=false){
       const linked=m.refs.includes(other.id);
@@ -266,13 +275,18 @@ const DesktopMemos=(()=>{
     if(d.memoComplete!=null)return acceptTag(+d.memoComplete);
     if(d.memoMode){mode=d.memoMode;return filter();}
     if(d.memoTag!=null){tag=d.memoTag||undefined;return filter();}
-    if(d.memoFold){closedTags.has(d.memoFold)?closedTags.delete(d.memoFold):closedTags.add(d.memoFold);return render();}
+    if(d.memoFold){closedTags.has(d.memoFold)?closedTags.delete(d.memoFold):closedTags.add(d.memoFold);tagCache.drawn=false;return render();}
     if(d.memoStep){day=shift(day||dateKey(),+d.memoStep);return filter();}
     if(d.memoDate!=null){day=day===d.memoDate?'':d.memoDate;return filter();}
     if(d.memoMap!=null){mapOpen=!mapOpen;return refreshStats();}
     if(d.memoYear!=null){year=year?undefined:+dateKey().slice(0,4);return refreshStats();}
     if(d.memoShift){year+=+d.memoShift;return refreshStats();}
-    if(d.memoMore!=null){limit+=30;return cards();}
+    if(d.memoMore!=null){
+      b.insertAdjacentHTML('beforebegin',displayed.slice(limit,limit+30).map(card).join(''));
+      limit+=30;
+      if(limit>=displayed.length)b.remove();
+      return;
+    }
     if(d.memoWalk!=null||d.memoNext!=null)return wander();
     if(d.memoReturn!=null){walk=null;cards();$('.memo-stream').scrollTop=savedTop;return;}
     if(!m)return;
@@ -280,8 +294,12 @@ const DesktopMemos=(()=>{
     if(d.memoMenu!=null){
       const menu=$('.memo-menu',article);
       menu.hidden=!menu.hidden;b.setAttribute('aria-expanded',!menu.hidden);
-    }else if(d.memoExpand!=null){expanded.has(id)?expanded.delete(id):expanded.add(id);cards();}
-    else if(d.memoPin!=null)update({pinned:!m.pinned});
+    }else if(d.memoExpand!=null){
+      const open=!expanded.has(id);
+      open?expanded.add(id):expanded.delete(id);
+      $('.mv-body',article).innerHTML=highlight(open?m.body:brief(m,460));
+      b.setAttribute('aria-expanded',open);b.textContent=open?'收起':'展开全文';
+    }else if(d.memoPin!=null)update({pinned:!m.pinned});
     else if(d.memoArchive!=null)update({archived:!m.archived});
     else if(d.memoEdit!=null||d.memoWrite!=null)edit(m,d.memoWrite!=null);
     else if(d.memoTodo!=null)convertRecord({memoId:id},null);

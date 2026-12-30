@@ -58,7 +58,8 @@
     $('#view').innerHTML=(old.length?groupList({id:-1,name:'已过时间，待处理',icon:'History',tone:3},old,slots):'')+
       M.data.groups.map(g=>groupList(g,items.filter(t=>t.color===g.id).sort(compare),slots)).join('');
   }
-  function results(){
+  const pages=taskPages();
+  function results(reset=false){
     const q=S.query.trim().toLowerCase(),now=P.nowKey();
     const items=M.data.tasks.filter(t=>{
       if(q&&![t.title,t.location,t.notes,groups.get(t.color).name].some(s=>s.toLowerCase().includes(q)))return false;
@@ -73,18 +74,19 @@
     if(S.filter==='due')items.sort((a,b)=>Number(P.outcome(a)!=='unmarked')-Number(P.outcome(b)!=='unmarked')||
       P.deadlineAt(a.deadline).localeCompare(P.deadlineAt(b.deadline)));
     $('#resultCount').textContent=items.length+' 项';
-    $('#view').innerHTML=items.length?'<div class="results">'+items.map(t=>row(t,P.nextSlot(t,history.get(t.id),now),true)).join('')+'</div>':
+    $('#view').innerHTML=items.length?'<div class="results"></div>':
       `<div class="no-matches">${icon('Inbox',36)}<p>${q||S.filter!=='any'?'没有匹配的事项':'还没有事项'}</p></div>`;
+    if(items.length)pages($('.results'),items,t=>row(t,P.nextSlot(t,history.get(t.id),now),true),reset);
   }
   function library(){
     $('#tools').innerHTML='';
-    const lastScroll=$('.filters')?.scrollLeft||0;
+    const filtersOpen=$('.filters'),lastScroll=filtersOpen?.scrollLeft||0;
     $('#top').innerHTML=`<div class="heading"><h1>全部事项</h1><span class="count" id="resultCount"></span></div>
       <label class="search">${icon('Search',19)}<input type="search" id="search" value="${esc(S.query)}" placeholder="搜索标题、地点、备注或分组" aria-label="搜索事项"></label>
       <div class="filters">${Object.entries(filters).map(([id,name])=>`<button data-filter="${id}" aria-pressed="${id===S.filter}">${name}</button>`).join('')}</div>`;
     $('.filters').scrollLeft=lastScroll;
-    $('#search').oninput=e=>{S.query=e.target.value;results();$('#view').scrollTop=0;};
-    results();
+    bindSearch($('#search'),value=>{S.query=value;results(true);$('#view').scrollTop=0;});
+    results(!filtersOpen);
   }
   function pickPending(){
     const items=M.data.tasks.filter(t=>P.outcome(t)==='unmarked'&&!P.hasPlacement(t,history.get(t.id)));
